@@ -298,7 +298,7 @@ describe("unified right panel host (Round 7.2)", () => {
         // Wait for MainWindow's own Overview load to finish before counting Overview hits.
         await expect
           .poll(async () => (await mainStrip.evaluate(() => window.lazurio.status())).page.outcome)
-          .toBe("ok");
+          .toBe("shown");
         const overviewHitsBefore = requests.filter((entry) =>
           entry.startsWith("overview.example.lazurio.io/"),
         ).length;
@@ -343,7 +343,7 @@ describe("unified right panel host (Round 7.2)", () => {
         );
         assert.strictEqual(
           (await mainStrip.evaluate(() => window.lazurio.status())).page.outcome,
-          "ok",
+          "shown",
         );
 
         await firstButton.click();

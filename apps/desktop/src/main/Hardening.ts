@@ -81,6 +81,25 @@ const refusalListeners = new WeakMap<Electron.WebContents, (refusal: MainFrameRe
 // spawning a second tab or popup window.
 const sameViewOpeners = new WeakMap<Electron.WebContents, (address: string) => void>();
 
+// Launchpad starts apps and hands off to Chat / Integrations via `window.open("about:blank")`
+// followed by setting `location.href` once the target is ready. Keep the empty popup hidden and
+// unattached until its first real navigation arrives, then route that target under the same
+// hardening rules (Lazurio -> same remote view, foreign -> system browser, otherwise refused) and
+// dispose the temporary WebContents immediately. Unnavigated handoffs time out or close with the
+// opener so no state or WebContents ever lingers.
+interface BlankHandoff {
+  readonly source: Electron.WebContents;
+  readonly opener: (address: string) => void;
+  readonly view: Electron.WebContentsView;
+  readonly dispose: (deferClose?: boolean) => void;
+}
+const BLANK_HANDOFF_TTL_MS = 60_000;
+const MAX_PENDING_BLANK_HANDOFFS = 4;
+const blankHandoffs = new WeakMap<Electron.WebContents, BlankHandoff>();
+const pendingHandoffsBySource = new WeakMap<Electron.WebContents, Set<BlankHandoff>>();
+
+const isBlankAddress = (url: string): boolean => url === "" || url === "about:blank";
+
 export const onOpenInView = (
   contents: Electron.WebContents,
   opener: (address: string) => void,
@@ -181,12 +200,20 @@ export const hardenSession = (
   });
 
 const guard = (observer: NavigationObserver) => (contents: Electron.WebContents) => {
-  contents.setWindowOpenHandler(({ url }) => {
-    const open = windowOpenOf(views.get(contents)?.shown, url);
-    if (open === "SystemBrowser") observer.openExternally(url);
+  const routeWindowOpen = (
+    source: Electron.WebContents,
+    url: string,
+    opener: ((address: string) => void) | undefined,
+    reportRefused: boolean,
+  ): void => {
+    const open = windowOpenOf(views.get(source)?.shown, url);
+    if (open === "SystemBrowser") {
+      observer.openExternally(url);
+      return;
+    }
     if (open === "SignInProvider") {
       observer.refused(url, "main");
-      refusalListeners.get(contents)?.({
+      refusalListeners.get(source)?.({
         address: url,
         step: "WindowOpen",
         signInRefusal: "provider",
@@ -198,12 +225,98 @@ const guard = (observer: NavigationObserver) => (contents: Electron.WebContents)
           step: "WindowOpen",
         }),
       );
-      return { action: "deny" };
+      return;
     }
-    const opener = sameViewOpeners.get(contents);
-    if (open === "Tab" && opener !== undefined && url !== "" && url !== "about:blank") {
+    if (open === "Tab" && opener !== undefined && !isBlankAddress(url)) {
       opener(url);
+      return;
     }
+    if (open === "Refused" && reportRefused) {
+      observer.refused(url, "main");
+      Effect.runFork(
+        Effect.logWarning("navigation refused", {
+          host: hostOf(url),
+          frame: "main",
+          step: "WindowOpen",
+        }),
+      );
+    }
+  };
+  contents.setWindowOpenHandler(({ url }) => {
+    const opener = sameViewOpeners.get(contents);
+    const open = windowOpenOf(views.get(contents)?.shown, url);
+    if (open === "Tab" && opener !== undefined && isBlankAddress(url)) {
+      return {
+        action: "allow",
+        outlivesOpener: false,
+        createWindow: (options) => {
+          // Electron passes the popup's pre-created webContents beside its preferences; forward it
+          // into a hidden, unattached view so `window.open("about:blank")` returns a real WindowProxy.
+          const given: Electron.BrowserWindowConstructorOptions & {
+            readonly webContents?: Electron.WebContents;
+          } = options;
+          const view = new Electron.WebContentsView({
+            ...(given.webContents === undefined ? {} : { webContents: given.webContents }),
+            webPreferences: {
+              ...given.webPreferences,
+              sandbox: true,
+              contextIsolation: true,
+              nodeIntegration: false,
+              webSecurity: true,
+            },
+          });
+          const child = view.webContents;
+          let pending = pendingHandoffsBySource.get(contents);
+          if (pending === undefined) {
+            pending = new Set<BlankHandoff>();
+            pendingHandoffsBySource.set(contents, pending);
+            contents.once("destroyed", () => {
+              const active = pendingHandoffsBySource.get(contents);
+              if (active === undefined) return;
+              for (const entry of Array.from(active)) entry.dispose();
+              pendingHandoffsBySource.delete(contents);
+            });
+          }
+          const activePending = pending;
+          while (activePending.size >= MAX_PENDING_BLANK_HANDOFFS) {
+            const oldest = activePending.values().next().value;
+            if (oldest === undefined) break;
+            oldest.dispose();
+          }
+          let disposed = false;
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          const handoff: BlankHandoff = {
+            source: contents,
+            opener,
+            view,
+            dispose: (deferClose = false) => {
+              if (disposed) return;
+              disposed = true;
+              if (timer !== undefined) clearTimeout(timer);
+              blankHandoffs.delete(child);
+              activePending.delete(handoff);
+              const closeChild = () => {
+                if (!child.isDestroyed()) child.close();
+              };
+              if (deferClose) setImmediate(closeChild);
+              else closeChild();
+            },
+          };
+          timer = setTimeout(() => handoff.dispose(), BLANK_HANDOFF_TTL_MS);
+          timer.unref();
+          activePending.add(handoff);
+          blankHandoffs.set(child, handoff);
+          child.once("destroyed", () => {
+            if (timer !== undefined) clearTimeout(timer);
+            blankHandoffs.delete(child);
+            activePending.delete(handoff);
+            disposed = true;
+          });
+          return child;
+        },
+      };
+    }
+    routeWindowOpen(contents, url, opener, false);
     return { action: "deny" };
   });
   const frameOf = (isMainFrame: boolean): Frame => (isMainFrame ? "main" : "sub");
@@ -259,9 +372,22 @@ const guard = (observer: NavigationObserver) => (contents: Electron.WebContents)
     if (event.isMainFrame) lastInput.delete(contents);
     advance({ _tag: "Start", address: event.url, frame: frameOf(event.isMainFrame) });
   });
-  contents.on("will-frame-navigate", (event) =>
-    check(event, { _tag: "Navigate", address: event.url, frame: frameOf(event.isMainFrame) }),
-  );
+  contents.on("will-frame-navigate", (event) => {
+    const handoff = blankHandoffs.get(contents);
+    if (handoff !== undefined) {
+      if (!event.isMainFrame) {
+        event.preventDefault();
+        return;
+      }
+      if (isBlankAddress(event.url)) return;
+      event.preventDefault();
+      blankHandoffs.delete(contents);
+      routeWindowOpen(handoff.source, event.url, handoff.opener, true);
+      handoff.dispose(true);
+      return;
+    }
+    check(event, { _tag: "Navigate", address: event.url, frame: frameOf(event.isMainFrame) });
+  });
   contents.on("will-redirect", (event) =>
     check(event, { _tag: "Redirect", address: event.url, frame: frameOf(event.isMainFrame) }),
   );

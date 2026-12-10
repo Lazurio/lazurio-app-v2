@@ -65,7 +65,23 @@ const serve = (request: NodeHttp.IncomingMessage, response: NodeHttp.ServerRespo
 <a id="staging" target="_blank" rel="noopener noreferrer" href="${STAGING}">STAGING</a>
 <a id="foreign" target="_blank" rel="noopener noreferrer" href="https://example.com/">foreign</a>
 <a id="same" href="${LAUNCHPAD}files/same.md">same.md</a>
-<a id="long" target="_blank" rel="noopener noreferrer" href="${LAUNCHPAD}files/${LONG}">long</a>`);
+<a id="long" target="_blank" rel="noopener noreferrer" href="${LAUNCHPAD}files/${LONG}">long</a>
+<script>
+  // Launchpad's app start flow: opens about:blank synchronously on click, then navigates it.
+  window.startThenOpen = (address) => {
+    const tab = window.open("about:blank", "_blank");
+    if (tab === null) return "null";
+    tab.opener = null;
+    tab.location.href = address;
+    return "opened";
+  };
+  window.openBlankAndClose = () => {
+    const tab = window.open("about:blank", "_blank");
+    if (tab === null) return "null";
+    tab.close();
+    return "closed";
+  };
+</script>`);
     return;
   }
   response.writeHead(200, { "content-type": "text/html" });
@@ -117,6 +133,15 @@ const remotePages = () =>
       .filter((child): child is Electron.WebContentsView => "webContents" in child)
       .filter((view) => !view.webContents.getURL().startsWith("lazurio-app:"))
       .map((view) => ({ url: view.webContents.getURL(), visible: view.getVisible() })),
+  );
+
+const blankWebContentsCount = () =>
+  app.evaluate(
+    ({ webContents }) =>
+      webContents.getAllWebContents().filter((wc) => {
+        const url = wc.getURL();
+        return url === "" || url === "about:blank";
+      }).length,
   );
 
 const waitForUrl = async (target: string) => {
@@ -212,6 +237,58 @@ describe("Lazurio App single-page remote view", () => {
     await expect
       .poll(() => output.join("").slice(before).includes("system-browser https://example.com/"))
       .toBe(true);
+    assert.deepStrictEqual(await remotePages(), [{ url: LAUNCHPAD, visible: true }]);
+  });
+
+  it("handles Launchpad's window.open(about:blank) + location.href for Lazurio, foreign URLs, and closed blanks", async () => {
+    await waitForUrl(LAUNCHPAD);
+    const strip = await localPage(app, "view=tabs");
+    const runOnLaunchpad = (code: string) =>
+      app.evaluate(async ({ BaseWindow }, expr) => {
+        const view = (BaseWindow.getAllWindows()[0]?.contentView.children ?? [])
+          .filter((child): child is Electron.WebContentsView => "webContents" in child)
+          .find((candidate) => !candidate.webContents.getURL().startsWith("lazurio-app:"));
+        return (await view?.webContents.executeJavaScript(expr, true)) as string;
+      }, code);
+
+    // 1. Lazurio target via about:blank -> navigates the single remote view with session cookie,
+    //    preserves Back history, and disposes the temporary blank WebContents.
+    const openedStaging = await runOnLaunchpad(`window.startThenOpen(${JSON.stringify(STAGING)})`);
+    assert.strictEqual(openedStaging, "opened");
+    await waitForUrl(STAGING);
+    assert.include(requests, `notes.env.example.lazurio.io/ ${COOKIE}`);
+    await expect.poll(blankWebContentsCount).toBe(0);
+    await strip.locator('[data-action="tab-back"]').click();
+    await waitForUrl(LAUNCHPAD);
+
+    // 2. Foreign target via about:blank -> opens in system browser once, keeps Launchpad in the
+    //    single remote view, and disposes the temporary blank WebContents.
+    const beforeForeign = output.join("").length;
+    const openedForeign = await runOnLaunchpad(
+      `window.startThenOpen(${JSON.stringify("https://example.com/from-blank")})`,
+    );
+    assert.strictEqual(openedForeign, "opened");
+    await expect
+      .poll(() =>
+        output
+          .join("")
+          .slice(beforeForeign)
+          .includes("system-browser https://example.com/from-blank"),
+      )
+      .toBe(true);
+    await expect.poll(blankWebContentsCount).toBe(0);
+    assert.deepStrictEqual(await remotePages(), [{ url: LAUNCHPAD, visible: true }]);
+    const browserMentions =
+      output
+        .join("")
+        .slice(beforeForeign)
+        .match(/system-browser https:\/\/example\.com\/from-blank/gu)?.length ?? 0;
+    assert.strictEqual(browserMentions, 1);
+
+    // 3. Unnavigated about:blank closed by the page leaves Launchpad intact and zero blank views.
+    const closedBlank = await runOnLaunchpad("window.openBlankAndClose()");
+    assert.strictEqual(closedBlank, "closed");
+    await expect.poll(blankWebContentsCount).toBe(0);
     assert.deepStrictEqual(await remotePages(), [{ url: LAUNCHPAD, visible: true }]);
   });
 

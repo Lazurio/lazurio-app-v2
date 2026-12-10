@@ -833,7 +833,7 @@ export const open = Effect.fn("MainWindow.open")(function* (options: MainWindowO
     // Links that open a Lazurio page in a new window (e.g. Module apps from Launchpad) load in the
     // single remote view with Back/Forward history preserved.
     onOpenInView(contents, (address) => {
-      if (!contents.isDestroyed()) void contents.loadURL(address);
+      if (!contents.isDestroyed()) void contents.loadURL(address).catch(() => {});
     });
     window.contentView.addChildView(remote, window.contentView.children.indexOf(strip));
     singlePage.watch = yield* watchPage({

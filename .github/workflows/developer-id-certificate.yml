@@ -5,11 +5,12 @@
 # the run; no real identity.
 name: Developer ID certificate
 
+# Only when the signing scripts or this workflow change, since macOS runners are scarce, and not a
+# required check (the coordinator's decision).
 on:
   pull_request:
     paths:
       - .github/workflows/developer-id-certificate.yml
-      - .github/workflows/release.yml
       - scripts/developer-id-certificate.sh
       - scripts/developer-id-certificate.fixtures.sh
   workflow_dispatch:

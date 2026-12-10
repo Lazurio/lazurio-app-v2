@@ -1,8 +1,8 @@
 // End-to-end: proves Native Chat is completely inert when LAZURIO_APP_NATIVE_CHAT is off
 // (default), and when enabled serves the pinned Lazurio/t3code Chat UI bundle strictly inside
-// isolated persist:lazurio-chat with zero-IPC window.lazurioDesktopHost (Varianta M), pinned
-// 4-hash script CSP (no script unsafe-inline, connect-src 'self'), Local environment OFF,
-// fail-closed connection catalog, zero external requests, and zero IndexedDB catalog fallback.
+// isolated persist:lazurio-chat with narrow 3-channel window.lazurioDesktopHost (Varianta C+),
+// pinned 4-hash script CSP (no script unsafe-inline, connect-src 'self' lazurio-app:), Local
+// environment OFF, fail-closed connection catalog, zero external requests, and zero IndexedDB.
 // @effect-diagnostics-next-line nodeBuiltinImport:off - The test checks userData and chat-bundle.lock.
 import * as NodeFS from "node:fs";
 // @effect-diagnostics-next-line nodeBuiltinImport:off - The test resolves app and lockfile paths.
@@ -89,7 +89,7 @@ describe("Native Chat feature flag and isolated real Chat UI bundle (E2E)", () =
     await app.close();
   });
 
-  it("loads the pinned Lazurio Chat bundle strictly inside persist:lazurio-chat with zero-IPC host, pinned script-hash CSP, Local environment OFF, and zero external egress", async () => {
+  it("loads the pinned Lazurio Chat bundle strictly inside persist:lazurio-chat with 3-channel host, pinned script-hash CSP, Local environment OFF, and zero external egress", async () => {
     const lockPath = NodePath.resolve(import.meta.dirname, "..", "chat-bundle.lock");
     const lock = JSON.parse(NodeFS.readFileSync(lockPath, "utf8")) as {
       readonly bridgeContract: string;
@@ -185,7 +185,7 @@ describe("Native Chat feature flag and isolated real Chat UI bundle (E2E)", () =
 
         chatSession.webRequest.onBeforeRequest((details, callback) => {
           if (
-            !details.url.startsWith("lazurio-app://shell/") &&
+            !details.url.startsWith("lazurio-app://") &&
             !details.url.startsWith("data:") &&
             !details.url.startsWith("blob:")
           ) {
@@ -276,7 +276,9 @@ describe("Native Chat feature flag and isolated real Chat UI bundle (E2E)", () =
           const catalogRead = bridge ? await bridge.getConnectionCatalog() : "no-bridge";
           const catalogWrite = bridge ? await bridge.setConnectionCatalog("{}") : "no-bridge";
           const settingsRead = bridge ? await bridge.getClientSettings() : "no-bridge";
-          const openExternal = bridge ? await bridge.openExternal("https://example.com") : "no-bridge";
+          const openExternalRefused = bridge
+            ? await bridge.openExternal("file:///etc/passwd")
+            : "no-bridge";
 
           // Verify IndexedDB t3code:connection-runtime has zero stored catalog documents.
           const catalogDocsInIdb = await new Promise((resolve) => {
@@ -318,7 +320,7 @@ describe("Native Chat feature flag and isolated real Chat UI bundle (E2E)", () =
             catalogRead,
             catalogWrite,
             settingsRead,
-            openExternal,
+            openExternalRefused,
             hasBootError: document.getElementById("boot-error") !== null,
             hasBootShell: document.getElementById("boot-shell") !== null,
             rootChildCount: document.getElementById("root")?.childElementCount ?? 0,
@@ -343,7 +345,7 @@ describe("Native Chat feature flag and isolated real Chat UI bundle (E2E)", () =
           catalogRead: unknown;
           catalogWrite: unknown;
           settingsRead: unknown;
-          openExternal: unknown;
+          openExternalRefused: unknown;
           hasBootError: boolean;
           hasBootShell: boolean;
           rootChildCount: number;
@@ -407,7 +409,7 @@ describe("Native Chat feature flag and isolated real Chat UI bundle (E2E)", () =
     assert.isFalse(verification.nonChatInChatPartition);
     assert.isTrue(verification.hasChatMenuItem);
 
-    // Preload boundary (Varianta M: 0 IPC channels exposed to Chat bundle).
+    // Preload boundary (Varianta C+: narrow 3-channel lazurioDesktopHost, no lazurio / lazurioChat).
     assert.isFalse(verification.bootState.hasLazurio);
     assert.isFalse(verification.bootState.hasLazurioChat);
     assert.isTrue(verification.bootState.hasDesktopHost);
@@ -423,7 +425,7 @@ describe("Native Chat feature flag and isolated real Chat UI bundle (E2E)", () =
     assert.strictEqual(verification.bootState.catalogRead, null);
     assert.strictEqual(verification.bootState.catalogWrite, false);
     assert.strictEqual(verification.bootState.settingsRead, null);
-    assert.strictEqual(verification.bootState.openExternal, false);
+    assert.strictEqual(verification.bootState.openExternalRefused, false);
 
     // Real Chat UI mounted cleanly with Lazurio Chat title and hash routing.
     assert.isFalse(
@@ -441,12 +443,13 @@ describe("Native Chat feature flag and isolated real Chat UI bundle (E2E)", () =
       `expected hash-routed lazurio-app://shell/index.html URL, got ${verification.bootState.url}`,
     );
 
-    // CSP header enforcement: 4 pinned inline script hashes, no script unsafe-inline, connect-src 'self'.
+    // CSP header enforcement: 4 pinned inline script hashes, no script unsafe-inline, lazurio-app: in connect-src only.
     for (const hash of lock.inlineScriptHashes) {
       assert.include(verification.documentCspHeader, `'${hash}'`);
     }
     assert.notInclude(verification.documentCspHeader, "script-src 'self' 'unsafe-inline'");
-    assert.include(verification.documentCspHeader, "connect-src 'self'");
+    assert.notInclude(verification.documentCspHeader, "script-src 'self' lazurio-app:");
+    assert.include(verification.documentCspHeader, "connect-src 'self' lazurio-app:");
     assert.include(verification.documentCspHeader, "frame-ancestors 'none'");
     assert.isTrue(verification.bootState.cspProbeArmed);
     assert.deepStrictEqual(verification.cspViolations, []);

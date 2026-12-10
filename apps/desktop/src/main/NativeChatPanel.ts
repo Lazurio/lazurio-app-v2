@@ -8,6 +8,7 @@ import { TABS_CHANGED_CHANNEL } from "../shared/bridge.ts";
 import { registerIsolatedLocalView, registerView } from "./Hardening.ts";
 import { LOCAL_ENTRY } from "./LocalScheme.ts";
 import { localViewOptions } from "./MainWindow.ts";
+import type { NativeChatRelay } from "./NativeChatRelay.ts";
 import { chatViewOptions } from "./NativeChatView.ts";
 import { makePanelOpenings } from "./PanelRequests.ts";
 import { roomView, takeBubble } from "./StripBubbles.ts";
@@ -41,6 +42,7 @@ export interface NativeChatPanelOptions {
   readonly shellPreloadPath: string;
   readonly title: string;
   readonly parent: () => Option.Option<Electron.BaseWindow>;
+  readonly relay: Pick<NativeChatRelay, "registerChatView" | "unregisterChatView">;
   // The page of the Environment the panel opens on, none without one the person may open.
   readonly panelPage: () => Promise<Option.Option<PanelPage>>;
   // The panel's page could not be had: the panel stays closed, and the app logs why.
@@ -68,6 +70,7 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
     readonly layout: () => void;
     // Keeps the top bar over Chat and the panel, where its bubble opens.
     readonly raiseTopbar: () => void;
+    readonly webContentsId: number;
   }>();
   // The right panel's view while it shows, and its openings whose page is being had.
   let panel = Option.none<Electron.WebContentsView>();
@@ -86,6 +89,7 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
   const close = () => {
     closePanel();
     if (Option.isSome(current)) {
+      options.relay.unregisterChatView(current.value.webContentsId);
       if (!current.value.window.isDestroyed()) current.value.window.destroy();
     }
     current = Option.none();
@@ -115,6 +119,13 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
     const view = new Electron.WebContentsView(chatViewOptions(options.preloadPath));
     view.setBackgroundColor(BACKGROUND);
     registerIsolatedLocalView(view.webContents);
+    const webContentsId = view.webContents.id;
+    options.relay.registerChatView(view.webContents);
+
+    const unregister = () => {
+      options.relay.unregisterChatView(webContentsId);
+    };
+    view.webContents.once("destroyed", unregister);
 
     // Transparent, so that below its bar Chat shows until the strip label's bubble opens there.
     const topbar = new Electron.WebContentsView(localViewOptions(options.shellPreloadPath));
@@ -155,6 +166,7 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
     });
     window.contentView.on("bounds-changed", sayRoom);
     window.on("closed", () => {
+      unregister();
       // The panel's page goes with the window, as Chat and the top bar do.
       const shown = Option.toArray(panel);
       panel = Option.none();
@@ -164,7 +176,7 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
       }
       current = Option.none();
     });
-    current = Option.some({ window, layout, raiseTopbar });
+    current = Option.some({ window, layout, raiseTopbar, webContentsId });
     void topbar.webContents.loadURL(TOPBAR_PAGE);
     view.webContents.once("did-finish-load", () => {
       if (window.isDestroyed()) return;

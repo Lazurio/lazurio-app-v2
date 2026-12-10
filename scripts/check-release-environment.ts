@@ -1,5 +1,6 @@
-// Fails unless the release Environment of RELEASE_CHANNEL protects its publication
-// (lib/release-environment.ts). Reads GitHub's API through HttpClient and Schema.
+// Fails unless the Environment the build names (RELEASE_BUILD_ENVIRONMENT) is set up and, when the
+// run publishes (RELEASE_PUBLISH), the release Environment of RELEASE_CHANNEL protects its
+// publication (lib/release-environment.ts). Reads GitHub's API through HttpClient and Schema.
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Config from "effect/Config";
@@ -9,7 +10,7 @@ import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 
-import { environmentProblem } from "./lib/release-environment.ts";
+import { buildEnvironmentProblem, environmentProblem } from "./lib/release-environment.ts";
 
 const Environments = Schema.Struct({
   environments: Schema.Array(
@@ -40,7 +41,7 @@ class UnprotectedEnvironment extends Schema.TaggedError<UnprotectedEnvironment>(
   { problem: Schema.String },
 ) {
   override get message(): string {
-    return `${this.problem}; nothing is published until it is set up (docs/adr/0005, point 3)`;
+    return `${this.problem}; nothing is built or published until it is set up (docs/adr/0005, point 3; docs/signing.md)`;
   }
 }
 
@@ -49,6 +50,11 @@ const program = Effect.gen(function* () {
   const repository = yield* Config.String("GITHUB_REPOSITORY");
   const token = yield* Config.Redacted("GITHUB_TOKEN");
   const stableApprover = yield* Config.Int("RELEASE_STABLE_APPROVER_ID");
+  const build = yield* Config.Literals(
+    ["lazurio-app-signing", "lazurio-app-unsigned"],
+    "RELEASE_BUILD_ENVIRONMENT",
+  );
+  const publish = yield* Config.Boolean("RELEASE_PUBLISH");
   const client = (yield* HttpClient.HttpClient).pipe(HttpClient.filterStatusOk);
   const listed = yield* client
     .execute(
@@ -64,7 +70,19 @@ const program = Effect.gen(function* () {
       Effect.flatMap((response) => response.json),
       Effect.flatMap(decodeEnvironments),
     );
-  const environment = listed.environments.find((item) => item.name === `lazurio-app-${channel}`);
+  const find = (name: string) => listed.environments.find((item) => item.name === name);
+
+  const buildEnvironment = find(build);
+  const buildProblem = buildEnvironmentProblem(build, {
+    exists: buildEnvironment !== undefined,
+    deploymentPolicy: buildEnvironment?.deployment_branch_policy != null,
+  });
+  if (buildProblem !== undefined)
+    return yield* new UnprotectedEnvironment({ problem: buildProblem });
+  yield* Effect.logInfo(`the build may name the Environment ${build}`);
+  if (!publish) return;
+
+  const environment = find(`lazurio-app-${channel}`);
   const problem = environmentProblem(
     channel,
     {

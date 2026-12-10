@@ -113,10 +113,11 @@ const makeFakeSocket = (keyPair: DpopKeyPair) =>
           if (closed) {
             return Effect.fail(new NativeChatTransportError({ reason: "websocket-closed" }));
           }
-          sent.push(payload);
+          sent.push(typeof payload === "string" ? payload : Buffer.from(payload).toString("utf8"));
           return Effect.void;
         }),
       messages: Stream.fromQueue(inbox),
+      frames: Stream.fromQueue(inbox),
       close: (code = 1000, reason = "") => serverClose(code, reason),
       awaitClose: Deferred.await(closedDeferred),
     };
@@ -294,6 +295,22 @@ const makeHarness = Effect.fn("NativeChatSessionTest.makeHarness")(function* () 
         return true;
       }),
 
+    issueWebSocketTicketFor: (target, _accessToken, _dpopKeyPair, _use) =>
+      Effect.gen(function* () {
+        state.ticketCount += 1;
+        if (state.ticketStatus !== 200) {
+          return yield* new NativeChatTransportError({
+            reason: "http-status",
+            status: state.ticketStatus,
+            url: target.chatOrigin,
+          });
+        }
+        return {
+          ticket: Redacted.make(`ws-ticket-${state.ticketCount}`),
+          expiresAtMs: state.nowMs + 30_000,
+        };
+      }),
+
     issueWebSocketTicket: (target, _accessToken, _dpopKeyPair) =>
       Effect.gen(function* () {
         const gate = state.gateNextTicket;
@@ -336,6 +353,18 @@ const makeHarness = Effect.fn("NativeChatSessionTest.makeHarness")(function* () 
         };
       }),
 
+    requestAuthenticatedHttp: (target, _accessToken, _dpopKeyPair, _request) =>
+      Effect.fail(
+        new NativeChatTransportError({
+          reason: "http-status",
+          status: 501,
+          url: target.chatOrigin,
+        }),
+      ),
+
+    connectWebSocketPath: (_target, _ticket, dpopKeyPair, _wsOptions) =>
+      makeFakeSocket(dpopKeyPair).pipe(Effect.map((handle) => handle.ws)),
+
     connectWebSocket: (_target, _ticket, dpopKeyPair) =>
       Effect.gen(function* () {
         const handle = yield* makeFakeSocket(dpopKeyPair);
@@ -361,7 +390,10 @@ const makeHarness = Effect.fn("NativeChatSessionTest.makeHarness")(function* () 
                 );
               }
               yield* origSend(payload);
-              state.onWsSend?.(payload, handle.pushMessage);
+              state.onWsSend?.(
+                typeof payload === "string" ? payload : Buffer.from(payload).toString("utf8"),
+                handle.pushMessage,
+              );
             }),
         };
         const wrappedHandle: FakeSocketHandle = { ...handle, ws: wrappedWs };

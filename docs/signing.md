@@ -1,14 +1,14 @@
 # Signing Lazurio App
 
-Lazurio App is signed by Lazurio's own identities: on macOS with a Developer ID Application certificate, with notarization, and on Windows with Microsoft's Artifact Signing. Until an identity is in place, `release.yml` builds exactly as before: Windows unsigned and the Mac ad hoc ([ADR 0005](adr/0005-installers-updates-and-channels.md), point 7). Nothing secret goes into this repository, a log or a chat.
+Lazurio App is signed by Lazurio's own identities: on macOS with a Developer ID Application certificate, with notarization, and on Windows with Microsoft's Artifact Signing. Until an identity is in place, `release.yml` builds exactly as before: Windows unsigned and the Mac ad hoc ([ADR 0005](adr/0005-installers-updates-and-channels.md), point 7). That needs the Environment the build names to exist; without it the release builds nothing (#29). Nothing secret goes into this repository, a log or a chat.
 
 ## Where the identities live
 
-They are to live in the GitHub Environment **`lazurio-app-signing`** of `Lazurio/lazurio-app-v2`. Only the `build` job of `release.yml` uses it. **Neither that Environment nor the identities in it exist yet:** the Owner provisions them before the first published nightly, and until then a build here is as before, Windows unsigned and the Mac ad hoc.
+They are to live in the GitHub Environment **`lazurio-app-signing`** of `Lazurio/lazurio-app-v2`. Only the `build` job of `release.yml` uses it. **Neither that Environment nor the identities in it exist yet:** the Owner provisions them before the first published nightly. Until the Environment the build names exists, `release.yml` builds nothing: its `guard` job stops the run first (#29). Once it exists and holds no identity yet, a build is as before, Windows unsigned and the Mac ad hoc.
 
 **Deployment refs:** set the Environment to `main` and the tags `v*`, so that no pull request and no other branch can read it.
 
-**Which channels sign** is set by the repository variable `LAZURIO_APP_SIGNED_CHANNELS`. A build of a channel not in it takes the Environment `lazurio-app-unsigned`, which holds no identity, and builds as before.
+**Which channels sign** is set by the repository variable `LAZURIO_APP_SIGNED_CHANNELS`. A build of a channel not in it takes the Environment `lazurio-app-unsigned`, which holds no identity, and builds as before; that Environment has to exist too.
 
 - **`nightly stable`:** every nightly is signed. Whatever review lets into `main` comes out signed. `lazurio-app-signing` has no required reviewer, and Publication stays at the gate `lazurio-app-stable`.
 - **`stable`:** only a stable build signs. Stable builds run from a nightly's tag. Give `lazurio-app-signing` a required reviewer, so that no build reaches the identities before someone approves it.
@@ -19,7 +19,7 @@ They are to live in the GitHub Environment **`lazurio-app-signing`** of `Lazurio
 
   **The Owner sets the variable together with the identities**, for example to `nightly stable`. From then on a Mac build of a channel it names stops without the whole Developer ID (below).
 
-**Create the Environment with these rules before adding a secret.** A workflow run creates it by itself, but without any rules.
+**Create the Environment with these rules before adding a secret.** GitHub creates a missing Environment by itself, without any rules, when a job names it. The `guard` job of `release.yml` therefore checks that the build's Environment exists before the `build` job names it, and for `lazurio-app-signing` that it has a deployment policy (#29). **It checks only that a policy exists, not which refs it allows:** a custom policy of `*` passes too (#31). Check yourself that the policy allows exactly `main` and the tags `v*` before adding a secret.
 
 | Name                      | Kind     | What it is                                                                            |
 | ------------------------- | -------- | ------------------------------------------------------------------------------------- |

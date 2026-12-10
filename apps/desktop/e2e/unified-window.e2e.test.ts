@@ -179,28 +179,25 @@ describe("the unified window", () => {
         ),
       );
       if (window === undefined) throw new Error("no unified window");
-      const started = (globalThis as { started?: Record<number, string> }).started ?? {};
-      const panelIds = Object.entries(started)
-        .filter(([, url]) => url.startsWith("https://launchpad."))
-        .map(([id]) => Number(id));
+      // The panel is the view after Chat: its page's id, taken before the window closes.
+      const views = window.contentView.children.filter(
+        (child): child is Electron.WebContentsView => "webContents" in child,
+      );
+      const panel = views[2]?.webContents;
+      if (panel === undefined) throw new Error("no right panel to close with the window");
+      const panelId = panel.id;
+      const ended = new Promise<void>((resolve) => {
+        if (panel.isDestroyed()) return resolve();
+        panel.once("destroyed", () => resolve());
+      });
       await new Promise<void>((resolve) => {
         window.once("closed", () => resolve());
         window.close();
       });
-      // A page closes on its own time: each panel's page must end, or the test times out.
-      const panels = webContents
-        .getAllWebContents()
-        .filter((contents) => panelIds.includes(contents.id));
-      await Promise.all(
-        panels.map(
-          (contents) =>
-            new Promise<void>((resolve) => {
-              if (contents.isDestroyed()) return resolve();
-              contents.once("destroyed", () => resolve());
-            }),
-        ),
-      );
-      return panels.filter((contents) => !contents.isDestroyed()).length;
+      // A page closes on its own time: the panel's must end, or the test times out.
+      await ended;
+      const found = webContents.fromId(panelId);
+      return found === undefined || found.isDestroyed() ? 0 : 1;
     });
     assert.strictEqual(left, 0);
   });

@@ -7,6 +7,7 @@ import { registerIsolatedLocalView, registerView } from "./Hardening.ts";
 import { LOCAL_ENTRY } from "./LocalScheme.ts";
 import { localViewOptions } from "./MainWindow.ts";
 import { chatViewOptions, type NativeChatBridge } from "./NativeChatView.ts";
+import { makePanelRequests } from "./PanelRequests.ts";
 import { panelViewOptions } from "./PanelSessions.ts";
 import { unifiedLayout } from "./UnifiedLayout.ts";
 
@@ -56,10 +57,9 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
     readonly webContentsId: number;
     readonly layout: () => void;
   }>();
-  // The right panel's view while it shows, and whether its page is being had for an opening that
-  // a second toggle has not yet called off.
+  // The right panel's view while it shows, and its openings whose page is being had.
   let panel = Option.none<Electron.WebContentsView>();
-  let pending = false;
+  const requests = makePanelRequests();
   const closePanel = () => {
     if (Option.isNone(panel)) return;
     const view = panel.value;
@@ -130,7 +130,7 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
       // The panel's page goes with the window, as Chat and the top bar do.
       const shown = Option.toArray(panel);
       panel = Option.none();
-      pending = false;
+      requests.reset();
       for (const each of [view, topbar, ...shown]) {
         if (!each.webContents.isDestroyed()) each.webContents.close();
       }
@@ -162,17 +162,13 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
   // window is narrow (UnifiedLayout.ts); a second toggle closes it.
   const togglePanel: NativeChatPanel["togglePanel"] = () => {
     if (Option.isSome(panel)) return closePanel();
-    // A toggle while the page is being had calls the opening off.
-    if (pending) {
-      pending = false;
-      return;
-    }
-    pending = true;
+    // A toggle while the page is being had calls the opening off (PanelRequests.ts).
+    const id = requests.toggle();
+    if (id === undefined) return;
     open();
     void options.panelPage().then(
       (page) => {
-        if (!pending) return;
-        pending = false;
+        if (!requests.settle(id)) return;
         if (Option.isNone(page) || Option.isNone(current) || current.value.window.isDestroyed())
           return;
         if (Option.isSome(panel)) return;
@@ -185,7 +181,7 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
         void view.webContents.loadURL(page.value.address);
       },
       (cause: unknown) => {
-        pending = false;
+        requests.fail(id);
         options.panelFailed(cause);
       },
     );

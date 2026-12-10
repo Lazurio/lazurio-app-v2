@@ -1,4 +1,4 @@
-// End-to-end: the strip label's bubble in the unified window's top bar (StripBubbles.ts). Its view
+// End-to-end: the strip label's bubble in the unified window's top bar (ShellBridge.ts). Its view
 // grows over Chat while the bubble is open, the bubble's action works, and it shrinks back after.
 // @effect-diagnostics-next-line nodeBuiltinImport:off - The test resolves the app's path.
 import * as NodePath from "node:path";

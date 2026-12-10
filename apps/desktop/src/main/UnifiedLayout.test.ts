@@ -38,6 +38,31 @@ describe("the unified window's layout", () => {
     });
   });
 
+  it("gives the panel the full window width when Chat is not shown", () => {
+    for (const width of [1440, NARROW_BREAKPOINT, 390]) {
+      const layout = unifiedLayout({ width, height: 860 }, true, 0, 120, false);
+      assert.deepStrictEqual(layout.topbar, { x: 0, y: 0, width, height: TOPBAR_HEIGHT + 120 });
+      assert.deepStrictEqual(layout.chat, { x: 0, y: TOPBAR_HEIGHT, width: 0, height: 0 });
+      assert.deepStrictEqual(layout.panel, {
+        x: 0,
+        y: TOPBAR_HEIGHT,
+        width,
+        height: 860 - TOPBAR_HEIGHT,
+      });
+    }
+    const framed = unifiedLayout({ width: 1440, height: 860 }, true, 3, 0, false);
+    assert.deepStrictEqual(framed.panel, {
+      x: 3,
+      y: 3 + TOPBAR_HEIGHT,
+      width: 1434,
+      height: 854 - TOPBAR_HEIGHT,
+    });
+    assert.strictEqual(
+      unifiedLayout({ width: 1440, height: 860 }, false, 0, 0, false).panel,
+      undefined,
+    );
+  });
+
   it.each([
     { case: "at the breakpoint", width: NARROW_BREAKPOINT, panel: 380 },
     { case: "in a phone's width", width: 390, panel: Math.floor(390 * 0.88) },

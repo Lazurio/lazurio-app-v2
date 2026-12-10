@@ -979,7 +979,10 @@ const program = Effect.gen(function* () {
               keystore,
               path: keyFile,
               allowWithoutKeystore: !Electron.app.isPackaged,
-            }).pipe(Effect.provideService(FileSystem.FileSystem, fileSystem)),
+            }).pipe(
+              Effect.provideService(FileSystem.FileSystem, fileSystem),
+              Effect.provideService(Path.Path, path),
+            ),
         })
       : Tailnet.noTailnets;
   // Agent Desktop (docs/adr/0006): the Device helper of the helpers list, if this build has it.

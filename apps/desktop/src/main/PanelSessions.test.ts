@@ -1,10 +1,15 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
+import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
+import * as References from "effect/References";
 
 import * as PanelSessions from "./PanelSessions.ts";
 
@@ -19,7 +24,11 @@ interface FakeSession {
   readonly downloads: Array<(event: { preventDefault: () => void }) => void>;
 }
 
-const harness = (key: Option.Option<string>, partitionsDirectory: string) => {
+const harness = (
+  key: Option.Option<string>,
+  partitionsDirectory: string,
+  routing: (session: Electron.Session) => Effect.Effect<void> = () => Effect.void,
+) => {
   const made: Array<FakeSession> = [];
   const hardened: Array<string> = [];
   const routed: Array<string> = [];
@@ -48,7 +57,11 @@ const harness = (key: Option.Option<string>, partitionsDirectory: string) => {
     harden: (session) =>
       Effect.sync(() => void hardened.push((session as unknown as FakeSession).partition)),
     route: (session) =>
-      Effect.sync(() => void routed.push((session as unknown as FakeSession).partition)),
+      routing(session).pipe(
+        Effect.andThen(
+          Effect.sync(() => void routed.push((session as unknown as FakeSession).partition)),
+        ),
+      ),
     signInKey: Effect.succeed(key),
     partitionsDirectory,
   };
@@ -56,6 +69,19 @@ const harness = (key: Option.Option<string>, partitionsDirectory: string) => {
 };
 
 const partitionOf = (session: Electron.Session) => (session as unknown as FakeSession).partition;
+
+const logsOf = <A, E, R>(body: Effect.Effect<A, E, R>) =>
+  Effect.gen(function* () {
+    const lines: Array<string> = [];
+    const logger = Logger.map(Logger.formatJson, (line) => {
+      lines.push(line);
+    });
+    yield* body.pipe(
+      Effect.provide(Logger.layer([logger])),
+      Effect.provideService(References.MinimumLogLevel, "All"),
+    );
+    return (message: string) => lines.filter((line) => line.includes(message));
+  });
 
 const inTemp = <A, E>(
   run: (directory: string) => Effect.Effect<A, E, FileSystem.FileSystem | Path.Path>,
@@ -186,7 +212,7 @@ describe("PanelSessions", () => {
         source.indexOf("const signOutApp = Effect.suspend("),
         source.indexOf("}).pipe(", source.indexOf("const signOutApp = Effect.suspend(")),
       );
-      assert.include(signOut, "panel.clearAll");
+      assert.include(signOut, "PanelSessions.signOutClearing(switches.signOut, panelSessions)");
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 
@@ -222,6 +248,115 @@ describe("PanelSessions", () => {
           assert.sameMembers([...(yield* fileSystem.readDirectory(directory))], stays);
         }),
       ),
+  );
+
+  it.effect("clears the panel also when the sign-out ended Auth but Device's stops failed", () =>
+    inTemp((directory) =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const test = harness(Option.some(KEY), directory);
+        const panel = yield* PanelSessions.make(test.options);
+        yield* panel.sessionFor({ environmentId: OWN, access: "own" });
+        yield* fileSystem.makeDirectory(path.join(directory, `lazurio-panel-${KEY}-${OWN}`));
+        const notConfirmed = yield* Effect.exit(
+          PanelSessions.signOutClearing(Effect.fail("not-confirmed"), Option.some(panel)),
+        );
+        assert.deepStrictEqual(notConfirmed, Exit.fail("not-confirmed"));
+        assert.sameMembers(test.made[0]?.cleared ?? [], ["storage", "cache", "auth"]);
+        assert.deepStrictEqual([...(yield* fileSystem.readDirectory(directory))], []);
+      }),
+    ),
+  );
+
+  it.effect("gives a second, simultaneous opening the session only once it is prepared", () =>
+    inTemp((directory) =>
+      Effect.gen(function* () {
+        const routing = yield* Deferred.make<void>();
+        const test = harness(Option.some(KEY), directory, () => Deferred.await(routing));
+        const panel = yield* PanelSessions.make(test.options);
+        const open = panel.sessionFor({ environmentId: OWN, access: "own" });
+        const first = yield* Effect.forkChild(open);
+        const second = yield* Effect.forkChild(open);
+        yield* Effect.yieldNow;
+        yield* Effect.yieldNow;
+        assert.isUndefined(second.pollUnsafe());
+        assert.lengthOf(test.made, 1);
+        yield* Deferred.succeed(routing, undefined);
+        const sessions = [yield* Fiber.join(first), yield* Fiber.join(second)];
+        assert.strictEqual(sessions[0], sessions[1]);
+        assert.lengthOf(test.hardened, 1);
+        assert.lengthOf(test.routed, 1);
+        assert.lengthOf(test.made[0]?.downloads ?? [], 1);
+      }),
+    ),
+  );
+
+  it.effect("prepares a session again after its preparation failed", () =>
+    inTemp((directory) =>
+      Effect.gen(function* () {
+        let attempts = 0;
+        const test = harness(Option.some(KEY), directory, () =>
+          Effect.suspend(() => {
+            attempts += 1;
+            return attempts === 1 ? Effect.die("the helper did not answer") : Effect.void;
+          }),
+        );
+        const panel = yield* PanelSessions.make(test.options);
+        const failed = yield* Effect.exit(panel.sessionFor({ environmentId: OWN, access: "own" }));
+        assert.isTrue(Exit.isFailure(failed));
+        const session = yield* panel.sessionFor({ environmentId: OWN, access: "own" });
+        assert.strictEqual(partitionOf(session), `persist:lazurio-panel-${KEY}-${OWN}`);
+        assert.strictEqual(attempts, 2);
+        assert.lengthOf(test.routed, 1);
+        assert.lengthOf(test.made[0]?.downloads ?? [], 1);
+      }),
+    ),
+  );
+
+  it.effect("logs a panel folder it could not remove, and the start goes on", () =>
+    Effect.gen(function* () {
+      const fileSystem = FileSystem.makeNoop({
+        readDirectory: () => Effect.succeed([`lazurio-panel-fedcba9876543210-${OWN}`]),
+        remove: () =>
+          Effect.fail(
+            PlatformError.systemError({
+              _tag: "PermissionDenied",
+              module: "FileSystem",
+              method: "remove",
+            }),
+          ),
+      });
+      const logged = yield* logsOf(
+        PanelSessions.make(harness(Option.some(KEY), "/partitions").options).pipe(
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+        ),
+      );
+      const lines = logged("A panel partition's folder could not be removed");
+      assert.lengthOf(lines, 1);
+      assert.include(lines[0], "PermissionDenied");
+      assert.notInclude(lines[0], "fedcba9876543210");
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect.each([
+    { case: "is missing, silently", tag: "NotFound" as const, warnings: 0 },
+    { case: "cannot be read, with a warning", tag: "PermissionDenied" as const, warnings: 1 },
+  ])("starts when the partitions' folder $case", ({ tag, warnings }) =>
+    Effect.gen(function* () {
+      const fileSystem = FileSystem.makeNoop({
+        readDirectory: () =>
+          Effect.fail(
+            PlatformError.systemError({ _tag: tag, module: "FileSystem", method: "readDirectory" }),
+          ),
+      });
+      const logged = yield* logsOf(
+        PanelSessions.make(harness(Option.some(KEY), "/partitions").options).pipe(
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+        ),
+      );
+      assert.lengthOf(logged("The panel's partitions could not be read"), warnings);
+    }).pipe(Effect.provide(NodeServices.layer)),
   );
 
   it("gives a panel view no preload", () => {

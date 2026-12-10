@@ -1,4 +1,6 @@
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
@@ -71,30 +73,59 @@ export const panelViewOptions = (
 });
 
 // Removes the persistent panel partitions of every other sign-in, before any of them loads: a
-// session that ended without the app's sign-out (a refused refresh) leaves no cookies behind.
+// session that ended without the app's sign-out (a refused refresh) leaves no cookies behind. A
+// folder that stays is logged; no later sign-in reaches it, its name keeps the old key.
 const removeOtherSignIns = Effect.fn("PanelSessions.removeOtherSignIns")(function* (
   directory: string,
   key: Option.Option<string>,
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const names = yield* fileSystem.readDirectory(directory).pipe(Effect.orElseSucceed(() => []));
+  // Electron makes the folder with the first persistent partition.
+  const names = yield* fileSystem.readDirectory(directory).pipe(
+    Effect.catchIf(
+      (error) => error.reason._tag === "NotFound",
+      () => Effect.succeed([]),
+    ),
+    Effect.catch((error) =>
+      Effect.logWarning("The panel's partitions could not be read", {
+        reason: error.reason._tag,
+      }).pipe(Effect.as([])),
+    ),
+  );
   const keep = Option.map(key, (value) => `${PANEL}${value}-`);
   for (const name of names) {
     if (!name.startsWith(PANEL) || name.startsWith(MEMORY)) continue;
     if (Option.isSome(keep) && name.startsWith(keep.value)) continue;
-    yield* fileSystem
-      .remove(path.join(directory, name), { recursive: true, force: true })
-      .pipe(Effect.ignore);
+    yield* fileSystem.remove(path.join(directory, name), { recursive: true, force: true }).pipe(
+      Effect.catch((error) =>
+        Effect.logWarning("A panel partition's folder could not be removed", {
+          reason: error.reason._tag,
+        }),
+      ),
+    );
   }
 });
+
+// The app's sign-out, after which the panel's sessions are cleared also when it failed: Device's
+// stops may go unconfirmed after Auth's session already ended.
+export const signOutClearing = <E>(
+  signOut: Effect.Effect<void, E>,
+  panelSessions: Option.Option<PanelSessions>,
+): Effect.Effect<void, E> =>
+  Option.match(panelSessions, {
+    onNone: () => signOut,
+    onSome: (panel) => signOut.pipe(Effect.ensuring(panel.clearAll)),
+  });
 
 export const make = Effect.fn("PanelSessions.make")(function* (options: PanelSessionsOptions) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   yield* removeOtherSignIns(options.partitionsDirectory, yield* options.signInKey);
-  const persistent = new Map<string, Electron.Session>();
-  const memory = new Set<Electron.Session>();
+  // A persistent session, by partition, while it is prepared and after: a second opening waits for
+  // the first's preparation, and one that failed is dropped so the next opening prepares again.
+  const persistent = new Map<string, Deferred.Deferred<Electron.Session>>();
+  const made = new Set<Electron.Session>();
   let opened = 0;
 
   // A new session takes the remote views' hardening and routing, and declines downloads until
@@ -119,7 +150,7 @@ export const make = Effect.fn("PanelSessions.make")(function* (options: PanelSes
     Effect.suspend(() => {
       opened += 1;
       const session = options.fromPartition(`${MEMORY}${environmentId}-${opened}`);
-      memory.add(session);
+      made.add(session);
       return prepare(session);
     });
 
@@ -134,16 +165,27 @@ export const make = Effect.fn("PanelSessions.make")(function* (options: PanelSes
       }
       const partition = `persist:${PANEL}${key.value}-${environment.environmentId}`;
       const known = persistent.get(partition);
-      if (known !== undefined) return known;
+      if (known !== undefined) return yield* Deferred.await(known);
+      const ready = Deferred.makeUnsafe<Electron.Session>();
+      persistent.set(partition, ready);
       const session = options.fromPartition(partition);
-      persistent.set(partition, session);
-      return yield* prepare(session);
+      made.add(session);
+      return yield* prepare(session).pipe(
+        Effect.onExit((exit) =>
+          Effect.suspend(() => {
+            if (Exit.isFailure(exit) && persistent.get(partition) === ready) {
+              persistent.delete(partition);
+            }
+            return Deferred.done(ready, exit);
+          }),
+        ),
+      );
     }),
     // First the sessions this run opened, through Electron, then every persistent panel partition's
     // folder, as a start without a sign-in removes them: nothing of the panel outlives a sign-out.
     clearAll: Effect.promise(() =>
       Promise.all(
-        [...persistent.values(), ...memory].map((session) =>
+        [...made].map((session) =>
           Promise.all([session.clearStorageData(), session.clearCache(), session.clearAuthCache()]),
         ),
       ),
@@ -151,7 +193,7 @@ export const make = Effect.fn("PanelSessions.make")(function* (options: PanelSes
       Effect.andThen(
         Effect.sync(() => {
           persistent.clear();
-          memory.clear();
+          made.clear();
         }),
       ),
       Effect.andThen(removeOtherSignIns(options.partitionsDirectory, Option.none())),

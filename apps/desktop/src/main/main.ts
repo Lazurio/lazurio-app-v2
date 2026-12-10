@@ -1121,13 +1121,7 @@ const program = Effect.gen(function* () {
   const signOutApp = Effect.suspend(() => {
     signingOut = true;
     return restartGate.hold.pipe(
-      Effect.andThen(switches.signOut),
-      Effect.andThen(
-        Option.match(panelSessions, {
-          onNone: () => Effect.void,
-          onSome: (panel) => panel.clearAll,
-        }),
-      ),
+      Effect.andThen(PanelSessions.signOutClearing(switches.signOut, panelSessions)),
     );
   }).pipe(
     Effect.ensuring(

@@ -29,12 +29,33 @@ describe("NativeChatCatalog", () => {
     assert.deepStrictEqual(Option.getOrUndefined(chatTargetOf(TEAM)), {
       environmentId: "00000000-0000-4000-8000-0000000e0001",
       kind: "team",
+      access: "own",
       chatOrigin: "https://t3code.team-01.example.lazurio.io",
       launchpadOrigin: "https://launchpad.team-01.example.lazurio.io",
     });
     assert.deepStrictEqual(
       Option.getOrUndefined(chatTargetOf(PERSONAL))?.chatOrigin,
       "https://t3code.david.personal.lazurio.io",
+    );
+  });
+
+  it.each([
+    {
+      case: "without access, as the person's read lists only their own",
+      access: undefined,
+      is: "own",
+    },
+    { case: "the person's own, assignee", access: "assignee", is: "own" },
+    { case: "someone else's, service", access: "service", is: "service" },
+    { case: "of an access the app does not know", access: "observer", is: "service" },
+    { case: "of an access that is no word", access: 3, is: "service" },
+  ])("takes a record $case", ({ access, is }) => {
+    const record = access === undefined ? TEAM : { ...TEAM, access };
+    assert.strictEqual(Option.getOrThrow(chatTargetOf(record)).access, is);
+    const catalog = makeCatalog([record]);
+    assert.deepStrictEqual(
+      catalog.accessOfEnvironment("00000000-0000-4000-8000-0000000e0001"),
+      Option.some(is),
     );
   });
 
@@ -215,5 +236,23 @@ describe("NativeChatCatalog", () => {
       ["00000000-0000-4000-8000-0000000e0001"],
     );
     assert.deepStrictEqual(catalog.labelOf("unknown"), { name: "unknown" });
+  });
+
+  it("tells its listeners when a Launchpad named an Environment, and only then", () => {
+    const catalog = makeCatalog([TEAM]);
+    let told = 0;
+    const stop = catalog.onNamesChanged(() => {
+      told += 1;
+    });
+    catalog.updateNames("https://launchpad.elsewhere.example.lazurio.io", { name: "Jinde" });
+    assert.strictEqual(told, 0);
+    catalog.updateNames("https://launchpad.team-01.example.lazurio.io", {
+      name: "Týmové Prostředí",
+      organization: "Ukázková Organizace",
+    });
+    assert.strictEqual(told, 1);
+    stop();
+    catalog.updateNames("https://launchpad.team-01.example.lazurio.io", { name: "Znovu" });
+    assert.strictEqual(told, 1);
   });
 });

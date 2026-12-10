@@ -23,6 +23,8 @@ const EnvironmentViewSchema = Schema.Struct({
   baseHost: Schema.String,
   apps: Schema.Array(Schema.String),
   state: Schema.Literals(["prepared", "active", "retired"]),
+  // Read as it comes: the person's read gives none (Auth#291), a later one may (accessOf).
+  access: Schema.optional(Schema.Unknown),
 });
 type EnvironmentView = typeof EnvironmentViewSchema.Type;
 export type EnvironmentKind = EnvironmentView["kind"];
@@ -51,12 +53,20 @@ const isAppList = (apps: ReadonlyArray<string>): boolean =>
 interface CatalogEntry {
   readonly environmentId: string;
   readonly kind: EnvironmentKind;
+  readonly access: EnvironmentAccess;
   readonly chatOrigin: string;
   // The Environment's Launchpad, only to read its human names (ShellNames); never a target.
   readonly launchpadOrigin: string;
   readonly name: string;
   readonly organization?: string;
 }
+
+// Whose the Environment is (the coordinator's decision of 2026-12-10): the person's read lists only
+// their own and says nothing of it, so a record without `access` is `own`; one that says it is as
+// it says, `assignee` the person's own, and anything else someone else's, `service`.
+export type EnvironmentAccess = "own" | "service";
+const accessOf = (access: unknown): EnvironmentAccess =>
+  access === undefined || access === "assignee" ? "own" : "service";
 
 // An Environment Native Chat may reach: an `active` record that lists `t3code`, in Auth's forms.
 // Anything else, a record Auth marked `invalid` too, gives none.
@@ -65,6 +75,7 @@ export const chatTargetOf = (
 ): Option.Option<{
   readonly environmentId: string;
   readonly kind: EnvironmentKind;
+  readonly access: EnvironmentAccess;
   readonly chatOrigin: string;
   readonly launchpadOrigin: string;
 }> =>
@@ -77,6 +88,7 @@ export const chatTargetOf = (
       ? Option.some({
           environmentId: record.id,
           kind: record.kind,
+          access: accessOf(record.access),
           chatOrigin: `https://${CHAT_APP}.${record.baseHost}`,
           launchpadOrigin: `https://${NAMES_APP}.${record.baseHost}`,
         })
@@ -100,12 +112,16 @@ export interface NativeChatCatalog {
   };
   // The kind of the record, for the Environment switcher (EnvironmentSwitcher.ts).
   readonly kindOf: (environmentId: string) => Option.Option<EnvironmentKind>;
+  // Whose the Environment is (accessOf), for the switcher, the right panel and the 0248 frame.
+  readonly accessOfEnvironment: (environmentId: string) => Option.Option<EnvironmentAccess>;
   // The Environment's Launchpad, `https://launchpad.<baseHost>` by Auth's rule 0146, which the
   // unified window's right panel shows.
   readonly launchpadOf: (environmentId: string) => Option.Option<string>;
   // The Launchpad origin of a known Environment, whose human names the app may read.
   readonly knowsLaunchpad: (launchpadOrigin: string) => boolean;
   readonly updateNames: (launchpadOrigin: string, names: EnvironmentNames) => void;
+  // Calls the listener after names changed (updateNames); the result stops it.
+  readonly onNamesChanged: (listener: () => void) => () => void;
 }
 
 const labelFor = (
@@ -135,6 +151,7 @@ export const makeCatalog = (
     }
   }
   const entries = new Map<string, CatalogEntry>();
+  const namesListeners = new Set<() => void>();
   for (const view of views) {
     for (const target of Option.toArray(chatTargetOf(view))) {
       if (counts.get(target.environmentId) !== 1) continue;
@@ -173,6 +190,8 @@ export const makeCatalog = (
     },
     kindOf: (environmentId) =>
       Option.map(Option.fromUndefinedOr(entries.get(environmentId)), (entry) => entry.kind),
+    accessOfEnvironment: (environmentId) =>
+      Option.map(Option.fromUndefinedOr(entries.get(environmentId)), (entry) => entry.access),
     launchpadOf: (environmentId) =>
       Option.map(
         Option.fromUndefinedOr(entries.get(environmentId)),
@@ -183,6 +202,13 @@ export const makeCatalog = (
       const entry = byLaunchpad(launchpadOrigin);
       if (entry === undefined) return;
       entries.set(entry.environmentId, { ...entry, ...labelFor(launchpadOrigin, names) });
+      for (const listener of namesListeners) listener();
+    },
+    onNamesChanged: (listener) => {
+      namesListeners.add(listener);
+      return () => {
+        namesListeners.delete(listener);
+      };
     },
   };
 };

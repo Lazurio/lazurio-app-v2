@@ -128,6 +128,8 @@ export interface Text {
   readonly menu: MenuText;
   // The strip of the main window's tabs (Tabs.tsx).
   readonly tabs: TabsText;
+  // The unified window's 0248 frame (EnvironmentFrame.ts): what its label says before the name.
+  readonly frame: { readonly shared: string; readonly serviced: string };
   // The system could not open an address in the browser.
   readonly browser: { readonly failed: string; readonly copy: string; readonly close: string };
   // The menu of a right-click on a page (ContextMenu.ts).
@@ -501,6 +503,7 @@ export interface UpdatesText {
 }
 
 const cs: Text = {
+  frame: { shared: "Sdílené", serviced: "Cizí Prostředí" },
   generation: "Generace",
   version: "Verze",
   helpers: "Pomocné programy",
@@ -980,6 +983,7 @@ const cs: Text = {
 };
 
 const en: Text = {
+  frame: { shared: "Shared", serviced: "Someone else's Environment" },
   generation: "Generation",
   version: "Version",
   helpers: "Helper programs",

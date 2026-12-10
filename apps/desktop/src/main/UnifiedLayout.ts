@@ -24,15 +24,38 @@ export const NARROW_BREAKPOINT = 780;
 const NARROW_PANEL = 380;
 const NARROW_SHARE = 0.88;
 
-// `bubble` is the height the top bar's status bubble takes over Chat while it is open: the bar's
-// view grows by it, over Chat and the panel, and they keep their place.
+// `inset` leaves room around the views for the 0248 frame (EnvironmentFrame.ts), which the window's
+// own background draws. `bubble` is the height the top bar's status bubble takes over Chat while it
+// is open: the bar's view grows by it, over Chat and the panel, and they keep their place.
 export const unifiedLayout = (
   window: { readonly width: number; readonly height: number },
   panelOpen: boolean,
+  inset = 0,
   bubble = 0,
 ): UnifiedLayout => {
-  const width = Math.max(0, Math.round(window.width));
-  const height = Math.max(0, Math.round(window.height));
+  const edge = Math.max(0, Math.round(inset));
+  const inner = unifiedLayoutInside(
+    {
+      width: Math.max(0, Math.round(window.width) - 2 * edge),
+      height: Math.max(0, Math.round(window.height) - 2 * edge),
+    },
+    panelOpen,
+    bubble,
+  );
+  const moved = (bounds: Bounds): Bounds => ({ ...bounds, x: bounds.x + edge, y: bounds.y + edge });
+  return {
+    topbar: moved(inner.topbar),
+    chat: moved(inner.chat),
+    panel: inner.panel === undefined ? undefined : moved(inner.panel),
+  };
+};
+
+const unifiedLayoutInside = (
+  window: { readonly width: number; readonly height: number },
+  panelOpen: boolean,
+  bubble: number,
+): UnifiedLayout => {
+  const { width, height } = window;
   const top = Math.min(TOPBAR_HEIGHT, height);
   const below = height - top;
   const grown = Math.min(height, top + Math.max(0, Math.round(bubble)));

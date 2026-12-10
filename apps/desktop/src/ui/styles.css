@@ -1446,3 +1446,52 @@ body:has(.tabs) {
   font-weight: 700;
   letter-spacing: -0.01em;
 }
+
+/* The 0248 frame's label at the top of the unified window, as the prototype's `.frame-0248__label`:
+   in the frame's tone, hanging from the window's top edge over the bar's middle. */
+.unified-topbar {
+  position: relative;
+}
+
+.unified-frame {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  /* Clear of Lazurio's name on either side, also with a long Environment's name. */
+  max-width: calc(100% - 180px);
+  padding: 2px 12px 3px;
+  border-radius: 0 0 8px 8px;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transform: translateX(-50%);
+}
+
+.unified-frame[data-tone="blue"] {
+  background: #3e63dd;
+}
+
+.unified-frame[data-tone="red"] {
+  background: #e5484d;
+}
+
+.unified-frame__tag {
+  letter-spacing: 0.02em;
+}
+
+.unified-frame__sep {
+  opacity: 0.5;
+}
+
+.unified-frame__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

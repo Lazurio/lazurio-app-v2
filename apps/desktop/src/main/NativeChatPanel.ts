@@ -8,6 +8,7 @@ import { TABS_CHANGED_CHANNEL } from "../shared/bridge.ts";
 import { registerIsolatedLocalView, registerView } from "./Hardening.ts";
 import { LOCAL_ENTRY } from "./LocalScheme.ts";
 import { localViewOptions } from "./MainWindow.ts";
+import { FRAME_COLOR, FRAME_WIDTH } from "./EnvironmentFrame.ts";
 import type { NativeChatRelay } from "./NativeChatRelay.ts";
 import { chatViewOptions } from "./NativeChatView.ts";
 import { makePanelOpenings } from "./PanelRequests.ts";
@@ -60,6 +61,8 @@ export interface NativeChatPanel {
   readonly visible: () => boolean;
   // Opens the right panel beside Chat, or closes it; opens the window first.
   readonly togglePanel: () => void;
+  // The 0248 frame around the window (EnvironmentFrame.ts), none around the person's own.
+  readonly setFrame: (tone: "blue" | "red" | null) => void;
   // The person chose another Environment: a panel shown or opening closes, and opens again on it.
   readonly environmentChanged: () => void;
 }
@@ -74,6 +77,11 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
   }>();
   // The right panel's view while it shows, and its openings whose page is being had.
   let panel = Option.none<Electron.WebContentsView>();
+  // The frame's tone: the window's background shows it around the views, inset by FRAME_WIDTH.
+  let frame: "blue" | "red" | null = null;
+  // The open window's top bar learns its room again when the frame comes or goes.
+  let frameChanged = () => {};
+  const frameColor = () => (frame === null ? BACKGROUND : FRAME_COLOR[frame]);
   const closePanel = () => {
     if (Option.isNone(panel)) return;
     const view = panel.value;
@@ -113,7 +121,7 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
       ...(parent === undefined || parent.isDestroyed() ? {} : { parent }),
       show: false,
       title: options.title,
-      backgroundColor: BACKGROUND,
+      backgroundColor: frameColor(),
     });
     window.removeMenu();
     const view = new Electron.WebContentsView(chatViewOptions(options.preloadPath));
@@ -137,7 +145,12 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
     const raiseTopbar = () => window.contentView.addChildView(topbar);
     let bubble = 0;
     const layout = () => {
-      const bounds = unifiedLayout(window.contentView.getBounds(), Option.isSome(panel), bubble);
+      const bounds = unifiedLayout(
+        window.contentView.getBounds(),
+        Option.isSome(panel),
+        frame === null ? 0 : FRAME_WIDTH,
+        bubble,
+      );
       topbar.setBounds(bounds.topbar);
       view.setBounds(bounds.chat);
       if (Option.isSome(panel) && bounds.panel !== undefined) panel.value.setBounds(bounds.panel);
@@ -146,7 +159,14 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
     window.contentView.on("bounds-changed", layout);
     // The strip label's bubble asks for its height and learns its room (StripBubbles.ts): the bar
     // grows over Chat, never past the window, and the bubble scrolls within its room.
-    const room = () => Math.max(0, window.contentView.getBounds().height - TOPBAR_HEIGHT);
+    // Inside the 0248 frame the views stand FRAME_WIDTH from each edge.
+    const room = () =>
+      Math.max(
+        0,
+        window.contentView.getBounds().height -
+          TOPBAR_HEIGHT -
+          (frame === null ? 0 : 2 * FRAME_WIDTH),
+      );
     let roomSaid = -1;
     const sayRoom = () => {
       const now = room();
@@ -165,6 +185,7 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
       room,
     });
     window.contentView.on("bounds-changed", sayRoom);
+    frameChanged = sayRoom;
     window.on("closed", () => {
       unregister();
       // The panel's page goes with the window, as Chat and the top bar do.
@@ -222,12 +243,22 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
 
   const panelOpen = () => Option.isSome(panel);
 
+  const setFrame: NativeChatPanel["setFrame"] = (tone) => {
+    if (tone === frame) return;
+    frame = tone;
+    if (Option.isNone(current) || current.value.window.isDestroyed()) return;
+    current.value.window.setBackgroundColor(frameColor());
+    current.value.layout();
+    frameChanged();
+  };
+
   return {
     open,
     panelOpen,
     removeMenu,
     visible,
     togglePanel: openings.toggle,
+    setFrame,
     environmentChanged: openings.environmentChanged,
   } satisfies NativeChatPanel;
 });

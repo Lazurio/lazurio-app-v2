@@ -141,9 +141,7 @@ const downloadFrom = async (linkId: string): Promise<string> => {
   }, linkId);
   await expect.poll(() => output.join("").slice(before).includes("download ended")).toBe(true);
   const tail = output.join("").slice(before);
-  return tail.includes("outcome=completed") || tail.includes('"outcome":"completed"')
-    ? "completed"
-    : tail;
+  return /outcome[:=]\s*['"]?completed['"]?/u.test(tail) ? "completed" : tail;
 };
 
 describe("Lazurio App single-page remote view", () => {

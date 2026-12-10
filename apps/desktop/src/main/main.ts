@@ -114,7 +114,7 @@ const systemNotice = (body: string) =>
 
 // End-to-end tests only, and never in a packaged app: a remote page to load, and an observer
 // that records instead of opening the system's browser.
-// The tests' Environment records for Native Chat (LAZURIO_APP_E2E_NATIVE_CHAT_ENVIRONMENTS).
+// The tests' Environment records for Native Chat, which testHooks reads behind its gate.
 const decodeTestRecords = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Array(Schema.Unknown)),
 );

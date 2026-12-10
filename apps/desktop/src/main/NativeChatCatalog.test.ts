@@ -109,6 +109,12 @@ describe("NativeChatCatalog", () => {
       ]),
     ],
     [
+      "a label after lazurio.io",
+      record("00000000-0000-4000-8000-0000000e0013", "team", "team-01.example.lazurio.io.example", [
+        "t3code",
+      ]),
+    ],
+    [
       "a host of more labels",
       record("00000000-0000-4000-8000-0000000e0011", "team", "a.team-01.example.lazurio.io", [
         "t3code",

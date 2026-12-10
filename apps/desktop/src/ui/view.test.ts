@@ -10,16 +10,13 @@ describe("viewOf", () => {
       viewOf("?view=agent-desktop-fixtures&state=empty", ""),
       "agent-desktop-fixtures",
     );
-    assert.strictEqual(viewOf("?view=native-chat", ""), "native-chat");
-    assert.strictEqual(
-      viewOf("?view=native-chat-fixtures&state=empty", ""),
-      "native-chat-fixtures",
-    );
     assert.strictEqual(viewOf("", "#waiting"), "waiting");
   });
 
   it("takes an unknown view as the column", () => {
     assert.strictEqual(viewOf("?view=elsewhere", ""), "column");
+    assert.strictEqual(viewOf("?view=native-chat", ""), "column");
+    assert.strictEqual(viewOf("?view=native-chat-fixtures", ""), "column");
     assert.strictEqual(viewOf("?view=", ""), "column");
   });
 });

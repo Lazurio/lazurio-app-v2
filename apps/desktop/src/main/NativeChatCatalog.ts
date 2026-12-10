@@ -2,9 +2,14 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import { namedEnvironment, type EnvironmentNames } from "../shared/environmentName.ts";
-import type { NativeChatEnvironmentChoice } from "../shared/nativeChatBridge.ts";
 
 import type { EnvironmentChatTarget } from "./NativeChatTransport.ts";
+
+interface NativeChatEnvironmentChoice {
+  readonly environmentId: string;
+  readonly name: string;
+  readonly organization?: string;
+}
 
 // The Environments Native Chat may reach, only as Lazurio Auth's directory describes them
 // (v2-boundary.md §2.3): a record's view (`lazurio.environment-record.v1`) gives the identity `id`

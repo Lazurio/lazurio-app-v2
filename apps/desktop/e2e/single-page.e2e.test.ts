@@ -139,9 +139,7 @@ const downloadFrom = async (linkId: string): Promise<string> => {
       true,
     );
   }, linkId);
-  await expect
-    .poll(() => output.join("").slice(before).includes("download ended"))
-    .toBe(true);
+  await expect.poll(() => output.join("").slice(before).includes("download ended")).toBe(true);
   const tail = output.join("").slice(before);
   return tail.includes("outcome=completed") || tail.includes('"outcome":"completed"')
     ? "completed"

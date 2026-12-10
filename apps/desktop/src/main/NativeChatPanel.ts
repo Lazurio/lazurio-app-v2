@@ -10,7 +10,7 @@ import { LOCAL_ENTRY } from "./LocalScheme.ts";
 import { localViewOptions } from "./MainWindow.ts";
 import { FRAME_COLOR, FRAME_WIDTH } from "./EnvironmentFrame.ts";
 import { chatViewOptions } from "./NativeChatView.ts";
-import { makePanelRequests } from "./PanelRequests.ts";
+import { makePanelOpenings } from "./PanelRequests.ts";
 import { roomView, takeBubble } from "./StripBubbles.ts";
 import { panelViewOptions } from "./PanelSessions.ts";
 import { TOPBAR_HEIGHT, unifiedLayout } from "./UnifiedLayout.ts";
@@ -74,7 +74,6 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
   }>();
   // The right panel's view while it shows, and its openings whose page is being had.
   let panel = Option.none<Electron.WebContentsView>();
-  const requests = makePanelRequests();
   // The frame's tone: the window's background shows it around the views, inset by FRAME_WIDTH.
   let frame: "blue" | "red" | null = null;
   // The open window's top bar learns its room again when the frame comes or goes.
@@ -180,7 +179,7 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
       // The panel's page goes with the window, as Chat and the top bar do.
       const shown = Option.toArray(panel);
       panel = Option.none();
-      requests.reset();
+      openings.reset();
       for (const each of [view, topbar, ...shown]) {
         if (!each.webContents.isDestroyed()) each.webContents.close();
       }
@@ -209,35 +208,26 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
     !current.value.window.isMinimized();
 
   // A page of Lazurio in the panel session of its Environment, over Chat's right side when the
-  // window is narrow (UnifiedLayout.ts); a second toggle closes it.
-  const togglePanel: NativeChatPanel["togglePanel"] = () => {
-    if (Option.isSome(panel)) return closePanel();
-    // A toggle while the page is being had calls the opening off (PanelRequests.ts).
-    const id = requests.toggle();
-    if (id === undefined) return;
-    open();
-    void options.panelPage().then(
-      (page) => {
-        if (!requests.settle(id)) return;
-        if (Option.isNone(page) || Option.isNone(current) || current.value.window.isDestroyed())
-          return;
-        if (Option.isSome(panel)) return;
-        const view = new Electron.WebContentsView(panelViewOptions(page.value.session));
-        view.setBackgroundColor(BACKGROUND);
-        registerView(view.webContents, "Lazurio");
-        panel = Option.some(view);
-        current.value.window.contentView.addChildView(view);
-        current.value.raiseTopbar();
-        current.value.layout();
-        options.panelChanged();
-        void view.webContents.loadURL(page.value.address);
-      },
-      (cause: unknown) => {
-        requests.fail(id);
-        options.panelFailed(cause);
-      },
-    );
-  };
+  // window is narrow (UnifiedLayout.ts); a second toggle closes it (PanelRequests.ts).
+  const openings = makePanelOpenings({
+    shown: () => Option.isSome(panel),
+    page: options.panelPage,
+    starting: () => open(),
+    show: (page) => {
+      if (Option.isNone(current) || current.value.window.isDestroyed()) return;
+      const view = new Electron.WebContentsView(panelViewOptions(page.session));
+      view.setBackgroundColor(BACKGROUND);
+      registerView(view.webContents, "Lazurio");
+      panel = Option.some(view);
+      current.value.window.contentView.addChildView(view);
+      current.value.raiseTopbar();
+      current.value.layout();
+      options.panelChanged();
+      void view.webContents.loadURL(page.address);
+    },
+    close: () => closePanel(),
+    failed: options.panelFailed,
+  });
 
   const panelOpen = () => Option.isSome(panel);
 
@@ -250,21 +240,13 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
     frameChanged();
   };
 
-  const environmentChanged: NativeChatPanel["environmentChanged"] = () => {
-    const shown = Option.isSome(panel) || requests.waiting();
-    // An opening still waiting would show the earlier Environment's page: it is called off.
-    requests.reset();
-    closePanel();
-    if (shown) togglePanel();
-  };
-
   return {
     open,
     panelOpen,
     removeMenu,
     visible,
-    togglePanel,
+    togglePanel: openings.toggle,
     setFrame,
-    environmentChanged,
+    environmentChanged: openings.environmentChanged,
   } satisfies NativeChatPanel;
 });

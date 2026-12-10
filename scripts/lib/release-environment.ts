@@ -41,8 +41,9 @@ export const environmentProblem = (
 };
 
 // The Environment the build job names (docs/signing.md). GitHub would create a missing one without
-// rules, so a build names lazurio-app-signing only once the Owner has set it up with its deployment
-// refs (main and the v* tags); lazurio-app-unsigned holds nothing and only has to exist (#29).
+// rules, so a build names lazurio-app-signing only once it exists with a deployment policy. Which
+// refs that policy allows is not checked here (#31); docs/signing.md asks the Owner for main and the
+// v* tags. lazurio-app-unsigned holds nothing and only has to exist (#29).
 export type BuildEnvironment = "lazurio-app-signing" | "lazurio-app-unsigned";
 
 export const buildEnvironmentProblem = (

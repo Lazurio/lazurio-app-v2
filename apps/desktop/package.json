@@ -15,7 +15,8 @@
     "test": "vp test run --config ../../vite.config.ts --dir src",
     "test:e2e": "vp test run --config ../../vite.config.ts --dir e2e --no-file-parallelism",
     "package:dir": "electron-builder --dir",
-    "check:fuses": "node scripts/check-fuses.ts"
+    "check:fuses": "node scripts/check-fuses.ts",
+    "check:packaged-chat": "node scripts/check-packaged-chat.ts"
   },
   "devDependencies": {
     "@bufbuild/protobuf": "catalog:",

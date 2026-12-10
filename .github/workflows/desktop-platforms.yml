@@ -105,6 +105,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
       - run: pnpm --filter @lazurio/app-desktop package:dir
       - run: pnpm --filter @lazurio/app-desktop check:fuses
+      - run: pnpm --filter @lazurio/app-desktop check:packaged-chat
       # Windows only: a non-interactive Session 0 start (S4U scheduled task) writes a clear log
       # message and exits with code 1 instead of running invisibly or hanging.
       - name: Non-interactive Session 0 exits cleanly with a log message

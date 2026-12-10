@@ -97,6 +97,8 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "Packaging $version failed." }
             node scripts/check-helper-versions.ts "trial/out/$version/win-unpacked/resources/helpers" $version
             if ($LASTEXITCODE -ne 0) { throw "The helpers of $version name another version." }
+            node scripts/check-packaged-chat.ts --asar "trial/out/$version/win-unpacked/resources/app.asar"
+            if ($LASTEXITCODE -ne 0) { throw "The packaged Chat bundle check failed for $version." }
           }
       # The trial builds are uploaded before the test, so a person can try them even when it fails.
       - name: Collect the trial builds
@@ -165,6 +167,7 @@ jobs:
               -c.directories.output="trial/out/$version" \
               -c.appImage.artifactName=Lazurio-App.AppImage
             node scripts/check-helper-versions.ts "trial/out/$version/linux-unpacked/resources/helpers" "$version"
+            node scripts/check-packaged-chat.ts --asar "trial/out/$version/linux-unpacked/resources/app.asar"
           done
       # A session bus with an unlocked keyring; GNOME makes Electron's safeStorage use it, in N and
       # in the N+1 that the update starts.
@@ -225,9 +228,11 @@ jobs:
             -c.appId=io.lazurio.app.trial \
             -c.extraMetadata.version=0.0.1 \
             -c.directories.output=trial/out/0.0.1
-      - name: Helper versions
+      - name: Helper versions and packaged Chat bundle
         working-directory: apps/desktop
-        run: node scripts/check-helper-versions.ts "trial/out/0.0.1/mac-arm64/Lazurio App.app/Contents/Resources/helpers" 0.0.1
+        run: |
+          node scripts/check-helper-versions.ts "trial/out/0.0.1/mac-arm64/Lazurio App.app/Contents/Resources/helpers" 0.0.1
+          node scripts/check-packaged-chat.ts --asar "trial/out/0.0.1/mac-arm64/Lazurio App.app/Contents/Resources/app.asar"
       - name: Signature and launch
         working-directory: apps/desktop/trial
         run: ./launch-check-macos.sh "out/0.0.1/mac-arm64/Lazurio App.app"

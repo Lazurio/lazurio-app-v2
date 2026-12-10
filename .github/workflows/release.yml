@@ -107,8 +107,32 @@ jobs:
     if: needs.plan.outputs.release == 'true'
     uses: ./.github/workflows/desktop-update-trial.yml
 
+  # Builds and verifies the platform-independent Lazurio Chat web bundle once from the pinned
+  # Lazurio/t3code commit (apps/desktop/chat-bundle.lock), so every release target packages the
+  # exact verified dist-chat bytes inside app.asar.
+  chat-bundle:
+    needs: plan
+    if: needs.plan.outputs.release == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build:chat-bundle
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: release-chat-bundle
+          path: apps/desktop/dist-chat
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+
   build:
-    needs: [plan, trial]
+    needs: [plan, trial, chat-bundle]
     if: needs.plan.outputs.release == 'true'
     strategy:
       fail-fast: true
@@ -163,6 +187,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: pnpm build:helpers --release --app-version "$VERSION"
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: release-chat-bundle
+          path: apps/desktop/dist-chat
+      - run: pnpm verify:chat-bundle
       - run: pnpm --filter @lazurio/app-desktop build
       # Signs only with a complete set of a system's names; a partial set, as while someone enters
       # them one by one, builds as before and says what is missing, so no run fails on it.
@@ -321,6 +350,17 @@ jobs:
             -c.extraMetadata.version="$VERSION" -c.publish.channel="$feed_channel" "${sign[@]}"
           rm -f "$RUNNER_TEMP/notary-key.p8" "$RUNNER_TEMP/developer-id.p12" "$RUNNER_TEMP/developer-id.pass"
       - run: pnpm --filter @lazurio/app-desktop check:fuses
+      - name: Packaged Chat bundle in app.asar
+        shell: bash
+        working-directory: apps/desktop
+        run: |
+          set -euo pipefail
+          case "${{ matrix.name }}" in
+            win-x64) asar="release/win-unpacked/resources/app.asar" ;;
+            mac-arm64) asar="release/mac-arm64/Lazurio App.app/Contents/Resources/app.asar" ;;
+            mac-x64) asar="release/mac/Lazurio App.app/Contents/Resources/app.asar" ;;
+          esac
+          node scripts/check-packaged-chat.ts --asar "$asar"
       # The packaged helpers say Hello as the release's version (#22).
       - name: Helper versions
         shell: bash

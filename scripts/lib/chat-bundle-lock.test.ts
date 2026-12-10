@@ -12,6 +12,7 @@ import {
   inlineScriptHashesOf,
   sha256Hex,
   verifyChatBundle,
+  verifyPackagedChatAsar,
 } from "./chat-bundle-lock.ts";
 
 const SAMPLE_COMMIT = "98dabbbc71c20c877494457cba4f7ede9401e16e";
@@ -179,6 +180,120 @@ describe("chat-bundle-lock", () => {
         }),
       );
       assert.include(badInlineHash.message, "inline script hashes mismatch");
+
+      // 7. Symlink pointing outside the bundle fails closed even with identical bytes.
+      const outsideCopy = path.join(
+        yield* fs.makeTempDirectoryScoped({ prefix: "chat-bundle-outside-" }),
+        "outside.js",
+      );
+      yield* fs.writeFileString(outsideCopy, originalAsset);
+      yield* fs.remove(assetPath);
+      yield* fs.symlink(outsideCopy, assetPath);
+      const symlinkError = yield* Effect.flip(verifyChatBundle({ bundleDir: dir, lock }));
+      assert.include(symlinkError.message, "symlink not allowed");
+      yield* fs.remove(assetPath);
+      yield* fs.writeFileString(assetPath, originalAsset);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("verifies packaged app.asar embeds chat-bundle.lock and dist-chat entries", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "chat-bundle-asar-" });
+      const bundleDir = path.join(dir, "dist-chat");
+      yield* fs.makeDirectory(bundleDir, { recursive: true });
+      const lock = yield* writeSampleBundle(bundleDir);
+
+      const lockBytes = new TextEncoder().encode(`${JSON.stringify(lock, undefined, 2)}\n`);
+      const manifestBytes = yield* fs.readFile(path.join(bundleDir, CHAT_BUNDLE_MANIFEST_FILENAME));
+      const indexBytes = yield* fs.readFile(path.join(bundleDir, "index.html"));
+      const assetBytes = yield* fs.readFile(path.join(bundleDir, "assets", "index.js"));
+
+      const buildSyntheticAsar = (
+        entries: ReadonlyArray<readonly [string, Uint8Array]>,
+      ): Uint8Array => {
+        const root: Record<string, unknown> = {};
+        let offset = 0;
+        const payloads: Array<Uint8Array> = [];
+        for (const [relPath, bytes] of entries) {
+          const parts = relPath.split("/");
+          let current = root;
+          for (let index = 0; index < parts.length; index += 1) {
+            const part = parts[index];
+            if (part === undefined) continue;
+            if (index === parts.length - 1) {
+              current[part] = { offset: String(offset), size: bytes.byteLength };
+            } else {
+              const existing = current[part] as { files: Record<string, unknown> } | undefined;
+              if (existing === undefined) {
+                const next = { files: {} as Record<string, unknown> };
+                current[part] = next;
+                current = next.files;
+              } else {
+                current = existing.files;
+              }
+            }
+          }
+          payloads.push(bytes);
+          offset += bytes.byteLength;
+        }
+        const headerJson = new TextEncoder().encode(JSON.stringify({ files: root }));
+        const paddedLen = Math.ceil(headerJson.byteLength / 4) * 4;
+        const headerPicklePayloadSize = 4 + paddedLen;
+        const headerSize = 4 + headerPicklePayloadSize;
+        const total = 8 + headerSize + offset;
+        const out = new Uint8Array(total);
+        const view = new DataView(out.buffer);
+        view.setUint32(0, 4, true);
+        view.setUint32(4, headerSize, true);
+        view.setUint32(8, headerPicklePayloadSize, true);
+        view.setUint32(12, headerJson.byteLength, true);
+        out.set(headerJson, 16);
+        let cursor = 8 + headerSize;
+        for (const chunk of payloads) {
+          out.set(chunk, cursor);
+          cursor += chunk.byteLength;
+        }
+        return out;
+      };
+
+      const validAsar = path.join(dir, "valid.asar");
+      yield* fs.writeFile(
+        validAsar,
+        buildSyntheticAsar([
+          ["chat-bundle.lock", lockBytes],
+          [`dist-chat/${CHAT_BUNDLE_MANIFEST_FILENAME}`, manifestBytes],
+          ["dist-chat/index.html", indexBytes],
+          ["dist-chat/assets/index.js", assetBytes],
+        ]),
+      );
+      const verified = yield* verifyPackagedChatAsar({ asarPath: validAsar, lock });
+      assert.strictEqual(verified.fileCount, 2);
+      assert.strictEqual(verified.manifestSha256, lock.manifestSha256);
+
+      // Missing dist-chat fails closed (the release.yml bug caught in review).
+      const missingChatAsar = path.join(dir, "missing-chat.asar");
+      yield* fs.writeFile(missingChatAsar, buildSyntheticAsar([["chat-bundle.lock", lockBytes]]));
+      const missingChatErr = yield* Effect.flip(
+        verifyPackagedChatAsar({ asarPath: missingChatAsar, lock }),
+      );
+      assert.include(missingChatErr.message, "missing dist-chat/lazurio-chat-bundle.json");
+
+      // Missing individual bundle file fails closed.
+      const missingAssetAsar = path.join(dir, "missing-asset.asar");
+      yield* fs.writeFile(
+        missingAssetAsar,
+        buildSyntheticAsar([
+          ["chat-bundle.lock", lockBytes],
+          [`dist-chat/${CHAT_BUNDLE_MANIFEST_FILENAME}`, manifestBytes],
+          ["dist-chat/index.html", indexBytes],
+        ]),
+      );
+      const missingAssetErr = yield* Effect.flip(
+        verifyPackagedChatAsar({ asarPath: missingAssetAsar, lock }),
+      );
+      assert.include(missingAssetErr.message, "missing dist-chat/assets/index.js");
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

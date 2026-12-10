@@ -165,20 +165,23 @@ describe("Native Chat feature flag and isolated real Chat UI bundle (E2E)", () =
             electronApp.on("web-contents-created", onCreated);
           }));
 
-        // Capture any console errors emitted after load.
-        const cspAndPageErrors: Array<string> = [];
+        // Wait for the initial boot navigation to settle before attaching CDP + reloading so we
+        // observe a full clean reload from byte 0 without aborting an in-flight navigation (-3).
+        if (chatContents.isLoading()) {
+          await new Promise<void>((resolve) => {
+            chatContents.once("did-finish-load", () => resolve());
+          });
+        }
+
+        // Capture EVERY console error (with sourceId) and EVERY securitypolicyviolation before any
+        // page script runs (via CDP Page.addScriptToEvaluateOnNewDocument).
+        const consoleErrors: Array<{ readonly message: string; readonly sourceId: string }> = [];
         chatContents.on("console-message", (details) => {
-          if (
-            details.level === "error" &&
-            !details.message.includes("/.lazurio/shell.js") &&
-            !details.message.includes("ERR_FILE_NOT_FOUND")
-          ) {
-            cspAndPageErrors.push(details.message);
+          if (details.level === "error") {
+            consoleErrors.push({ message: details.message, sourceId: details.sourceId });
           }
         });
 
-        // Reload once after attaching webRequest + console listeners so we observe a full clean boot
-        // including CSP headers and every single request made by the bundle.
         let documentCspHeader = "";
         chatSession.webRequest.onHeadersReceived((details, callback) => {
           if (
@@ -194,18 +197,33 @@ describe("Native Chat feature flag and isolated real Chat UI bundle (E2E)", () =
           callback({});
         });
 
-        const loaded = new Promise<void>((resolve) => {
-          chatContents.once("did-finish-load", () => resolve());
-        });
-        await chatContents.loadURL("lazurio-app://shell/index.html");
-        await loaded;
+        chatContents.debugger.attach("1.3");
+        try {
+          await chatContents.debugger.sendCommand("Page.enable");
+          await chatContents.debugger.sendCommand("Page.addScriptToEvaluateOnNewDocument", {
+            source: `(() => {
+              const list = [];
+              globalThis.__e2eCspViolations = list;
+              document.addEventListener("securitypolicyviolation", (event) => {
+                list.push(event.effectiveDirective + ":" + event.blockedURI);
+              });
+            })();`,
+          });
+
+          const loaded = new Promise<void>((resolve) => {
+            chatContents.once("did-finish-load", () => resolve());
+          });
+          chatContents.reloadIgnoringCache();
+          await loaded;
+        } finally {
+          if (chatContents.debugger.isAttached()) chatContents.debugger.detach();
+        }
 
         const bootState = (await chatContents.executeJavaScript(
           `(async () => {
-          const cspViolations = [];
-          document.addEventListener("securitypolicyviolation", (event) => {
-            cspViolations.push(event.effectiveDirective + ":" + event.blockedURI);
-          });
+          const cspViolations = Array.isArray(globalThis.__e2eCspViolations)
+            ? globalThis.__e2eCspViolations
+            : ["missing-pre-script-listener"];
           const waitFor = async (fn, ms = 10000) => {
             const start = performance.now();
             while (performance.now() - start < ms) {
@@ -348,7 +366,7 @@ describe("Native Chat feature flag and isolated real Chat UI bundle (E2E)", () =
           hasChatMenuItem: menuLabels.some((label) => /chat/iu.test(label)),
           documentCspHeader,
           externalRequests,
-          cspAndPageErrors,
+          consoleErrors,
           bootState,
           layoutChecks,
         };
@@ -387,7 +405,7 @@ describe("Native Chat feature flag and isolated real Chat UI bundle (E2E)", () =
     );
     assert.isFalse(
       verification.bootState.hasBootShell,
-      `Chat UI stuck on boot shell; errors=${JSON.stringify(verification.cspAndPageErrors)}`,
+      `Chat UI stuck on boot shell; errors=${JSON.stringify(verification.consoleErrors)}`,
     );
     assert.isAbove(verification.bootState.rootChildCount, 0);
     assert.match(verification.bootState.title, /^Lazurio Chat\b/u);
@@ -404,7 +422,7 @@ describe("Native Chat feature flag and isolated real Chat UI bundle (E2E)", () =
     assert.include(verification.documentCspHeader, "connect-src 'self'");
     assert.include(verification.documentCspHeader, "frame-ancestors 'none'");
     assert.deepStrictEqual(verification.bootState.cspViolations, []);
-    assert.deepStrictEqual(verification.cspAndPageErrors, []);
+    assert.deepStrictEqual(verification.consoleErrors, []);
 
     // Zero external network egress and zero IndexedDB catalog documents.
     assert.deepStrictEqual(verification.externalRequests, []);

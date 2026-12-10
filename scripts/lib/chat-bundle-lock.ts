@@ -2,6 +2,8 @@
 // SHA-256 of lazurio-chat-bundle.json built by scripts/build-lazurio-chat-bundle.mjs.
 // @effect-diagnostics-next-line nodeBuiltinImport:off - SHA-256 verification of bundle manifest and files.
 import * as NodeCrypto from "node:crypto";
+// @effect-diagnostics-next-line nodeBuiltinImport:off - lstat rejects symlinks and random-access reads verify ASAR entries.
+import * as NodeFSP from "node:fs/promises";
 
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -129,20 +131,23 @@ const walkRelativeFiles = Effect.fn("ChatBundle.walkRelativeFiles")(function* (
     for (const name of [...entries].sort((left, right) => left.localeCompare(right))) {
       const full = path.join(current.dir, name);
       const rel = current.prefix === "" ? name : `${current.prefix}/${name}`;
-      const info = yield* fs
-        .stat(full)
-        .pipe(
-          Effect.mapError(
-            (error) => new ChatBundleVerificationError({ problem: `cannot stat ${rel}: ${error}` }),
-          ),
-        );
-      if (info.type === "Directory") {
-        queue.push({ dir: full, prefix: rel });
-      } else if (info.type === "File" && rel !== CHAT_BUNDLE_MANIFEST_FILENAME) {
-        results.push(rel);
-      } else if (info.type !== "File") {
+      const info = yield* Effect.tryPromise({
+        try: () => NodeFSP.lstat(full),
+        catch: (error) =>
+          new ChatBundleVerificationError({ problem: `cannot lstat ${rel}: ${error}` }),
+      });
+      if (info.isSymbolicLink()) {
         return yield* new ChatBundleVerificationError({
-          problem: `unsupported file type for ${rel}: ${info.type}`,
+          problem: `symlink not allowed in chat bundle: ${rel}`,
+        });
+      }
+      if (info.isDirectory()) {
+        queue.push({ dir: full, prefix: rel });
+      } else if (info.isFile() && rel !== CHAT_BUNDLE_MANIFEST_FILENAME) {
+        results.push(rel);
+      } else if (!info.isFile()) {
+        return yield* new ChatBundleVerificationError({
+          problem: `unsupported file type for ${rel}`,
         });
       }
     }
@@ -161,6 +166,18 @@ export const verifyChatBundle = Effect.fn("ChatBundle.verify")(function* (option
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const manifestPath = path.join(options.bundleDir, CHAT_BUNDLE_MANIFEST_FILENAME);
+  const manifestStat = yield* Effect.tryPromise({
+    try: () => NodeFSP.lstat(manifestPath),
+    catch: () =>
+      new ChatBundleVerificationError({
+        problem: `missing ${CHAT_BUNDLE_MANIFEST_FILENAME} in ${options.bundleDir}`,
+      }),
+  });
+  if (manifestStat.isSymbolicLink() || !manifestStat.isFile()) {
+    return yield* new ChatBundleVerificationError({
+      problem: `${CHAT_BUNDLE_MANIFEST_FILENAME} must be a regular file, not a symlink`,
+    });
+  }
   const manifestBytes = yield* fs.readFile(manifestPath).pipe(
     Effect.mapError(
       () =>
@@ -271,3 +288,196 @@ export const verifyChatBundle = Effect.fn("ChatBundle.verify")(function* (option
 
   return manifest;
 });
+
+interface AsarFileNode {
+  readonly offset: string;
+  readonly size: number;
+  readonly unpacked?: boolean;
+}
+
+interface AsarDirectoryNode {
+  readonly files: Readonly<Record<string, AsarNode>>;
+}
+
+type AsarNode = AsarFileNode | AsarDirectoryNode | { readonly link: string };
+
+const AsarHeaderSchema = Schema.Struct({
+  files: Schema.Record(Schema.String, Schema.Unknown),
+});
+const decodeAsarHeaderJson = Schema.decodeUnknownEffect(Schema.fromJsonString(AsarHeaderSchema));
+
+const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+const isAsarDirectory = (value: unknown): value is AsarDirectoryNode =>
+  isRecord(value) && isRecord(value["files"]);
+
+const isAsarFile = (value: unknown): value is AsarFileNode =>
+  isRecord(value) &&
+  typeof value["offset"] === "string" &&
+  /^\d+$/u.test(value["offset"]) &&
+  typeof value["size"] === "number" &&
+  Number.isSafeInteger(value["size"]) &&
+  value["size"] >= 0 &&
+  value["unpacked"] !== true;
+
+const lookupAsarEntry = (
+  root: Readonly<Record<string, unknown>>,
+  relPath: string,
+): AsarFileNode | undefined => {
+  const parts = relPath.split("/");
+  let current: Readonly<Record<string, unknown>> = root;
+  for (let index = 0; index < parts.length; index += 1) {
+    const segment = parts[index];
+    if (segment === undefined) return undefined;
+    const node = current[segment];
+    if (index === parts.length - 1) {
+      return isAsarFile(node) ? node : undefined;
+    }
+    if (!isAsarDirectory(node)) return undefined;
+    current = node.files;
+  }
+  return undefined;
+};
+
+const readAsarSlice = Effect.fn("ChatBundle.readAsarSlice")(function* (
+  handle: NodeFSP.FileHandle,
+  offset: number,
+  length: number,
+  label: string,
+) {
+  const buffer = new Uint8Array(length);
+  const { bytesRead } = yield* Effect.tryPromise({
+    try: () => handle.read(buffer, 0, length, offset),
+    catch: (error) =>
+      new ChatBundleVerificationError({ problem: `cannot read ${label} from app.asar: ${error}` }),
+  });
+  if (bytesRead !== length) {
+    return yield* new ChatBundleVerificationError({
+      problem: `truncated read for ${label} in app.asar (expected ${length} bytes, got ${bytesRead})`,
+    });
+  }
+  return buffer;
+});
+
+// Verifies that a packaged app.asar embeds chat-bundle.lock, dist-chat/index.html, the exact
+// pinned dist-chat/lazurio-chat-bundle.json manifest, and every manifest file entry.
+export const verifyPackagedChatAsar = Effect.fn("ChatBundle.verifyPackagedAsar")(
+  function* (options: { readonly asarPath: string; readonly lock: ChatBundleLock }) {
+    return yield* Effect.scoped(
+      Effect.gen(function* () {
+        const handle = yield* Effect.acquireRelease(
+          Effect.tryPromise({
+            try: () => NodeFSP.open(options.asarPath, "r"),
+            catch: (error) =>
+              new ChatBundleVerificationError({
+                problem: `cannot open ${options.asarPath}: ${error}`,
+              }),
+          }),
+          (fileHandle) => Effect.promise(() => fileHandle.close()).pipe(Effect.ignore),
+        );
+
+        const prelude = yield* readAsarSlice(handle, 0, 16, "ASAR header prelude");
+        const view = new DataView(prelude.buffer, prelude.byteOffset, prelude.byteLength);
+        const sizePickleLength = view.getUint32(0, true);
+        const headerSize = view.getUint32(4, true);
+        const headerStringLength = view.getUint32(12, true);
+        if (sizePickleLength !== 4 || headerSize < 8 || headerStringLength > headerSize - 8) {
+          return yield* new ChatBundleVerificationError({
+            problem: `invalid ASAR header geometry in ${options.asarPath}`,
+          });
+        }
+        const dataOffset = 8 + headerSize;
+        const headerBytes = yield* readAsarSlice(
+          handle,
+          16,
+          headerStringLength,
+          "ASAR header JSON",
+        );
+        const headerText = new TextDecoder("utf-8", { fatal: true }).decode(headerBytes);
+        const header = yield* decodeAsarHeaderJson(headerText).pipe(
+          Effect.mapError(
+            (error) =>
+              new ChatBundleVerificationError({
+                problem: `invalid ASAR header JSON: ${error.message}`,
+              }),
+          ),
+        );
+
+        const lockEntry = lookupAsarEntry(header.files, "chat-bundle.lock");
+        if (lockEntry === undefined) {
+          return yield* new ChatBundleVerificationError({
+            problem: `packaged app.asar is missing chat-bundle.lock (${options.asarPath})`,
+          });
+        }
+        const packagedLockBytes = yield* readAsarSlice(
+          handle,
+          dataOffset + Number(lockEntry.offset),
+          lockEntry.size,
+          "chat-bundle.lock",
+        );
+        const packagedLockText = new TextDecoder("utf-8", { fatal: true }).decode(
+          packagedLockBytes,
+        );
+        const packagedLock = yield* decodeChatBundleLock(packagedLockText).pipe(
+          Effect.mapError((error) => new ChatBundleVerificationError({ problem: error.message })),
+        );
+        if (
+          packagedLock.manifestSha256 !== options.lock.manifestSha256 ||
+          packagedLock.commit !== options.lock.commit
+        ) {
+          return yield* new ChatBundleVerificationError({
+            problem: "packaged chat-bundle.lock does not match apps/desktop/chat-bundle.lock",
+          });
+        }
+
+        const manifestEntry = lookupAsarEntry(
+          header.files,
+          `dist-chat/${CHAT_BUNDLE_MANIFEST_FILENAME}`,
+        );
+        if (manifestEntry === undefined) {
+          return yield* new ChatBundleVerificationError({
+            problem: `packaged app.asar is missing dist-chat/${CHAT_BUNDLE_MANIFEST_FILENAME} (${options.asarPath})`,
+          });
+        }
+        const manifestBytes = yield* readAsarSlice(
+          handle,
+          dataOffset + Number(manifestEntry.offset),
+          manifestEntry.size,
+          `dist-chat/${CHAT_BUNDLE_MANIFEST_FILENAME}`,
+        );
+        const actualManifestSha = sha256Hex(manifestBytes);
+        if (actualManifestSha !== options.lock.manifestSha256) {
+          return yield* new ChatBundleVerificationError({
+            problem: `packaged manifest SHA-256 mismatch: expected ${options.lock.manifestSha256}, got ${actualManifestSha}`,
+          });
+        }
+        const manifestText = new TextDecoder("utf-8", { fatal: true }).decode(manifestBytes);
+        const manifest = yield* decodeChatBundleManifest(manifestText);
+
+        const indexEntry = lookupAsarEntry(header.files, `dist-chat/${manifest.entrypoint}`);
+        if (indexEntry === undefined) {
+          return yield* new ChatBundleVerificationError({
+            problem: `packaged app.asar is missing dist-chat/${manifest.entrypoint}`,
+          });
+        }
+
+        for (const file of manifest.files) {
+          const entry = lookupAsarEntry(header.files, `dist-chat/${file.path}`);
+          if (entry === undefined) {
+            return yield* new ChatBundleVerificationError({
+              problem: `packaged app.asar is missing dist-chat/${file.path}`,
+            });
+          }
+          if (entry.size !== file.bytes) {
+            return yield* new ChatBundleVerificationError({
+              problem: `packaged size mismatch for dist-chat/${file.path}: expected ${file.bytes}, got ${entry.size}`,
+            });
+          }
+        }
+
+        return { fileCount: manifest.files.length, manifestSha256: actualManifestSha };
+      }),
+    );
+  },
+);

@@ -125,3 +125,4 @@ jobs:
       - run: pnpm build:helpers --release
       - run: pnpm --filter @lazurio/app-desktop package:dir
       - run: pnpm --filter @lazurio/app-desktop check:fuses
+      - run: pnpm --filter @lazurio/app-desktop check:packaged-chat

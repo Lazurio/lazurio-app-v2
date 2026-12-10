@@ -28,7 +28,27 @@ env:
   TRIAL_NAME: Lazurio App
 
 jobs:
+  chat-bundle:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build:chat-bundle
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: chat-bundle
+          path: apps/desktop/dist-chat
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+
   macos:
+    needs: chat-bundle
     runs-on: macos-15
     env:
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
@@ -50,6 +70,11 @@ jobs:
       - run: pnpm build:helpers --release --app-version ${{ env.TRIAL_VERSION }}
         env:
           GH_TOKEN: ${{ github.token }}
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: chat-bundle
+          path: apps/desktop/dist-chat
+      - run: pnpm verify:chat-bundle
       - run: pnpm --filter @lazurio/app-desktop build
       # A code-signing identity of the runner's own, trusted only on this runner, named as
       # electron-builder looks one up ("Developer ID Application: …"). Its key never leaves it.
@@ -101,6 +126,7 @@ jobs:
             "-c.extraMetadata.version=$TRIAL_VERSION" \
             -c.directories.output=trial/out/signed
           node scripts/check-helper-versions.ts "trial/out/signed/mac-arm64/$TRIAL_NAME.app/Contents/Resources/helpers" "$TRIAL_VERSION"
+          node scripts/check-packaged-chat.ts --asar "trial/out/signed/mac-arm64/$TRIAL_NAME.app/Contents/Resources/app.asar"
       - name: Runtime flag and entitlements of every helper
         working-directory: apps/desktop/trial
         run: ./check-signature-macos.sh "out/signed/mac-arm64/$TRIAL_NAME.app"

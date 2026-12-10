@@ -824,13 +824,17 @@ export const serveNativeChatRelay = Effect.fn("NativeChatRelay.serve")(function*
       return proxyErrorResponse(415, "blocked-media-type");
     }
 
-    const headers = new Headers(corsHeaders());
+    const headers = new Headers();
     for (const [key, value] of Object.entries(upstream.headers)) {
       if (key.toLowerCase() === "set-cookie") continue;
       headers.set(key, value);
     }
     if (!headers.has("content-type")) {
       headers.set("content-type", upstream.contentType);
+    }
+    // Enforce proxy hardening and CORS headers after upstream copy so upstream cannot weaken them.
+    for (const [key, value] of Object.entries(corsHeaders())) {
+      headers.set(key, value);
     }
     const responseBody = new Uint8Array(upstream.body.byteLength);
     responseBody.set(upstream.body);

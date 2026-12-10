@@ -1830,6 +1830,82 @@ describe("NativeChatTransport", () => {
       ),
   );
 
+  it.live(
+    "drains sustained WebSocket streams through a single shared queue without retaining frames for an absent consumer",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const upstream = yield* startUpstreamTlsServer([CHAT_HOST]);
+          const proxy = yield* startConnectProxy({
+            username: "u",
+            password: "p",
+            upstreamPort: upstream.port,
+            allowedHosts: new Set([CHAT_HOST]),
+          });
+          const transport = makeTransport({
+            proxyFor: () => Option.some(proxy.endpoint),
+            tlsCa: upstream.ca,
+            nowMs: Effect.succeed(FIXED_NOW_MS),
+          });
+          const dpopKey = yield* generateDpopKeyPair();
+          const ticket: WebSocketTicket = {
+            ticket: Redacted.make(upstream.settings.wsTicketValue),
+            expiresAtMs: FIXED_NOW_MS + 30_000,
+          };
+
+          // 1. Session call path (connectWebSocket consuming only `messages`):
+          //    after draining 200 text frames, `frames` must have 0 retained items.
+          const sessionWs = yield* transport.connectWebSocket(TARGET, ticket, dpopKey);
+          const sessionCount = 200;
+          const sessionReadFiber = yield* sessionWs.messages.pipe(
+            Stream.take(sessionCount),
+            Stream.runCollect,
+            Effect.forkChild,
+          );
+          for (let index = 0; index < sessionCount; index += 1) {
+            yield* sessionWs.send(`msg-${index}`);
+          }
+          const sessionReceived = yield* Fiber.join(sessionReadFiber);
+          assert.strictEqual(sessionReceived.length, sessionCount);
+          assert.strictEqual(sessionReceived[0], "ack:msg-0");
+          assert.strictEqual(sessionReceived[sessionCount - 1], `ack:msg-${sessionCount - 1}`);
+          yield* sessionWs.close();
+          yield* sessionWs.awaitClose;
+          const leftoverFrames = yield* Stream.runCollect(sessionWs.frames);
+          assert.strictEqual(leftoverFrames.length, 0);
+
+          // 2. Relay call path (connectWebSocketPath consuming only `frames` with text + binary):
+          //    after draining 200 mixed frames, `messages` must have 0 retained items.
+          const relayWs = yield* transport.connectWebSocketPath(TARGET, ticket, dpopKey, {
+            path: WS_VOICE_PATH,
+          });
+          const relayCount = 200;
+          const relayReadFiber = yield* relayWs.frames.pipe(
+            Stream.take(relayCount),
+            Stream.runCollect,
+            Effect.forkChild,
+          );
+          for (let index = 0; index < relayCount; index += 1) {
+            if (index % 2 === 0) {
+              yield* relayWs.send(`voice-ctrl-${index}`);
+            } else {
+              yield* relayWs.send(new Uint8Array([index & 0xff, 0x42]));
+            }
+          }
+          const relayReceived = yield* Fiber.join(relayReadFiber);
+          assert.strictEqual(relayReceived.length, relayCount);
+          assert.strictEqual(relayReceived[0], "ack:voice-ctrl-0");
+          assert.isTrue(relayReceived[1] instanceof Uint8Array);
+          yield* relayWs.close();
+          yield* relayWs.awaitClose;
+          const leftoverMessages = yield* Stream.runCollect(relayWs.messages);
+          assert.strictEqual(leftoverMessages.length, 0);
+
+          dpopKey.destroy();
+        }),
+      ),
+  );
+
   it("redacts query strings, fragments and credentials from URLs and transport errors", () => {
     const raw =
       "wss://user:secret@t3code.env-01.example.lazurio.io/ws?wsTicket=abc123&dpop=xyz#frag";

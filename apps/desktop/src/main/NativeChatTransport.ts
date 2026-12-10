@@ -1800,7 +1800,6 @@ const openProxiedWebSocket = Effect.fn("NativeChatTransport.openProxiedWebSocket
       }),
     );
 
-    const inbox = yield* Queue.unbounded<string, Cause.Done>();
     const frameInbox = yield* Queue.unbounded<NativeChatWebSocketPayload, Cause.Done>();
     const closedDeferred = yield* Deferred.make<NativeChatWebSocketClose>();
     const socket = upgraded.socket;
@@ -1813,9 +1812,7 @@ const openProxiedWebSocket = Effect.fn("NativeChatTransport.openProxiedWebSocket
 
     const offerDataFrame = (opcode: number, data: Buffer) => {
       if (opcode === 0x1) {
-        const text = data.toString("utf8");
-        Queue.offerUnsafe(inbox, text);
-        Queue.offerUnsafe(frameInbox, text);
+        Queue.offerUnsafe(frameInbox, data.toString("utf8"));
       } else if (opcode === 0x2) {
         const copy = new Uint8Array(data.length);
         copy.set(data);
@@ -1827,7 +1824,6 @@ const openProxiedWebSocket = Effect.fn("NativeChatTransport.openProxiedWebSocket
       if (closed) return;
       closed = true;
       Deferred.doneUnsafe(closedDeferred, Effect.succeed(info));
-      Queue.endUnsafe(inbox);
       Queue.endUnsafe(frameInbox);
       if (!socket.destroyed) socket.destroy();
     };
@@ -1841,7 +1837,6 @@ const openProxiedWebSocket = Effect.fn("NativeChatTransport.openProxiedWebSocket
       if (closed) return;
       closed = true;
       Deferred.doneUnsafe(closedDeferred, Effect.succeed({ code: localCode, reason: localReason }));
-      Queue.endUnsafe(inbox);
       Queue.endUnsafe(frameInbox);
       if (!closeSent && !socket.destroyed) {
         closeSent = true;
@@ -1983,11 +1978,14 @@ const openProxiedWebSocket = Effect.fn("NativeChatTransport.openProxiedWebSocket
         sendCloseAndFinalize(code, reason, code, reason);
       });
 
+    const frames = Stream.fromQueue(frameInbox);
+    const messages = Stream.filter(frames, (frame): frame is string => typeof frame === "string");
+
     return {
       redactedUrl,
       send,
-      messages: Stream.fromQueue(inbox),
-      frames: Stream.fromQueue(frameInbox),
+      messages,
+      frames,
       close,
       awaitClose: Deferred.await(closedDeferred),
     } satisfies NativeChatWebSocket;

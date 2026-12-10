@@ -326,6 +326,9 @@ describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252
           headers: {
             "content-type": "application/json",
             "set-cookie": "session=NEVER-PASS",
+            "content-security-policy": "default-src * 'unsafe-inline'",
+            "x-content-type-options": "wrong",
+            "access-control-allow-origin": "*",
           },
           body: new TextEncoder().encode(JSON.stringify({ ok: true })),
         };

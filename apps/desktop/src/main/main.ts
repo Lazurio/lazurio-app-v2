@@ -763,8 +763,9 @@ const program = Effect.gen(function* () {
   let statusShown = Lifecycle.showsStatus(process.argv);
   let statusFullWidth = false;
   let windowControls = Option.none<MainWindow.MainWindowControls>();
-  // How the window's page last ended, for Copy status (MainWindow.pageOutcome).
+  // How the main window's page and the unified right panel's page each last ended (Copy status).
   let page: PageOutcome = { outcome: "none" };
+  let panelPageOutcome: PageOutcome = { outcome: "none" };
   let refreshMenu = () => {};
   // Set once Agent Desktop's controls exist; until then no agent can work.
   let agentWorksNow = () => false;
@@ -1419,7 +1420,7 @@ const program = Effect.gen(function* () {
   let networksProblem: NetworksProblem | null = null;
   let networksByControlServer: ReadonlyArray<string> = [];
   let networksSkipped: ReadonlyArray<string> = [];
-  const status = (): AppStatus => ({
+  const status = (senderId?: number): AppStatus => ({
     appVersion: Electron.app.getVersion(),
     generation: "GEN4",
     helpers: helpers.map((helper) => helper.status),
@@ -1438,19 +1439,24 @@ const program = Effect.gen(function* () {
     signInCopyable: Option.isSome(signInAddress.current()),
     updates: updates.current(),
     updateWaits,
-    page,
+    page:
+      senderId !== undefined &&
+      Option.isSome(nativeChatPanel) &&
+      nativeChatPanel.value.ownsLocalSender(senderId)
+        ? panelPageOutcome
+        : page,
     ...(statusFullWidth ? { statusFullWidth: true } : {}),
   });
   // Every change of status goes to every local window, from before the first window exists. A
   // window reads the status after subscribing to these messages, so no change falls between.
   let labelShown = false;
   const broadcastStatus = () => {
-    const current = status();
+    const mainStatus = status();
     for (const contents of Hardening.localViews()) {
-      contents.send(STATUS_CHANGED_CHANNEL, current);
+      contents.send(STATUS_CHANGED_CHANNEL, status(contents.id));
     }
     // Without a page the strip takes height only while its label says something.
-    if ((stripLabelOf(null, current) !== "none") !== labelShown) {
+    if ((stripLabelOf(null, mainStatus) !== "none") !== labelShown) {
       labelShown = !labelShown;
       if (Option.isSome(windowControls)) windowControls.value.relayout();
     }
@@ -1540,6 +1546,7 @@ const program = Effect.gen(function* () {
   // directory to read the person's networks again (NetworkDirectory.entersOverview).
   const overviewEntered = yield* Queue.sliding<void>(1);
   let frontPage: string | undefined;
+  let panelFrontPage: string | undefined;
   // The person's networks after each sign-in and at the start of a signed-in app, then again a few
   // times while the Overview stores a new member's membership, unless IT's policy or the person's
   // setting names them. A new list starts the app again, fixed for its run.
@@ -1619,7 +1626,7 @@ const program = Effect.gen(function* () {
   const configuredRemoteUrl = yield* remoteUrlOf(hooks.remoteUrl);
   const pageServices = yield* Effect.context<never>();
   const chatCatalogNamedOrigins = new Set<string>();
-  const onRemotePageShown = (url: string, session: Electron.Session) => {
+  const onRemotePageShown = (url: string, session: Electron.Session, source: "main" | "panel") => {
     switches.pageShown(url);
     if (Option.isSome(chatCatalog)) {
       const catalog = chatCatalog.value;
@@ -1647,13 +1654,19 @@ const program = Effect.gen(function* () {
         );
       }
     }
-    if (NetworkDirectory.entersOverview(frontPage, url)) {
+    const previous = source === "panel" ? panelFrontPage : frontPage;
+    if (NetworkDirectory.entersOverview(previous, url)) {
       Queue.offerUnsafe(overviewEntered, undefined);
     }
-    frontPage = url;
+    if (source === "panel") panelFrontPage = url;
+    else frontPage = url;
   };
-  const onRemotePageOutcome = (outcome: PageOutcome) => {
+  const onMainPageOutcome = (outcome: PageOutcome) => {
     page = outcome;
+    broadcastStatus();
+  };
+  const onPanelPageOutcome = (outcome: PageOutcome) => {
+    panelPageOutcome = outcome;
     broadcastStatus();
   };
   const servedByTailnet = (address: string): boolean => {
@@ -1733,7 +1746,6 @@ const program = Effect.gen(function* () {
         preloadPath: path.join(appPath, "dist-electron", "chat-preload.cjs"),
         shellPreloadPath: path.join(appPath, "dist-electron", "preload.cjs"),
         title: nativeChatText.title,
-        ...(Option.isSome(configuredRemoteUrl) ? { firstAddress: configuredRemoteUrl.value } : {}),
         parent: () => mainWindow,
         relay,
         // The Launchpad of the chosen/first Environment, or Overview (RemoteUrl) when catalog is empty.
@@ -1760,13 +1772,18 @@ const program = Effect.gen(function* () {
                       () => "service" as const,
                     ),
                   });
-                  return Option.some({ session, address: `${address.value}/` });
+                  return Option.some({
+                    session,
+                    address: `${address.value}/`,
+                    firstTarget: "environment" as const,
+                  });
                 }
               }
               if (Option.isSome(configuredRemoteUrl)) {
                 return Option.some({
                   session: Electron.session.fromPartition(MainWindow.REMOTE_PARTITION),
                   address: configuredRemoteUrl.value,
+                  firstTarget: "overview" as const,
                 });
               }
               return Option.none();
@@ -1787,8 +1804,8 @@ const program = Effect.gen(function* () {
           onNone: () => ({}),
           onSome: (millis) => ({ navigationStallAfter: Duration.millis(millis) }),
         }),
-        pageShown: onRemotePageShown,
-        pageOutcome: onRemotePageOutcome,
+        pageShown: (url, session) => onRemotePageShown(url, session, "panel"),
+        pageOutcome: onPanelPageOutcome,
         historyChanged: () => refreshMenu(),
       }),
     );
@@ -2018,16 +2035,17 @@ const program = Effect.gen(function* () {
   refreshMenu();
   yield* WindowIpc.serve({
     setStatusShown,
-    statusText: Effect.map(DateTime.now, (now) =>
-      statusText({
-        appName: APP_NAME,
-        platform,
-        logFile: logFileShown,
-        status: status(),
-        device: deviceControls.current(),
-        at: DateTime.formatIso(now),
-      }),
-    ),
+    statusText: (senderId) =>
+      Effect.map(DateTime.now, (now) =>
+        statusText({
+          appName: APP_NAME,
+          platform,
+          logFile: logFileShown,
+          status: status(senderId),
+          device: deviceControls.current(),
+          at: DateTime.formatIso(now),
+        }),
+      ),
     signInAddress: tailnets.signInAddress,
     // Only addresses the app kept, each on its own tailnet's control server (Tailnet.isSafeLoginUrl).
     openSignIn: (tailnet) =>
@@ -2144,8 +2162,8 @@ const program = Effect.gen(function* () {
       whenReachable: tailnets.whenReachable,
       historyChanged: () => refreshMenu(),
       pageShown: (url) =>
-        onRemotePageShown(url, Electron.session.fromPartition(MainWindow.REMOTE_PARTITION)),
-      pageOutcome: onRemotePageOutcome,
+        onRemotePageShown(url, Electron.session.fromPartition(MainWindow.REMOTE_PARTITION), "main"),
+      pageOutcome: onMainPageOutcome,
       networkMissing: isNetworkMissing,
       servingTailnet,
       servedByTailnet,

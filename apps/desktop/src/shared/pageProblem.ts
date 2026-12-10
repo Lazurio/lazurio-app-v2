@@ -90,6 +90,19 @@ export const waitingQuery = (tailnet: string | undefined): string =>
 export const servingTailnetOf = (search: string): string | undefined =>
   new URLSearchParams(search).get("tailnet") ?? undefined;
 
+// Where the Waiting cover's "First page" button returns: the app's Overview or an Environment panel.
+export type FirstPageTarget = "overview" | "environment";
+
+export const withFirstTarget = (query: string, target: FirstPageTarget): string => {
+  if (target === "overview") return query;
+  const params = new URLSearchParams(query.startsWith("?") ? query.slice(1) : query);
+  params.set("first", target);
+  return `?${params.toString()}`;
+};
+
+export const firstTargetOf = (search: string): FirstPageTarget =>
+  new URLSearchParams(search).get("first") === "environment" ? "environment" : "overview";
+
 export const problemOf = (search: string): PageProblem | undefined => {
   const query = new URLSearchParams(search);
   const host = query.get("host") ?? "";

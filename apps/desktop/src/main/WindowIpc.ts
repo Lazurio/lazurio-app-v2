@@ -44,8 +44,8 @@ class NoSignInAddress extends Schema.TaggedError<NoSignInAddress>()("NoSignInAdd
 
 export interface WindowControls {
   readonly setStatusShown: (shown: boolean) => void;
-  // The app's status as text without secrets (statusText.ts).
-  readonly statusText: Effect.Effect<string>;
+  // The app's status as text without secrets (statusText.ts), scoped to the sender's window.
+  readonly statusText: (senderId: number) => Effect.Effect<string>;
   // The sign-in address of a tailnet that waits for sign-in (Tailnets.signInAddress).
   readonly signInAddress: (tailnet: string) => Option.Option<string>;
   // Opens again, in the system's browser, the sign-in of the tailnet, if it waits for one.
@@ -83,10 +83,12 @@ export const serve = Effect.fn("WindowIpc.serve")(function* (controls: WindowCon
   yield* handle(STATUS_PANEL_CHANNEL, (argument) =>
     decodeShown(argument).pipe(Effect.map(controls.setStatusShown)),
   );
-  yield* handle(COPY_STATUS_CHANNEL, () =>
-    controls.statusText.pipe(
-      Effect.flatMap((text) => Effect.promise(async () => Electron.clipboard.writeText(text))),
-    ),
+  yield* handle(COPY_STATUS_CHANNEL, (_argument, senderId) =>
+    controls
+      .statusText(senderId)
+      .pipe(
+        Effect.flatMap((text) => Effect.promise(async () => Electron.clipboard.writeText(text))),
+      ),
   );
   yield* handle(COPY_TAILNET_SIGN_IN_CHANNEL, (argument) =>
     decodeTailnet(argument).pipe(

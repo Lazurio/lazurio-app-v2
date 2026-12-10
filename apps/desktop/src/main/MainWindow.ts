@@ -50,8 +50,8 @@ const WINDOW_BACKGROUND = "#111318";
 
 export interface MainWindowOptions {
   readonly preloadPath: string;
-  // Reads the app's current status whenever a local window asks.
-  readonly status: () => AppStatus;
+  // Reads the app's current status whenever a local window asks, scoped to the sender's window.
+  readonly status: (senderId?: number) => AppStatus;
   readonly remoteUrl: Option.Option<string>;
   // Waits until the remote page's tailnet can reach it (Tailnet.Tailnets.whenReachable).
   readonly whenReachable: (url: string) => Effect.Effect<void>;
@@ -119,12 +119,12 @@ const isLocalSender = (event: Electron.IpcMainInvokeEvent): boolean => {
   return url !== undefined && destinationOf(url)._tag === "Local";
 };
 
-const serveStatus = (status: () => AppStatus) =>
+const serveStatus = (status: (senderId?: number) => AppStatus) =>
   Effect.acquireRelease(
     Effect.sync(() =>
       Electron.ipcMain.handle(STATUS_CHANNEL, (event) => {
         if (!isLocalSender(event)) throw new Error("refused: not a local window of the app");
-        return status();
+        return status(event.sender.id);
       }),
     ),
     () => Effect.sync(() => Electron.ipcMain.removeHandler(STATUS_CHANNEL)),

@@ -19,10 +19,18 @@ import { removeUserData, temporaryUserData } from "./user-data.ts";
 const LAUNCHPAD = "https://launchpad.env.example.lazurio.io/";
 const STAGING = "https://notes.env.example.lazurio.io/";
 const BROKEN = "https://broken.env.example.lazurio.io/";
-const HOSTS = ["launchpad.env.example.lazurio.io", "notes.env.example.lazurio.io"];
+const OVERVIEW = "https://overview.example.lazurio.io/";
+const ENV_LAUNCHPAD = "https://launchpad.env-work-01.example.lazurio.io/";
+const HOSTS = [
+  "launchpad.env.example.lazurio.io",
+  "notes.env.example.lazurio.io",
+  "overview.example.lazurio.io",
+  "launchpad.env-work-01.example.lazurio.io",
+];
 const COOKIE = "__Secure-lazurio-workspace=panel-e2e";
 
 let server: NodeHttps.Server;
+let rules: ReadonlyArray<string> = [];
 let userData: string;
 let app: ElectronApplication;
 const requests: Array<string> = [];
@@ -65,10 +73,7 @@ beforeAll(async () => {
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
   if (address === null || typeof address === "string") throw new Error("no server address");
-  const rules = [
-    ...HOSTS.map((host) => `MAP ${host} 127.0.0.1:${address.port}`),
-    "MAP * ~NOTFOUND",
-  ];
+  rules = [...HOSTS.map((host) => `MAP ${host} 127.0.0.1:${address.port}`), "MAP * ~NOTFOUND"];
   userData = temporaryUserData();
   const env = { ...process.env };
   delete env["ELECTRON_RUN_AS_NODE"];
@@ -114,8 +119,8 @@ const unifiedPanelUrl = () =>
     return panel?.webContents.getURL() ?? "";
   });
 
-const unifiedWaitingCount = () =>
-  app.evaluate(({ BaseWindow }) => {
+const unifiedWaitingCount = (target: ElectronApplication = app) =>
+  target.evaluate(({ BaseWindow }) => {
     const window = BaseWindow.getAllWindows().find((each) =>
       each.contentView.children.some(
         (child) =>
@@ -206,10 +211,141 @@ describe("unified right panel host (Round 7.2)", () => {
 
     // MainWindow preloads a hidden `#waiting` view at startup; match the panel's failed cover.
     const cover = await localPage(app, "problem=failed");
-    await cover.locator('[data-action="page-first"]').waitFor({ state: "visible" });
-    await cover.locator('[data-action="page-first"]').click();
+    const firstButton = cover.locator('[data-action="page-first"]');
+    await firstButton.waitFor({ state: "visible" });
+    assert.match(await firstButton.innerText(), /Back to the Overview|Zpět na Přehled/u);
+    await firstButton.click();
 
     await expect.poll(unifiedPanelUrl).toBe(LAUNCHPAD);
-    await expect.poll(unifiedWaitingCount).toBe(0);
+    await expect.poll(() => unifiedWaitingCount(app)).toBe(0);
   });
+
+  it.each([
+    { label: "own", catalogAccess: "assignee", expectedFrame: "none" },
+    { label: "service", catalogAccess: "service", expectedFrame: "red" },
+  ] as const)(
+    "keeps a catalog $label Environment panel on its own Launchpad on First page, never Overview",
+    async ({ catalogAccess, expectedFrame }) => {
+      const envUserData = temporaryUserData();
+      const env = { ...process.env };
+      delete env["ELECTRON_RUN_AS_NODE"];
+      const envApp = await _electron.launch({
+        args: [
+          NodePath.resolve(import.meta.dirname, ".."),
+          "--show-native-chat",
+          `--host-resolver-rules=${rules.join(", ")}`,
+          "--ignore-certificate-errors",
+        ],
+        chromiumSandbox: process.env["LAZURIO_APP_E2E_OS_SANDBOX"] === "true",
+        env: {
+          ...env,
+          LAZURIO_APP_E2E: "true",
+          LAZURIO_APP_E2E_USER_DATA: envUserData,
+          LAZURIO_APP_NATIVE_CHAT: "true",
+          LAZURIO_APP_E2E_REMOTE_URL: OVERVIEW,
+          LAZURIO_APP_E2E_NATIVE_CHAT_ENVIRONMENTS: JSON.stringify([
+            {
+              id: "00000000-0000-4000-8000-0000000e0002",
+              kind: "work",
+              access: catalogAccess,
+              baseHost: "env-work-01.example.lazurio.io",
+              apps: ["launchpad", "t3code"],
+              state: "active",
+            },
+          ]),
+        },
+      });
+      const panelUrl = () =>
+        envApp.evaluate(({ BaseWindow, session }) => {
+          const window = BaseWindow.getAllWindows().find((each) =>
+            each.contentView.children.some(
+              (child) =>
+                "webContents" in child &&
+                (child as Electron.WebContentsView).webContents
+                  .getURL()
+                  .includes("view=unified-topbar"),
+            ),
+          );
+          if (window === undefined) return "";
+          const chat = session.fromPartition("persist:lazurio-chat");
+          const panel = window.contentView.children
+            .filter((child): child is Electron.WebContentsView => "webContents" in child)
+            .find(
+              (view) =>
+                view.webContents.session !== session.defaultSession &&
+                view.webContents.session !== chat,
+            );
+          return panel?.webContents.getURL() ?? "";
+        });
+      try {
+        const bar = await localPage(envApp, "view=unified-topbar");
+        const mainStrip = await localPage(envApp, "view=tabs");
+        await expect
+          .poll(() => bar.locator(".unified-topbar").getAttribute("data-frame"))
+          .toBe(expectedFrame);
+        await bar.evaluate(() => window.lazurio.shell.command({ _tag: "PanelToggle" }));
+        await expect.poll(panelUrl).toBe(ENV_LAUNCHPAD);
+
+        // Wait for MainWindow's own Overview load to finish before counting Overview hits.
+        await expect
+          .poll(async () => (await mainStrip.evaluate(() => window.lazurio.status())).page.outcome)
+          .toBe("ok");
+        const overviewHitsBefore = requests.filter((entry) =>
+          entry.startsWith("overview.example.lazurio.io/"),
+        ).length;
+
+        await envApp.evaluate(({ BaseWindow, session }) => {
+          const window = BaseWindow.getAllWindows().find((each) =>
+            each.contentView.children.some(
+              (child) =>
+                "webContents" in child &&
+                (child as Electron.WebContentsView).webContents
+                  .getURL()
+                  .includes("view=unified-topbar"),
+            ),
+          );
+          const chat = session.fromPartition("persist:lazurio-chat");
+          const panel = window?.contentView.children
+            .filter((child): child is Electron.WebContentsView => "webContents" in child)
+            .find(
+              (view) =>
+                view.webContents.session !== session.defaultSession &&
+                view.webContents.session !== chat,
+            );
+          void panel?.webContents.executeJavaScript(
+            `document.getElementById("broken").click()`,
+            true,
+          );
+        });
+        await expect.poll(() => unifiedWaitingCount(envApp)).toBe(1);
+
+        const cover = await localPage(envApp, "problem=failed");
+        const firstButton = cover.locator('[data-action="page-first"]');
+        await firstButton.waitFor({ state: "visible" });
+        // Cover in an Environment panel must never promise Overview; it returns to the Environment.
+        assert.match(await firstButton.innerText(), /Back to the Environment|Zpět na Prostředí/u);
+        // The panel's failed outcome must not overwrite MainWindow's own page outcome.
+        assert.strictEqual(
+          (await cover.evaluate(() => window.lazurio.status())).page.outcome,
+          "failed",
+        );
+        assert.strictEqual(
+          (await mainStrip.evaluate(() => window.lazurio.status())).page.outcome,
+          "ok",
+        );
+
+        await firstButton.click();
+
+        await expect.poll(panelUrl).toBe(ENV_LAUNCHPAD);
+        await expect.poll(() => unifiedWaitingCount(envApp)).toBe(0);
+        assert.strictEqual(
+          requests.filter((entry) => entry.startsWith("overview.example.lazurio.io/")).length,
+          overviewHitsBefore,
+        );
+      } finally {
+        await envApp.close();
+        removeUserData(envUserData);
+      }
+    },
+  );
 });

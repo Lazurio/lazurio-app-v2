@@ -204,10 +204,8 @@ describe("unified right panel host (Round 7.2)", () => {
     });
     await expect.poll(unifiedWaitingCount).toBe(1);
 
-    const cover = await localPage(app, "#waiting");
-    await expect
-      .poll(() => cover.evaluate(() => window.innerWidth > 100 && window.innerHeight > 100))
-      .toBe(true);
+    // MainWindow preloads a hidden `#waiting` view at startup; match the panel's failed cover.
+    const cover = await localPage(app, "problem=failed");
     await cover.locator('[data-action="page-first"]').waitFor({ state: "visible" });
     await cover.locator('[data-action="page-first"]').click();
 

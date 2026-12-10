@@ -1,4 +1,6 @@
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 
 import * as Electron from "electron";
 
@@ -281,7 +283,13 @@ const guard = (observer: NavigationObserver) => (contents: Electron.WebContents)
             oldest.dispose();
           }
           let disposed = false;
-          let timer: ReturnType<typeof setTimeout> | undefined;
+          let timerFiber: Fiber.Fiber<void> | undefined;
+          const stopTimer = () => {
+            if (timerFiber === undefined) return;
+            const fiber = timerFiber;
+            timerFiber = undefined;
+            Effect.runFork(Fiber.interrupt(fiber));
+          };
           const handoff: BlankHandoff = {
             source: contents,
             opener,
@@ -289,22 +297,28 @@ const guard = (observer: NavigationObserver) => (contents: Electron.WebContents)
             dispose: (deferClose = false) => {
               if (disposed) return;
               disposed = true;
-              if (timer !== undefined) clearTimeout(timer);
+              stopTimer();
               blankHandoffs.delete(child);
               activePending.delete(handoff);
               const closeChild = () => {
                 if (!child.isDestroyed()) child.close();
               };
-              if (deferClose) setImmediate(closeChild);
-              else closeChild();
+              if (deferClose) {
+                Effect.runFork(Effect.yieldNow.pipe(Effect.andThen(Effect.sync(closeChild))));
+              } else {
+                closeChild();
+              }
             },
           };
-          timer = setTimeout(() => handoff.dispose(), BLANK_HANDOFF_TTL_MS);
-          timer.unref();
+          timerFiber = Effect.runFork(
+            Effect.sleep(Duration.millis(BLANK_HANDOFF_TTL_MS)).pipe(
+              Effect.andThen(Effect.sync(() => handoff.dispose())),
+            ),
+          );
           activePending.add(handoff);
           blankHandoffs.set(child, handoff);
           child.once("destroyed", () => {
-            if (timer !== undefined) clearTimeout(timer);
+            stopTimer();
             blankHandoffs.delete(child);
             activePending.delete(handoff);
             disposed = true;

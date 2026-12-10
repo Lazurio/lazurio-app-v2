@@ -76,7 +76,6 @@ import * as NativeChatView from "./NativeChatView.ts";
 import { environmentOriginOf } from "./Navigation.ts";
 import * as NetworkDirectory from "./NetworkDirectory.ts";
 import * as PanelSessions from "./PanelSessions.ts";
-import type * as Tabs from "./Tabs.ts";
 import * as NodeKeys from "./NodeKeys.ts";
 import * as RemoteUrl from "./RemoteUrl.ts";
 import * as ShellNames from "./ShellNames.ts";
@@ -1840,9 +1839,6 @@ const program = Effect.gen(function* () {
       iconShown: hooks.trayIcon,
     });
   }
-  const tabKey = (key: Tabs.TabKey) => {
-    if (Option.isSome(windowControls)) windowControls.value.tabKey(key);
-  };
   // The window's menu in the app's language instead of Electron's English default (AppMenu.ts).
   refreshMenu = () => {
     menuReadyVersion = AppMenu.readyVersion(updates.current().state);
@@ -1856,7 +1852,6 @@ const program = Effect.gen(function* () {
           ...(Option.isSome(windowControls)
             ? windowControls.value.history()
             : { canGoBack: false, canGoForward: false }),
-          tabsOpen: Option.isSome(windowControls) && windowControls.value.tabs().open,
           readyVersion: menuReadyVersion,
           actions: {
             toggleStatus: () => setStatusShown(!statusShown),
@@ -1877,12 +1872,6 @@ const program = Effect.gen(function* () {
             goForward: () => {
               if (Option.isSome(windowControls)) windowControls.value.goForward();
             },
-            newTab: () => tabKey({ _tag: "New" }),
-            closeTab: () => tabKey({ _tag: "Close" }),
-            nextTab: () => tabKey({ _tag: "Step", by: 1 }),
-            previousTab: () => tabKey({ _tag: "Step", by: -1 }),
-            moveTabLeft: () => tabKey({ _tag: "Move", by: -1 }),
-            moveTabRight: () => tabKey({ _tag: "Move", by: 1 }),
             about: () => {
               void Electron.dialog.showMessageBox({
                 type: "info",

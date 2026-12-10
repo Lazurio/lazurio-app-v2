@@ -1,13 +1,11 @@
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 
-import * as HostProcess from "@lazurio/app-shared/HostProcess";
 import * as Electron from "electron";
 
 import { APP_NAME } from "../shared/appName.ts";
@@ -24,27 +22,22 @@ import {
 } from "../shared/bridge.ts";
 import { problemQuery, waitingQuery, type PageProblem } from "../shared/pageProblem.ts";
 import {
-  hardenSession,
-  hostOf,
-  isSigningIn,
-  onMainFrameRefused,
-  onOpenTab,
-  registerView,
-  type TabRequest,
-} from "./Hardening.ts";
-import {
   choiceMade,
-  closesTab,
   nextShown,
   NOTE_AFTER_END_MS,
   type DownloadEvent,
   type DownloadShown,
   type DownloadState,
 } from "./Downloads.ts";
+import {
+  hardenSession,
+  hostOf,
+  isSigningIn,
+  onMainFrameRefused,
+  onOpenInView,
+  registerView,
+} from "./Hardening.ts";
 import { LOCAL_ENTRY } from "./LocalScheme.ts";
-import { bubbleOf, roomView } from "./StripBubbles.ts";
-import { tabTitleOf } from "./TabTitle.ts";
-import { windowLayout } from "./windowLayout.ts";
 import {
   destinationOf,
   isGitHubLoginForm,
@@ -53,25 +46,12 @@ import {
   isOrganizationHost,
   isSignInTarget,
 } from "./Navigation.ts";
-import {
-  activated,
-  atPosition,
-  canClose,
-  closed,
-  opened,
-  single,
-  moved,
-  shifted,
-  stepped,
-  tabKeyOf,
-  type TabKey,
-  type TabList,
-} from "./Tabs.ts";
+import { bubbleOf, roomView } from "./StripBubbles.ts";
+import { windowLayout } from "./windowLayout.ts";
 
-// The main window: the local view with the preload bridge in a column, and beside it the tabs of
-// the web Lazurio (#82): a strip the app draws, and under it one remote view per tab, without
-// preload and all in the same session of their own. The views of a BaseWindow never overlap, so
-// no page is laid out under another; only the front tab's view shows.
+// The main window: the local view with the preload bridge in a column, and beside it a single
+// remote view of web Lazurio without preload, under the app's top strip. The views of a BaseWindow
+// never overlap, so no page is laid out under another.
 
 // The session of every remote view; the tailnet gives it its PAC script (Tailnet.ts).
 export const REMOTE_PARTITION = "persist:lazurio-remote";
@@ -140,10 +120,6 @@ export interface MainWindowControls {
   readonly retryPage: () => Promise<void>;
   // Loads the window's first page, the Overview, instead (#68); settles like retryPage.
   readonly firstPage: () => Promise<void>;
-  // Whether the window has tabs (it has a page), for the menu's tab items.
-  readonly tabs: () => { readonly open: boolean };
-  // What a tab's key or menu item does (Tabs.TabKey).
-  readonly tabKey: (key: TabKey) => void;
 }
 
 // The first remote page loads again after these failures, which a network that changed or a
@@ -295,10 +271,8 @@ const watchPage = Effect.fn("MainWindow.watchPage")(function* (options: {
   readonly outcome: (outcome: PageOutcome) => void;
   // The app's page that says why the page does not show, to show in its place; none for the page.
   readonly coverChanged: (address: string | undefined) => void;
-  // The tab cleared a stale /oauth2/callback history entry after recovering from HTTP 403.
+  // The page cleared a stale /oauth2/callback history entry after recovering from HTTP 403.
   readonly historyCleared: () => void;
-  // A tab that a page opened went to the system's browser before it showed any page.
-  readonly leftForBrowser?: () => void;
   readonly stallAfter: Duration.Duration;
 }) {
   const { remote } = options;
@@ -445,10 +419,6 @@ const watchPage = Effect.fn("MainWindow.watchPage")(function* (options: {
       return;
     }
     const inBrowser = destinationOf(refused.address)._tag === "SystemBrowser";
-    if (lastShown === undefined && inBrowser && options.leftForBrowser !== undefined) {
-      options.outcome({ outcome: "refused", inBrowser });
-      return options.leftForBrowser();
-    }
     if (lastShown !== undefined && covered === undefined) {
       return options.outcome({ outcome: "refused", inBrowser });
     }
@@ -659,10 +629,6 @@ const watchPage = Effect.fn("MainWindow.watchPage")(function* (options: {
 
 // What the strip asks for, decoded before it acts (every value from outside goes through Schema).
 const TabCommandSchema = Schema.Union([
-  Schema.TaggedStruct("Activate", { id: Schema.Number }),
-  Schema.TaggedStruct("Close", { id: Schema.Number }),
-  Schema.TaggedStruct("Move", { id: Schema.Number, to: Schema.Number }),
-  Schema.TaggedStruct("New", {}),
   Schema.TaggedStruct("Back", {}),
   Schema.TaggedStruct("Forward", {}),
   Schema.TaggedStruct("Reload", {}),
@@ -673,31 +639,20 @@ const TabCommandSchema = Schema.Union([
 const BUBBLE_MAX = 480;
 const decodeTabCommand = Schema.decodeUnknownEffect(TabCommandSchema);
 
-// One tab: its page's view, the scope its page and watch live in, and the app's page that shows
-// in its place while the page cannot.
-interface Tab {
-  readonly id: number;
+// The single remote page: its view, its page watch, and the app's cover page while it cannot show.
+interface RemotePage {
   readonly view: Electron.WebContentsView;
-  readonly scope: Scope.Closeable;
   watch: PageWatch | undefined;
   cover: string | undefined;
-  // How the tab's last navigation ended, for Copy status once the tab comes to the front.
   outcome: PageOutcome;
-  // Whether a page of Lazurio opened the tab, and whether it has shown a page since (Downloads.ts).
-  readonly fromPage: boolean;
-  shown: boolean;
-  // Whether its page asked for the microphone, which the app refused (PagePermissions.ts), until
-  // the tab shows another page.
+  // Whether the current page asked for the microphone, which the app refused (PagePermissions.ts).
   microphone: boolean;
 }
 
 export const open = Effect.fn("MainWindow.open")(function* (options: MainWindowOptions) {
   yield* serveStatus(options.status);
   const context = yield* Effect.context<Scope.Scope>();
-  const runSync = Effect.runSyncWith(context);
   const runFork = Effect.runForkWith(context);
-  const windowScope = yield* Scope.Scope;
-  const mac = (yield* HostProcess.Platform) === "darwin";
   const window = yield* Effect.acquireRelease(
     Effect.sync(
       () =>
@@ -738,66 +693,47 @@ export const open = Effect.fn("MainWindow.open")(function* (options: MainWindowO
   registerView(strip.webContents, "Local");
   window.contentView.addChildView(strip);
 
-  // The tabs, by id, and their order with the one in front (Tabs.ts). The first tab's page is the
-  // window's first page; its view comes right after the column, the app's page for a page that
-  // cannot show after it, then every other tab, and the strip last.
-  const tabs = new Map<number, Tab>();
   // The height the strip's bubble takes over the page while it is open, and the most it has.
   let bubbleHeight = 0;
   let bubbleRoom = 0;
-  let list: TabList | undefined;
-  let nextId = 1;
+  let page: RemotePage | undefined;
   let waiting: Electron.WebContentsView | undefined;
-  // The address the app's page in a tab's place has loaded, and the one it loads now.
+  // The address the app's page in the remote page's place has loaded, and the one it loads now.
   let coverLoaded: string | undefined;
   let coverLoading: string | undefined;
   const firstAddress = Option.getOrUndefined(options.remoteUrl);
 
-  // The sentence beside the tabs about the last download a page started, and when it goes.
+  // The sentence in the strip about the last download a page started, and when it goes.
   let download: DownloadNote | undefined;
   let downloadShown: DownloadShown | undefined;
   let downloadClears: Fiber.Fiber<void> | undefined;
   let nextDownload = 1;
-  const front = (): Tab | undefined => (list === undefined ? undefined : tabs.get(list.active));
-  const pageOf = (tab: Tab | undefined): Electron.WebContents | undefined =>
-    liveContents(tab?.view);
+  const pageOf = (target: RemotePage | undefined): Electron.WebContents | undefined =>
+    liveContents(target?.view);
   const tabsView = (): TabsView => {
-    const shown = pageOf(front());
+    const shown = pageOf(page);
     return {
-      tabs: (list?.order ?? []).flatMap((id) => {
-        const tab = tabs.get(id);
-        const contents = pageOf(tab);
-        if (contents === undefined) return [];
-        return [
-          {
-            id,
-            title: tabTitleOf(contents.getURL()),
-            loading: contents.isLoading(),
-            ...(tab?.microphone === true ? { microphone: true as const } : {}),
-          },
-        ];
-      }),
-      active: list?.active ?? 0,
-      canClose: list !== undefined && canClose(list),
+      hasPage: shown !== undefined,
+      loading: shown?.isLoading() ?? false,
+      ...(page?.microphone === true ? { microphone: true as const } : {}),
       canGoBack: shown?.navigationHistory.canGoBack() ?? false,
       canGoForward: shown?.navigationHistory.canGoForward() ?? false,
       ...(download === undefined ? {} : { download }),
       bubbleRoom,
     };
   };
-  // The strip learns every change of the tabs, their pages and the front tab's history.
+  // The strip learns every change of the page, its loading state, and its navigation history.
   const publish = () => {
     liveContents(strip)?.send(TABS_CHANGED_CHANNEL, tabsView());
   };
   let pageVisible = true;
   let lastStatusFullWidth = false;
-  // The front tab's page shows, or the app's page in its place once that has loaded, so a previous
-  // reason never flashes; every other tab is hidden.
+  // The page shows, or the app's cover page in its place once that has loaded, so a previous
+  // reason never flashes.
   const showFront = () => {
-    const shown = front();
-    const want = shown?.cover;
+    const want = page?.cover;
     const ready = want !== undefined && coverLoaded === want;
-    for (const tab of tabs.values()) tab.view.setVisible(pageVisible && tab === shown && !ready);
+    page?.view.setVisible(pageVisible && !ready);
     waiting?.setVisible(pageVisible && ready);
     const cover = liveContents(waiting);
     if (cover === undefined || want === undefined || ready || coverLoading === want) return;
@@ -813,15 +749,15 @@ export const open = Effect.fn("MainWindow.open")(function* (options: MainWindowO
   };
 
   const layout = () => {
-    // A page may still report a navigation while the window closes (a front tab's page that answers
-    // late): a destroyed window has nothing to lay out.
+    // A page may still report a navigation while the window closes: a destroyed window has nothing
+    // to lay out.
     if (window.isDestroyed()) return;
     // The content view's own size: on Linux the menu bar takes part of the content size.
     const { width, height } = window.contentView.getBounds();
     const laid = windowLayout({
       width,
       height,
-      hasPage: list !== undefined,
+      hasPage: page !== undefined,
       statusShown: options.statusShown(),
       labelShown: options.labelShown(),
       bubbleHeight,
@@ -834,7 +770,7 @@ export const open = Effect.fn("MainWindow.open")(function* (options: MainWindowO
     strip.setBounds(laid.stripBounds);
     local.setVisible(laid.localVisible);
     local.setBounds(laid.localBounds);
-    for (const tab of tabs.values()) tab.view.setBounds(laid.pageBounds);
+    page?.view.setBounds(laid.pageBounds);
     waiting?.setBounds(laid.pageBounds);
     if (laid.pageVisible !== pageVisible) {
       pageVisible = laid.pageVisible;
@@ -846,84 +782,24 @@ export const open = Effect.fn("MainWindow.open")(function* (options: MainWindowO
     }
   };
 
-  // The front tab changed, or its page: the window shows it, the menu follows its history, Agent
-  // Desktop learns its page (its offer to add the Environment) and the strip redraws.
+  // The page changed: the window shows it, the menu follows its history, Agent Desktop learns its
+  // page (its offer to add the Environment) and the strip redraws.
   const frontChanged = () => {
     showFront();
-    const shown = front();
-    const contents = pageOf(shown);
-    if (shown !== undefined && contents !== undefined) {
-      options.pageOutcome(shown.outcome);
+    const contents = pageOf(page);
+    if (page !== undefined && contents !== undefined) {
+      options.pageOutcome(page.outcome);
       options.pageShown(contents.getURL());
     }
     options.historyChanged();
     publish();
   };
-  const activate = (next: TabList) => {
-    const before = list?.active;
-    list = next;
-    if (next.active === before) return;
-    frontChanged();
-    pageOf(front())?.focus();
-  };
 
-  // A tab leaves the window: its view, and its scope with its page and watch.
-  const removeTab = (tab: Tab) => {
-    tabs.delete(tab.id);
-    window.contentView.removeChildView(tab.view);
-    runFork(Scope.close(tab.scope, Exit.void));
-  };
-
-  const closeTab = (id: number) => {
-    if (list === undefined) return;
-    // The window keeps one tab at least: closing the last one closes the window, which hides it.
-    if (!canClose(list)) {
-      window.close();
-      return;
-    }
-    const tab = tabs.get(id);
-    if (tab === undefined) return;
-    const before = list.active;
-    list = closed(list, id);
-    removeTab(tab);
-    if (list.active !== before) {
-      frontChanged();
-      pageOf(front())?.focus();
-    } else publish();
-  };
-
-  // A new order of the same tabs, the same one in front: only the strip changes.
-  const reorder = (next: TabList) => {
-    list = next;
-    publish();
-  };
-  const tabKey = (key: TabKey) => {
-    if (list === undefined) return;
-    switch (key._tag) {
-      case "New":
-        return newTab();
-      case "Close":
-        return closeTab(list.active);
-      case "Step":
-        return activate(stepped(list, key.by));
-      case "Move":
-        return reorder(shifted(list, key.by));
-      case "Position":
-        return activate(atPosition(list, key.position));
-    }
-  };
-  const reloadPage = () => front()?.watch?.reload();
-  // F5 reloads the page as View > Reload page does, and the tabs' keys act (Tabs.tabKeyOf): a menu
-  // item has one accelerator, and a page holds the focus. Every view of the window, Agent
-  // Desktop's bar included: its Stop may hold the focus.
+  const reloadPage = () => page?.watch?.reload();
+  // F5 reloads the page as View > Reload page does: a menu item has one accelerator, and a page
+  // holds the focus. Every view of the window, Agent Desktop's bar included.
   const catchKeys = (contents: Electron.WebContents) => {
     contents.on("before-input-event", (event, input) => {
-      const key = tabKeyOf(input, mac);
-      if (key !== undefined && list !== undefined) {
-        event.preventDefault();
-        tabKey(key);
-        return;
-      }
       if (input.type !== "keyDown" || input.key !== "F5") return;
       if (input.control || input.alt || input.meta || input.shift) return;
       event.preventDefault();
@@ -931,173 +807,73 @@ export const open = Effect.fn("MainWindow.open")(function* (options: MainWindowO
     });
   };
 
-  // A tab for the view: registered as a page of Lazurio before it loads anything, with a watch of
-  // its page in a scope of its own that closes with the tab or with the window.
-  const addTab = (view: Electron.WebContentsView, startAddress: string, fromPage: boolean): Tab => {
-    const id = nextId++;
-    const contents = view.webContents;
+  if (firstAddress !== undefined) {
+    const remote = yield* acquireView(viewOptions({ partition: REMOTE_PARTITION }));
+    const contents = remote.webContents;
     registerView(contents, "Lazurio");
-    const scope = runSync(Scope.fork(windowScope, "sequential"));
-    // Set once the app itself closes the tab's page: only a page that closed itself (a window it
-    // opened, closed by window.close()) closes its tab.
-    let ending = false;
-    runSync(
-      Scope.addFinalizer(
-        scope,
-        Effect.sync(() => {
-          ending = true;
-          if (!contents.isDestroyed()) contents.close();
-        }),
-      ),
-    );
-    const tab: Tab = {
-      id,
-      view,
-      scope,
+    const singlePage: RemotePage = {
+      view: remote,
       watch: undefined,
       cover: undefined,
       outcome: { outcome: "none" },
-      fromPage,
-      shown: false,
       microphone: false,
     };
-    tabs.set(id, tab);
-    const isFront = () => list?.active === id;
-    contents.on("did-navigate", (_event, _address, responseCode) => {
-      if (responseCode > 0) tab.shown = true;
-      tab.microphone = false;
-      if (isFront()) frontChanged();
-      else publish();
+    page = singlePage;
+    contents.on("did-navigate", () => {
+      singlePage.microphone = false;
+      frontChanged();
     });
     contents.on("did-navigate-in-page", () => {
-      if (isFront()) options.historyChanged();
+      options.historyChanged();
       publish();
     });
     contents.on("did-start-loading", publish);
     contents.on("did-stop-loading", publish);
     catchKeys(contents);
-    onOpenTab(contents, openFromPage);
-    // A page closes its own tab (window.close() of a window it opened), as in a browser.
-    // The window's last tab gives its place to a new tab with the window's first page, so the
-    // window never keeps a tab without a page (review of #96). After the page is gone: Chromium
-    // makes no new page while it tears one down.
-    contents.on("destroyed", () => {
-      if (ending) return;
-      runFork(
-        Effect.yieldNow.pipe(
-          Effect.andThen(
-            Effect.sync(() => {
-              if (window.isDestroyed() || tabs.get(id) !== tab || list === undefined) return;
-              if (canClose(list)) return closeTab(id);
-              // The new tab takes the dead one's place in the list (Tabs.opened puts it first).
-              removeTab(tab);
-              list = { order: [], active: id };
-              newTab();
-            }),
-          ),
-        ),
-      );
+    // Links that open a Lazurio page in a new window (e.g. Module apps from Launchpad) load in the
+    // single remote view with Back/Forward history preserved.
+    onOpenInView(contents, (address) => {
+      if (!contents.isDestroyed()) void contents.loadURL(address).catch(() => {});
     });
-    window.contentView.addChildView(view, window.contentView.children.indexOf(strip));
-    tab.watch = runSync(
-      Scope.provide(scope)(
-        watchPage({
-          remote: view,
-          startAddress,
-          firstAddress: firstAddress ?? startAddress,
-          servedByTailnet: options.servedByTailnet,
-          servingTailnet: options.servingTailnet,
-          networkMissing: options.networkMissing,
-          // Copy status tells how the front tab's page ended.
-          outcome: (outcome) => {
-            tab.outcome = outcome;
-            if (isFront()) options.pageOutcome(outcome);
-          },
-          coverChanged: (address) => {
-            tab.cover = address;
-            if (isFront()) showFront();
-          },
-          historyCleared: () => {
-            if (isFront()) options.historyChanged();
-            publish();
-          },
-          ...(fromPage ? { leftForBrowser: () => closeTab(id) } : {}),
-          stallAfter: options.navigationStallAfter ?? STALLED_NAVIGATION_AFTER,
-        }),
-      ),
-    );
-    return tab;
-  };
-
-  // A page of Lazurio opened a window (Hardening.onOpenTab): a new tab after the one in front,
-  // which Chromium loads with the page's address, or leaves empty for the page to navigate.
-  function openFromPage(request: TabRequest): Electron.WebContents {
-    // Electron passes the page's new web contents in the options, beside their preferences; its
-    // types leave the web contents out.
-    const given: Electron.BrowserWindowConstructorOptions & {
-      readonly webContents?: Electron.WebContents;
-    } = request.options;
-    const view = new Electron.WebContentsView({
-      ...(given.webContents === undefined ? {} : { webContents: given.webContents }),
-      ...(given.webPreferences === undefined ? {} : { webPreferences: given.webPreferences }),
-    });
-    const start = request.address === "about:blank" ? (firstAddress ?? "") : request.address;
-    const tab = addTab(view, start, true);
-    if (list !== undefined) {
-      const next = opened(list, tab.id, request.background);
-      list = next;
-      layout();
-      if (request.background) {
+    window.contentView.addChildView(remote, window.contentView.children.indexOf(strip));
+    singlePage.watch = yield* watchPage({
+      remote,
+      startAddress: firstAddress,
+      firstAddress,
+      servedByTailnet: options.servedByTailnet,
+      servingTailnet: options.servingTailnet,
+      networkMissing: options.networkMissing,
+      outcome: (outcome) => {
+        singlePage.outcome = outcome;
+        options.pageOutcome(outcome);
+      },
+      coverChanged: (address) => {
+        singlePage.cover = address;
         showFront();
+      },
+      historyCleared: () => {
+        options.historyChanged();
         publish();
-      } else {
-        frontChanged();
-        view.webContents.focus();
-      }
-    }
-    return view.webContents;
-  }
-
-  // A new tab of the person's own (Ctrl/Cmd+T, the strip's +): the window's first page.
-  function newTab(): void {
-    if (list === undefined || firstAddress === undefined) return;
-    const view = new Electron.WebContentsView(viewOptions({ partition: REMOTE_PARTITION }));
-    const tab = addTab(view, firstAddress, false);
-    list = opened(list, tab.id, false);
-    layout();
-    frontChanged();
-    view.webContents.focus();
-    runFork(
-      loadRemote(window, view, firstAddress, options.whenReachable, (url) =>
-        tab.watch?.waitsForNetwork(url),
-      ),
-    );
-  }
-
-  let first: Tab | undefined;
-  if (firstAddress !== undefined) {
-    const remote = new Electron.WebContentsView(viewOptions({ partition: REMOTE_PARTITION }));
-    first = addTab(remote, firstAddress, false);
-    list = single(first.id);
-    yield* hardenSession(remote.webContents.session, {
-      microphoneRefused: (contents) => {
-        const tab = [...tabs.values()].find((candidate) => pageOf(candidate) === contents);
-        if (tab === undefined || tab.microphone) return;
-        tab.microphone = true;
-        runFork(Effect.logInfo("microphone refused", { host: hostOf(contents.getURL()) }));
+      },
+      stallAfter: options.navigationStallAfter ?? STALLED_NAVIGATION_AFTER,
+    });
+    yield* hardenSession(contents.session, {
+      microphoneRefused: (requesting) => {
+        if (pageOf(singlePage) !== requesting || singlePage.microphone) return;
+        singlePage.microphone = true;
+        runFork(Effect.logInfo("microphone refused", { host: hostOf(requesting.getURL()) }));
         publish();
       },
     });
-    // The app's own page in a tab's place while its page cannot show. It has the bridge, so it can
-    // open the status column.
+    // The app's own page in the remote page's place while it cannot show. It has the bridge, so it
+    // can open the status column.
     waiting = yield* acquireView(viewOptions({ preload: options.preloadPath }));
     waiting.setBackgroundColor(WINDOW_BACKGROUND);
     registerView(waiting.webContents, "Local");
     waiting.setVisible(false);
     window.contentView.addChildView(waiting, window.contentView.children.indexOf(strip));
-    // A download a page starts (Downloads.ts): Electron's Save dialog stays; a tab a page opened
-    // for it and that shows nothing closes once the person chose, and the strip says where the
-    // file goes. The log names the host and how it ended, never the file or its path.
+    // A download a page starts (Downloads.ts): Electron's Save dialog stays, and the strip says
+    // where the file goes. The log names the host and how it ended, never the file or its path.
     const downloadEvent = (event: DownloadEvent) => {
       const next = nextShown(downloadShown, event);
       if (next === downloadShown) return;
@@ -1123,22 +899,19 @@ export const open = Effect.fn("MainWindow.open")(function* (options: MainWindowO
     const onDownload = (
       _event: Electron.Event,
       item: Electron.DownloadItem,
-      contents: Electron.WebContents,
+      requesting: Electron.WebContents,
     ) => {
-      const tab = [...tabs.values()].find((candidate) => pageOf(candidate) === contents);
-      tab?.watch?.downloadStarted();
-      const closes = closesTab(tab);
+      if (pageOf(singlePage) === requesting) singlePage.watch?.downloadStarted();
       const host = hostOf(item.getURL());
       const id = nextDownload++;
       if (options.downloadPath !== undefined) {
         item.setSavePath(options.downloadPath(item.getFilename()));
       }
-      runFork(Effect.logInfo("download started", { host, emptyTab: closes }));
+      runFork(Effect.logInfo("download started", { host }));
       let chosen = false;
       const chose = (ended: boolean) => {
         if (chosen || !choiceMade(item.getSavePath(), ended)) return;
         chosen = true;
-        if (closes && tab !== undefined && tabs.get(tab.id) === tab) closeTab(tab.id);
         downloadEvent({ _tag: "Chosen", id, savePath: item.getSavePath() });
       };
       item.on("updated", () => chose(false));
@@ -1161,8 +934,7 @@ export const open = Effect.fn("MainWindow.open")(function* (options: MainWindowO
         }),
     );
   }
-  // Also without a page, whose strip has no tabs: every command but the bubble then has nothing
-  // to act on.
+  // Also without a page: every command but the bubble then has nothing to act on.
   yield* serveTabs({
     view: tabsView,
     command: (command) => {
@@ -1171,16 +943,8 @@ export const open = Effect.fn("MainWindow.open")(function* (options: MainWindowO
         bubbleHeight = Math.max(0, Math.min(BUBBLE_MAX, Math.round(wanted)));
         return layout();
       }
-      if (list === undefined) return;
+      if (page === undefined) return;
       switch (command._tag) {
-        case "Activate":
-          return activate(activated(list, command.id));
-        case "Close":
-          return closeTab(command.id);
-        case "Move":
-          return reorder(moved(list, command.id, command.to));
-        case "New":
-          return newTab();
         case "Back":
           return goBack();
         case "Forward":
@@ -1200,11 +964,11 @@ export const open = Effect.fn("MainWindow.open")(function* (options: MainWindowO
     if (view !== undefined) catchKeys(view.webContents);
   }
   function goBack(): void {
-    const history = pageOf(front())?.navigationHistory;
+    const history = pageOf(page)?.navigationHistory;
     if (history?.canGoBack() === true) history.goBack();
   }
   function goForward(): void {
-    const history = pageOf(front())?.navigationHistory;
+    const history = pageOf(page)?.navigationHistory;
     if (history?.canGoForward() === true) history.goForward();
   }
   options.controls({
@@ -1213,23 +977,21 @@ export const open = Effect.fn("MainWindow.open")(function* (options: MainWindowO
     goBack,
     goForward,
     history: () => {
-      const history = pageOf(front())?.navigationHistory;
+      const history = pageOf(page)?.navigationHistory;
       return {
         canGoBack: history?.canGoBack() ?? false,
         canGoForward: history?.canGoForward() ?? false,
       };
     },
-    retryPage: () => front()?.watch?.retry() ?? Promise.resolve(),
-    firstPage: () => front()?.watch?.first() ?? Promise.resolve(),
-    tabs: () => ({ open: list !== undefined }),
-    tabKey,
+    retryPage: () => page?.watch?.retry() ?? Promise.resolve(),
+    firstPage: () => page?.watch?.first() ?? Promise.resolve(),
   });
   // A BaseWindow does not close its views' pages; they close here or with the scope.
   window.on("closed", () => {
-    const pages = [...tabs.values()].map(pageOf);
-    tabs.clear();
+    const remoteContents = pageOf(page);
+    page = undefined;
     for (const contents of [local, waiting, strip].map(liveContents)) contents?.close();
-    for (const contents of pages) contents?.close();
+    remoteContents?.close();
   });
 
   yield* Effect.promise(() => local.webContents.loadURL(LOCAL_ENTRY));
@@ -1240,10 +1002,10 @@ export const open = Effect.fn("MainWindow.open")(function* (options: MainWindowO
   }
   yield* Effect.promise(() => strip.webContents.loadURL(`${LOCAL_ENTRY}?view=tabs`));
   if (options.showOnLoad()) window.show();
-  if (first !== undefined && firstAddress !== undefined) {
-    const firstTab = first;
-    yield* loadRemote(window, first.view, firstAddress, options.whenReachable, (url) =>
-      firstTab.watch?.waitsForNetwork(url),
+  if (page !== undefined && firstAddress !== undefined) {
+    const currentPage = page;
+    yield* loadRemote(window, currentPage.view, firstAddress, options.whenReachable, (url) =>
+      currentPage.watch?.waitsForNetwork(url),
     );
   }
   return window;

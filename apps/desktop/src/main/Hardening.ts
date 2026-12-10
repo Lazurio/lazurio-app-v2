@@ -1,4 +1,6 @@
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 
 import * as Electron from "electron";
 
@@ -76,25 +78,32 @@ export interface MainFrameRefusal {
 }
 const refusalListeners = new WeakMap<Electron.WebContents, (refusal: MainFrameRefusal) => void>();
 
-// Who opens a tab for a window a view's page opens (MainWindow). Electron gives the new page's
-// web contents in the options, already created and so already guarded; the opener puts it in a
-// view of its own and registers it as a page of Lazurio before it loads anything.
-export interface TabRequest {
-  readonly address: string;
-  // A middle click opens the tab behind the one in front.
-  readonly background: boolean;
-  readonly options: Electron.BrowserWindowConstructorOptions;
-}
-const tabOpeners = new WeakMap<
-  Electron.WebContents,
-  (request: TabRequest) => Electron.WebContents
->();
+// When a Lazurio page opens another Lazurio page (e.g. a Module app via target=_blank or
+// window.open), the single-page host loads that address in the same remote view instead of
+// spawning a second tab or popup window.
+const sameViewOpeners = new WeakMap<Electron.WebContents, (address: string) => void>();
 
-export const onOpenTab = (
+// Hidden `about:blank` popups (Launchpad's app start / Chat handoff) stay unattached until their
+// first navigation, which routes through `routeWindowOpen` and disposes the blank view; unnavigated
+// popups close with the opener or after BLANK_HANDOFF_TTL_MS so no state lingers.
+interface BlankHandoff {
+  readonly source: Electron.WebContents;
+  readonly opener: (address: string) => void;
+  readonly view: Electron.WebContentsView;
+  readonly dispose: (deferClose?: boolean) => void;
+}
+const BLANK_HANDOFF_TTL_MS = 60_000;
+const MAX_PENDING_BLANK_HANDOFFS = 4;
+const blankHandoffs = new WeakMap<Electron.WebContents, BlankHandoff>();
+const pendingHandoffsBySource = new WeakMap<Electron.WebContents, Set<BlankHandoff>>();
+
+const isBlankAddress = (url: string): boolean => url === "" || url === "about:blank";
+
+export const onOpenInView = (
   contents: Electron.WebContents,
-  opener: (request: TabRequest) => Electron.WebContents,
+  opener: (address: string) => void,
 ): void => {
-  tabOpeners.set(contents, opener);
+  sameViewOpeners.set(contents, opener);
 };
 
 export const onMainFrameRefused = (
@@ -190,12 +199,20 @@ export const hardenSession = (
   });
 
 const guard = (observer: NavigationObserver) => (contents: Electron.WebContents) => {
-  contents.setWindowOpenHandler(({ url, disposition }) => {
-    const open = windowOpenOf(views.get(contents)?.shown, url);
-    if (open === "SystemBrowser") observer.openExternally(url);
+  const routeWindowOpen = (
+    source: Electron.WebContents,
+    url: string,
+    opener: ((address: string) => void) | undefined,
+    reportRefused: boolean,
+  ): void => {
+    const open = windowOpenOf(views.get(source)?.shown, url);
+    if (open === "SystemBrowser") {
+      observer.openExternally(url);
+      return;
+    }
     if (open === "SignInProvider") {
       observer.refused(url, "main");
-      refusalListeners.get(contents)?.({
+      refusalListeners.get(source)?.({
         address: url,
         step: "WindowOpen",
         signInRefusal: "provider",
@@ -207,17 +224,111 @@ const guard = (observer: NavigationObserver) => (contents: Electron.WebContents)
           step: "WindowOpen",
         }),
       );
-      return { action: "deny" };
+      return;
     }
-    const opener = tabOpeners.get(contents);
-    if (open !== "Tab" || opener === undefined) return { action: "deny" };
-    return {
-      action: "allow",
-      // The tab lives on when its opener's tab closes, as in a browser.
-      outlivesOpener: true,
-      createWindow: (options) =>
-        opener({ address: url, background: disposition === "background-tab", options }),
-    };
+    if (open === "Tab" && opener !== undefined && !isBlankAddress(url)) {
+      opener(url);
+      return;
+    }
+    if (open === "Refused" && reportRefused) {
+      observer.refused(url, "main");
+      Effect.runFork(
+        Effect.logWarning("navigation refused", {
+          host: hostOf(url),
+          frame: "main",
+          step: "WindowOpen",
+        }),
+      );
+    }
+  };
+  contents.setWindowOpenHandler(({ url }) => {
+    const opener = sameViewOpeners.get(contents);
+    const open = windowOpenOf(views.get(contents)?.shown, url);
+    if (open === "Tab" && opener !== undefined && isBlankAddress(url)) {
+      return {
+        action: "allow",
+        outlivesOpener: false,
+        createWindow: (options) => {
+          // Electron passes the popup's pre-created webContents beside its preferences; forward it
+          // into a hidden, unattached view so `window.open("about:blank")` returns a real WindowProxy.
+          const given: Electron.BrowserWindowConstructorOptions & {
+            readonly webContents?: Electron.WebContents;
+          } = options;
+          const view = new Electron.WebContentsView({
+            ...(given.webContents === undefined ? {} : { webContents: given.webContents }),
+            webPreferences: {
+              ...given.webPreferences,
+              sandbox: true,
+              contextIsolation: true,
+              nodeIntegration: false,
+              webSecurity: true,
+            },
+          });
+          const child = view.webContents;
+          let pending = pendingHandoffsBySource.get(contents);
+          if (pending === undefined) {
+            pending = new Set<BlankHandoff>();
+            pendingHandoffsBySource.set(contents, pending);
+            contents.once("destroyed", () => {
+              const active = pendingHandoffsBySource.get(contents);
+              if (active === undefined) return;
+              for (const entry of Array.from(active)) entry.dispose();
+              pendingHandoffsBySource.delete(contents);
+            });
+          }
+          const activePending = pending;
+          while (activePending.size >= MAX_PENDING_BLANK_HANDOFFS) {
+            const oldest = activePending.values().next().value;
+            if (oldest === undefined) break;
+            oldest.dispose();
+          }
+          let disposed = false;
+          let timerFiber: Fiber.Fiber<void> | undefined;
+          const stopTimer = () => {
+            if (timerFiber === undefined) return;
+            const fiber = timerFiber;
+            timerFiber = undefined;
+            Effect.runFork(Fiber.interrupt(fiber));
+          };
+          const handoff: BlankHandoff = {
+            source: contents,
+            opener,
+            view,
+            dispose: (deferClose = false) => {
+              if (disposed) return;
+              disposed = true;
+              stopTimer();
+              blankHandoffs.delete(child);
+              activePending.delete(handoff);
+              const closeChild = () => {
+                if (!child.isDestroyed()) child.close();
+              };
+              if (deferClose) {
+                Effect.runFork(Effect.yieldNow.pipe(Effect.andThen(Effect.sync(closeChild))));
+              } else {
+                closeChild();
+              }
+            },
+          };
+          timerFiber = Effect.runFork(
+            Effect.sleep(Duration.millis(BLANK_HANDOFF_TTL_MS)).pipe(
+              Effect.andThen(Effect.sync(() => handoff.dispose())),
+            ),
+          );
+          activePending.add(handoff);
+          blankHandoffs.set(child, handoff);
+          child.once("destroyed", () => {
+            stopTimer();
+            blankHandoffs.delete(child);
+            activePending.delete(handoff);
+            disposed = true;
+          });
+          return child;
+        },
+      };
+    }
+    routeWindowOpen(contents, url, opener, false);
+    return { action: "deny" };
   });
   const frameOf = (isMainFrame: boolean): Frame => (isMainFrame ? "main" : "sub");
   // Moves the view's state on by one of Electron's reports and says whether it may proceed.
@@ -272,9 +383,22 @@ const guard = (observer: NavigationObserver) => (contents: Electron.WebContents)
     if (event.isMainFrame) lastInput.delete(contents);
     advance({ _tag: "Start", address: event.url, frame: frameOf(event.isMainFrame) });
   });
-  contents.on("will-frame-navigate", (event) =>
-    check(event, { _tag: "Navigate", address: event.url, frame: frameOf(event.isMainFrame) }),
-  );
+  contents.on("will-frame-navigate", (event) => {
+    const handoff = blankHandoffs.get(contents);
+    if (handoff !== undefined) {
+      if (!event.isMainFrame) {
+        event.preventDefault();
+        return;
+      }
+      if (isBlankAddress(event.url)) return;
+      event.preventDefault();
+      blankHandoffs.delete(contents);
+      routeWindowOpen(handoff.source, event.url, handoff.opener, true);
+      handoff.dispose(true);
+      return;
+    }
+    check(event, { _tag: "Navigate", address: event.url, frame: frameOf(event.isMainFrame) });
+  });
   contents.on("will-redirect", (event) =>
     check(event, { _tag: "Redirect", address: event.url, frame: frameOf(event.isMainFrame) }),
   );

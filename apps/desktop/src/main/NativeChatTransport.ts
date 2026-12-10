@@ -28,9 +28,11 @@ import { nameText } from "./ShellNames.ts";
 export const PAIRING_PATH = "/.lazurio/native/chat/pairing";
 export const TOKEN_EXCHANGE_PATH = "/oauth/token";
 export const WS_TICKET_RPC_PATH = "/api/auth/websocket-ticket/rpc";
+export const WS_TICKET_MEDIA_PATH = "/api/auth/websocket-ticket/media";
 export const CLIENT_REVOKE_PATH = "/api/auth/clients/revoke";
 export const SHELL_SNAPSHOT_PATH = "/api/orchestration/shell";
 export const WS_PATH = "/ws";
+export const WS_VOICE_PATH = "/ws/voice";
 export const ORCHESTRATION_PROTOCOL_HEADER = "x-t3-orchestration-protocol";
 export const ORCHESTRATION_PROTOCOL_VERSION = "2";
 export const WS_RPC_GET_OLDER_SETTLED_THREADS = "orchestration.getOlderSettledThreads";
@@ -820,6 +822,26 @@ export interface WebSocketTicket {
   readonly expiresAtMs: number;
 }
 
+export type WebSocketTicketUse = "rpc" | "media";
+export type NativeChatWebSocketPayload = string | Uint8Array;
+
+export interface AuthenticatedHttpRequest {
+  readonly method: "GET" | "POST" | "PUT" | "DELETE";
+  readonly pathWithQuery: string;
+  readonly headers?: Readonly<Record<string, string>>;
+  readonly body?: Uint8Array;
+  readonly timeout?: Duration.Input;
+  readonly maxResponseBytes?: number;
+  readonly signal?: AbortSignal;
+}
+
+export interface AuthenticatedHttpResponse {
+  readonly status: number;
+  readonly contentType: string;
+  readonly headers: Readonly<Record<string, string>>;
+  readonly body: Uint8Array;
+}
+
 export interface NativeChatWebSocketClose {
   readonly code: number;
   readonly reason: string;
@@ -827,8 +849,11 @@ export interface NativeChatWebSocketClose {
 
 export interface NativeChatWebSocket {
   readonly redactedUrl: string;
-  readonly send: (payload: string) => Effect.Effect<void, NativeChatTransportError>;
+  readonly send: (
+    payload: NativeChatWebSocketPayload,
+  ) => Effect.Effect<void, NativeChatTransportError>;
   readonly messages: Stream.Stream<string>;
+  readonly frames: Stream.Stream<NativeChatWebSocketPayload>;
   readonly close: (code?: number, reason?: string) => Effect.Effect<void>;
   readonly awaitClose: Effect.Effect<NativeChatWebSocketClose>;
 }
@@ -1322,7 +1347,30 @@ const openProxiedTlsSocket = Effect.fn("NativeChatTransport.openProxiedTlsSocket
 interface ProxiedHttpResponse {
   readonly status: number;
   readonly body: string;
+  readonly bodyBytes: Uint8Array;
+  readonly contentType: string;
+  readonly headers: Readonly<Record<string, string>>;
 }
+
+const ALLOWED_INBOUND_RESPONSE_HEADERS: ReadonlySet<string> = new Set([
+  "content-type",
+  "cache-control",
+  "etag",
+  "content-disposition",
+  "x-t3-orchestration-protocol",
+]);
+
+const sanitizeIncomingResponseHeaders = (
+  headers: NodeHttp.IncomingHttpHeaders,
+): Record<string, string> => {
+  const cleaned: Record<string, string> = {};
+  for (const [key, value] of Object.entries(headers)) {
+    const lower = key.toLowerCase();
+    if (!ALLOWED_INBOUND_RESPONSE_HEADERS.has(lower) || value === undefined) continue;
+    cleaned[lower] = Array.isArray(value) ? value.join(", ") : value;
+  }
+  return cleaned;
+};
 
 const sanitizeOutgoingHeaders = (
   headers: Readonly<Record<string, string>>,
@@ -1349,16 +1397,24 @@ const requestOverProxiedTls = Effect.fn("NativeChatTransport.requestOverProxiedT
     readonly proxyFor: (host: string) => Option.Option<ProxyEndpoint>;
     readonly host: string;
     readonly path: string;
-    readonly method: "POST" | "GET";
+    readonly method: "GET" | "POST" | "PUT" | "DELETE";
     readonly headers: Readonly<Record<string, string>>;
-    readonly body?: string;
+    readonly body?: string | Uint8Array;
     readonly forbidOrigin: boolean;
     readonly tlsCa: string | ReadonlyArray<string> | undefined;
     readonly timeout: Duration.Duration;
     readonly maxBodyBytes?: number;
+    readonly signal?: AbortSignal;
   }) {
     const maxBodyBytes = options.maxBodyBytes ?? MAX_HTTP_BODY_BYTES;
     const redactedUrl = redactUrl(`https://${options.host}${options.path}`);
+    if (options.signal?.aborted === true) {
+      return yield* new NativeChatTransportError({
+        reason: "timeout",
+        url: redactedUrl,
+        detail: "HTTP request aborted",
+      });
+    }
     const tlsSocket = yield* openProxiedTlsSocket(
       options.proxyFor,
       options.host,
@@ -1367,7 +1423,12 @@ const requestOverProxiedTls = Effect.fn("NativeChatTransport.requestOverProxiedT
       options.timeout,
     );
     const sanitizedHeaders = sanitizeOutgoingHeaders(options.headers, options.forbidOrigin);
-    const bodyBytes = options.body === undefined ? undefined : Buffer.from(options.body, "utf8");
+    const bodyBytes =
+      options.body === undefined
+        ? undefined
+        : typeof options.body === "string"
+          ? Buffer.from(options.body, "utf8")
+          : Buffer.from(options.body.buffer, options.body.byteOffset, options.body.byteLength);
     const requestHeaders: Record<string, string> = {
       Host: options.host,
       Accept: "application/json",
@@ -1379,9 +1440,11 @@ const requestOverProxiedTls = Effect.fn("NativeChatTransport.requestOverProxiedT
     return yield* Effect.callback<ProxiedHttpResponse, NativeChatTransportError>((resume) => {
       let settled = false;
       const agent = oneShotAgent(tlsSocket);
+      let cleanupAbort: (() => void) | undefined;
       const finish = (outcome: Effect.Effect<ProxiedHttpResponse, NativeChatTransportError>) => {
         if (settled) return;
         settled = true;
+        cleanupAbort?.();
         agent.destroy();
         tlsSocket.destroy();
         resume(outcome);
@@ -1412,6 +1475,8 @@ const requestOverProxiedTls = Effect.fn("NativeChatTransport.requestOverProxiedT
             );
             return;
           }
+          const cleanedHeaders = sanitizeIncomingResponseHeaders(response.headers);
+          const contentType = cleanedHeaders["content-type"] ?? "application/octet-stream";
           const chunks: Array<Buffer> = [];
           let totalBytes = 0;
           response.on("data", (chunk: Buffer) => {
@@ -1433,10 +1498,16 @@ const requestOverProxiedTls = Effect.fn("NativeChatTransport.requestOverProxiedT
             chunks.push(chunk);
           });
           response.on("end", () => {
+            const raw = Buffer.concat(chunks);
+            const bodyCopy = new Uint8Array(raw.length);
+            bodyCopy.set(raw);
             finish(
               Effect.succeed({
                 status,
-                body: Buffer.concat(chunks).toString("utf8"),
+                body: raw.toString("utf8"),
+                bodyBytes: bodyCopy,
+                contentType,
+                headers: cleanedHeaders,
               }),
             );
           });
@@ -1466,12 +1537,35 @@ const requestOverProxiedTls = Effect.fn("NativeChatTransport.requestOverProxiedT
         );
       });
 
+      const signal = options.signal;
+      if (signal !== undefined) {
+        const onAbort = () => {
+          request.destroy();
+          finish(
+            Effect.fail(
+              new NativeChatTransportError({
+                reason: "timeout",
+                url: redactedUrl,
+                detail: "HTTP request aborted",
+              }),
+            ),
+          );
+        };
+        if (signal.aborted) {
+          onAbort();
+          return;
+        }
+        signal.addEventListener("abort", onAbort, { once: true });
+        cleanupAbort = () => signal.removeEventListener("abort", onAbort);
+      }
+
       if (bodyBytes !== undefined) request.write(bodyBytes);
       request.end();
 
       return Effect.sync(() => {
         if (!settled) {
           settled = true;
+          cleanupAbort?.();
           request.destroy();
           agent.destroy();
           tlsSocket.destroy();
@@ -1707,6 +1801,7 @@ const openProxiedWebSocket = Effect.fn("NativeChatTransport.openProxiedWebSocket
     );
 
     const inbox = yield* Queue.unbounded<string, Cause.Done>();
+    const frameInbox = yield* Queue.unbounded<NativeChatWebSocketPayload, Cause.Done>();
     const closedDeferred = yield* Deferred.make<NativeChatWebSocketClose>();
     const socket = upgraded.socket;
     let closed = false;
@@ -1716,11 +1811,24 @@ const openProxiedWebSocket = Effect.fn("NativeChatTransport.openProxiedWebSocket
     let fragmentedBytes = 0;
     let fragmentedOpcode: number | undefined;
 
+    const offerDataFrame = (opcode: number, data: Buffer) => {
+      if (opcode === 0x1) {
+        const text = data.toString("utf8");
+        Queue.offerUnsafe(inbox, text);
+        Queue.offerUnsafe(frameInbox, text);
+      } else if (opcode === 0x2) {
+        const copy = new Uint8Array(data.length);
+        copy.set(data);
+        Queue.offerUnsafe(frameInbox, copy);
+      }
+    };
+
     const finalizeClose = (info: NativeChatWebSocketClose) => {
       if (closed) return;
       closed = true;
       Deferred.doneUnsafe(closedDeferred, Effect.succeed(info));
       Queue.endUnsafe(inbox);
+      Queue.endUnsafe(frameInbox);
       if (!socket.destroyed) socket.destroy();
     };
 
@@ -1734,6 +1842,7 @@ const openProxiedWebSocket = Effect.fn("NativeChatTransport.openProxiedWebSocket
       closed = true;
       Deferred.doneUnsafe(closedDeferred, Effect.succeed({ code: localCode, reason: localReason }));
       Queue.endUnsafe(inbox);
+      Queue.endUnsafe(frameInbox);
       if (!closeSent && !socket.destroyed) {
         closeSent = true;
         socket.end(encodeClientFrame(0x8, encodeClosePayload(wireCode, wireReason)));
@@ -1794,7 +1903,7 @@ const openProxiedWebSocket = Effect.fn("NativeChatTransport.openProxiedWebSocket
             return;
           }
           if (fin) {
-            if (opcode === 0x1) Queue.offerUnsafe(inbox, payload.toString("utf8"));
+            offerDataFrame(opcode, payload);
           } else {
             fragmentedOpcode = opcode;
             fragmentedChunks = [Buffer.from(payload)];
@@ -1819,7 +1928,7 @@ const openProxiedWebSocket = Effect.fn("NativeChatTransport.openProxiedWebSocket
             fragmentedOpcode = undefined;
             fragmentedChunks = [];
             fragmentedBytes = 0;
-            if (messageOpcode === 0x1) Queue.offerUnsafe(inbox, assembled.toString("utf8"));
+            offerDataFrame(messageOpcode, assembled);
           }
           continue;
         }
@@ -1836,14 +1945,19 @@ const openProxiedWebSocket = Effect.fn("NativeChatTransport.openProxiedWebSocket
     socket.on("error", () => finalizeClose({ code: 1006, reason: "socket error" }));
     if (buffer.length > 0) processBuffer();
 
-    const send = Effect.fn("NativeChatTransport.wsSend")(function* (payload: string) {
+    const send = Effect.fn("NativeChatTransport.wsSend")(function* (
+      payload: NativeChatWebSocketPayload,
+    ) {
       if (closed || socket.destroyed) {
         return yield* new NativeChatTransportError({
           reason: "websocket-closed",
           url: redactedUrl,
         });
       }
-      const frame = encodeClientFrame(0x1, Buffer.from(payload, "utf8"));
+      const frame =
+        typeof payload === "string"
+          ? encodeClientFrame(0x1, Buffer.from(payload, "utf8"))
+          : encodeClientFrame(0x2, payload);
       yield* Effect.callback<void, NativeChatTransportError>((resume) => {
         socket.write(frame, (cause) => {
           if (cause !== undefined && cause !== null) {
@@ -1873,6 +1987,7 @@ const openProxiedWebSocket = Effect.fn("NativeChatTransport.openProxiedWebSocket
       redactedUrl,
       send,
       messages: Stream.fromQueue(inbox),
+      frames: Stream.fromQueue(frameInbox),
       close,
       awaitClose: Deferred.await(closedDeferred),
     } satisfies NativeChatWebSocket;
@@ -1910,15 +2025,36 @@ export interface NativeChatTransportShape {
     accessToken: Redacted.Redacted<string>,
     dpopKeyPair: DpopKeyPair,
   ) => Effect.Effect<WebSocketTicket, NativeChatTransportError>;
+  readonly issueWebSocketTicketFor: (
+    target: EnvironmentChatTarget,
+    accessToken: Redacted.Redacted<string>,
+    dpopKeyPair: DpopKeyPair,
+    use: WebSocketTicketUse,
+  ) => Effect.Effect<WebSocketTicket, NativeChatTransportError>;
   readonly listThreads: (
     target: EnvironmentChatTarget,
     accessToken: Redacted.Redacted<string>,
     dpopKeyPair: DpopKeyPair,
   ) => Effect.Effect<NativeChatThreadListResult, NativeChatTransportError>;
+  readonly requestAuthenticatedHttp: (
+    target: EnvironmentChatTarget,
+    accessToken: Redacted.Redacted<string>,
+    dpopKeyPair: DpopKeyPair,
+    request: AuthenticatedHttpRequest,
+  ) => Effect.Effect<AuthenticatedHttpResponse, NativeChatTransportError>;
   readonly connectWebSocket: (
     target: EnvironmentChatTarget,
     ticket: WebSocketTicket,
     dpopKeyPair: DpopKeyPair,
+  ) => Effect.Effect<NativeChatWebSocket, NativeChatTransportError>;
+  readonly connectWebSocketPath: (
+    target: EnvironmentChatTarget,
+    ticket: WebSocketTicket,
+    dpopKeyPair: DpopKeyPair,
+    options: {
+      readonly path: typeof WS_PATH | typeof WS_VOICE_PATH;
+      readonly extraQuery?: ReadonlyArray<readonly [string, string]>;
+    },
   ) => Effect.Effect<NativeChatWebSocket, NativeChatTransportError>;
 }
 
@@ -2148,6 +2284,70 @@ export const makeTransport = (options: NativeChatTransportOptions): NativeChatTr
       return decoded.value.revoked;
     }),
 
+    issueWebSocketTicketFor: Effect.fn("NativeChatTransport.issueWebSocketTicketFor")(function* (
+      target: EnvironmentChatTarget,
+      accessToken: Redacted.Redacted<string>,
+      dpopKeyPair: DpopKeyPair,
+      use: WebSocketTicketUse,
+    ) {
+      const validated = yield* validateEnvironmentTarget(target, options.proxyFor);
+      const ticketPath = use === "media" ? WS_TICKET_MEDIA_PATH : WS_TICKET_RPC_PATH;
+      const url = `${validated.chatOrigin}${ticketPath}`;
+      const dpopProof = yield* dpopKeyPair.signProof({
+        method: "POST",
+        url,
+        nowMs: yield* nowMs,
+        accessToken,
+      });
+      const response = yield* requestOverProxiedTls({
+        proxyFor: options.proxyFor,
+        host: validated.chatHost,
+        path: ticketPath,
+        method: "POST",
+        headers: {
+          Authorization: `DPoP ${Redacted.value(accessToken)}`,
+          DPoP: dpopProof,
+        },
+        forbidOrigin: true,
+        tlsCa: options.tlsCa,
+        timeout,
+      });
+      if (response.status !== 200) {
+        return yield* new NativeChatTransportError({
+          reason: "http-status",
+          status: response.status,
+          url,
+        });
+      }
+      const decoded = decodeWsTicketResponse(response.body);
+      if (Option.isNone(decoded)) {
+        return yield* new NativeChatTransportError({
+          reason: "invalid-response",
+          url,
+          detail: "WebSocket ticket response failed schema validation",
+        });
+      }
+      const expiresAtMs = parseUtcTimestampMs(decoded.value.expiresAt);
+      if (decoded.value.ticket.trim() === "" || expiresAtMs === undefined) {
+        return yield* new NativeChatTransportError({
+          reason: "invalid-response",
+          url,
+          detail: "WebSocket ticket or expiry is invalid",
+        });
+      }
+      if (expiresAtMs <= (yield* nowMs)) {
+        return yield* new NativeChatTransportError({
+          reason: "invalid-response",
+          url,
+          detail: "WebSocket ticket is already expired",
+        });
+      }
+      return {
+        ticket: Redacted.make(decoded.value.ticket, { label: "wsTicket" }),
+        expiresAtMs,
+      } satisfies WebSocketTicket;
+    }),
+
     issueWebSocketTicket: Effect.fn("NativeChatTransport.issueWebSocketTicket")(function* (
       target: EnvironmentChatTarget,
       accessToken: Redacted.Redacted<string>,
@@ -2291,6 +2491,125 @@ export const makeTransport = (options: NativeChatTransportOptions): NativeChatTr
         });
       }
       return parsed.value;
+    }),
+
+    requestAuthenticatedHttp: Effect.fn("NativeChatTransport.requestAuthenticatedHttp")(function* (
+      target: EnvironmentChatTarget,
+      accessToken: Redacted.Redacted<string>,
+      dpopKeyPair: DpopKeyPair,
+      request: AuthenticatedHttpRequest,
+    ) {
+      const validated = yield* validateEnvironmentTarget(target, options.proxyFor);
+      if (
+        !request.pathWithQuery.startsWith("/") ||
+        request.pathWithQuery.includes("\r") ||
+        request.pathWithQuery.includes("\n")
+      ) {
+        return yield* new NativeChatTransportError({
+          reason: "invalid-target",
+          url: validated.chatOrigin,
+          detail: "HTTP proxy path must start with / without control characters",
+        });
+      }
+      const pathnameOnly = request.pathWithQuery.split("?", 1)[0] ?? "/";
+      const htu = `${validated.chatOrigin}${pathnameOnly}`;
+      const dpopProof = yield* dpopKeyPair.signProof({
+        method: request.method,
+        url: htu,
+        nowMs: yield* nowMs,
+        accessToken,
+      });
+      const outgoingHeaders: Record<string, string> = {};
+      if (request.headers !== undefined) {
+        for (const [key, value] of Object.entries(request.headers)) {
+          const lower = key.toLowerCase();
+          if (
+            lower === "authorization" ||
+            lower === "dpop" ||
+            lower === "cookie" ||
+            lower === "origin" ||
+            lower === "host"
+          ) {
+            continue;
+          }
+          outgoingHeaders[key] = value;
+        }
+      }
+      outgoingHeaders["Authorization"] = `DPoP ${Redacted.value(accessToken)}`;
+      outgoingHeaders["DPoP"] = dpopProof;
+      const effectiveTimeout =
+        request.timeout === undefined ? timeout : Duration.fromInputUnsafe(request.timeout);
+      const response = yield* requestOverProxiedTls({
+        proxyFor: options.proxyFor,
+        host: validated.chatHost,
+        path: request.pathWithQuery,
+        method: request.method,
+        headers: outgoingHeaders,
+        ...(request.body === undefined ? {} : { body: request.body }),
+        forbidOrigin: true,
+        tlsCa: options.tlsCa,
+        timeout: effectiveTimeout,
+        ...(request.maxResponseBytes === undefined
+          ? {}
+          : { maxBodyBytes: request.maxResponseBytes }),
+        ...(request.signal === undefined ? {} : { signal: request.signal }),
+      });
+      return {
+        status: response.status,
+        contentType: response.contentType,
+        headers: response.headers,
+        body: response.bodyBytes,
+      } satisfies AuthenticatedHttpResponse;
+    }),
+
+    connectWebSocketPath: Effect.fn("NativeChatTransport.connectWebSocketPath")(function* (
+      target: EnvironmentChatTarget,
+      ticket: WebSocketTicket,
+      dpopKeyPair: DpopKeyPair,
+      wsOptions: {
+        readonly path: typeof WS_PATH | typeof WS_VOICE_PATH;
+        readonly extraQuery?: ReadonlyArray<readonly [string, string]>;
+      },
+    ) {
+      const validated = yield* validateEnvironmentTarget(target, options.proxyFor);
+      const htu = `${validated.chatOrigin}${wsOptions.path}`;
+      const dpopProof = yield* dpopKeyPair.signProof({
+        method: "GET",
+        url: htu,
+        nowMs: yield* nowMs,
+        accessToken: ticket.ticket,
+      });
+      const query = new URLSearchParams();
+      if (wsOptions.extraQuery !== undefined) {
+        for (const [key, value] of wsOptions.extraQuery) {
+          const lower = key.toLowerCase();
+          if (
+            lower === "wsticket" ||
+            lower === "dpop" ||
+            lower === "token" ||
+            lower === "authorization"
+          ) {
+            continue;
+          }
+          query.set(key, value);
+        }
+      }
+      if (wsOptions.path === WS_PATH && !query.has("orchestrationProtocol")) {
+        query.set("orchestrationProtocol", ORCHESTRATION_PROTOCOL_VERSION);
+      }
+      query.set("wsTicket", Redacted.value(ticket.ticket));
+      query.set("dpop", dpopProof);
+      const pathWithQuery = `${wsOptions.path}?${query.toString()}`;
+      return yield* openProxiedWebSocket({
+        proxyFor: options.proxyFor,
+        host: validated.chatHost,
+        pathWithQuery,
+        headers: {
+          DPoP: dpopProof,
+        },
+        tlsCa: options.tlsCa,
+        timeout,
+      });
     }),
 
     connectWebSocket: Effect.fn("NativeChatTransport.connectWebSocket")(function* (

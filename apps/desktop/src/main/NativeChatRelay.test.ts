@@ -1,0 +1,601 @@
+import { assert, describe, it } from "@effect/vitest";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
+import * as Redacted from "effect/Redacted";
+import * as Stream from "effect/Stream";
+
+import { makeCatalog } from "./NativeChatCatalog.ts";
+import {
+  CHAT_ENVIRONMENTS_CHANNEL,
+  CHAT_OPEN_EXTERNAL_CHANNEL,
+  CHAT_SOCKET_OPEN_CHANNEL,
+  classifyProxyHttpRoute,
+  classifySocketPath,
+  FORBIDDEN_PROXY_PATH_PREFIXES,
+  isAllowedExternalChatUrl,
+  isBlockedProxyResponseMime,
+  isForbiddenProxyPath,
+  normalizeProxyPathname,
+  parseHostedProxyEnvironmentId,
+  serveNativeChatRelay,
+  VOICE_WS_MAX_BINARY_FRAME_BYTES,
+  VOICE_WS_MAX_TEXT_FRAME_BYTES,
+  type ChatRelayIpcEvent,
+  type ChatRelayIpcHost,
+  type ChatRelayMessagePort,
+} from "./NativeChatRelay.ts";
+import type { ActiveChatGrant, CredentialInvalidationEvent } from "./NativeChatSession.ts";
+import {
+  generateDpopKeyPair,
+  type AuthenticatedHttpRequest,
+  type AuthenticatedHttpResponse,
+  type NativeChatTransportError,
+  type NativeChatWebSocket,
+  type NativeChatWebSocketClose,
+  type NativeChatWebSocketPayload,
+  type WebSocketTicketUse,
+} from "./NativeChatTransport.ts";
+import type { ChatIpcEvent, ChatIpcFrame } from "./NativeChatView.ts";
+
+const ENV_ID = "00000000-0000-4000-8000-0000000e0001";
+const ENV_ORIGIN = `lazurio-app://${ENV_ID}.env`;
+
+const makeMainFrame = (url: string): ChatIpcFrame => {
+  const frame: { url: string; top: ChatIpcFrame | null; parent: ChatIpcFrame | null } = {
+    url,
+    top: null,
+    parent: null,
+  };
+  frame.top = frame;
+  return frame;
+};
+
+const makeFakePort = () => {
+  const fromMain: Array<unknown> = [];
+  let messageListener: ((data: unknown) => void) | undefined;
+  let closeListener: (() => void) | undefined;
+  let closed = false;
+  let waitCloseResolve: (() => void) | undefined;
+  let waitOpenResolve: (() => void) | undefined;
+  const openedPromise = new Promise<void>((resolve) => {
+    waitOpenResolve = resolve;
+  });
+  const closedPromise = new Promise<void>((resolve) => {
+    waitCloseResolve = resolve;
+  });
+
+  const port: ChatRelayMessagePort = {
+    postMessage: (message) => {
+      fromMain.push(message);
+      if (
+        typeof message === "object" &&
+        message !== null &&
+        (message as { type?: unknown }).type === "open"
+      ) {
+        waitOpenResolve?.();
+      }
+    },
+    onMessage: (listener) => {
+      messageListener = listener;
+    },
+    onClose: (listener) => {
+      closeListener = listener;
+    },
+    start: () => {},
+    close: () => {
+      if (closed) return;
+      closed = true;
+      waitCloseResolve?.();
+      closeListener?.();
+    },
+  };
+
+  return {
+    port,
+    fromMain,
+    openedPromise,
+    closedPromise,
+    sendFromRenderer: (data: unknown) => messageListener?.(data),
+    isClosed: () => closed,
+  };
+};
+
+const makeFakeRelayIpc = () => {
+  const handlers = new Map<string, (event: ChatIpcEvent, argument: unknown) => Promise<unknown>>();
+  const portHandlers = new Map<string, (event: ChatRelayIpcEvent, argument: unknown) => void>();
+  const ipc: ChatRelayIpcHost = {
+    handle: (channel, listener) => {
+      handlers.set(channel, listener);
+    },
+    removeHandler: (channel) => {
+      handlers.delete(channel);
+    },
+    onMessagePort: (channel, listener) => {
+      portHandlers.set(channel, listener);
+      return () => {
+        portHandlers.delete(channel);
+      };
+    },
+  };
+  return { ipc, handlers, portHandlers };
+};
+
+describe("NativeChatRelay route policy and forbidden path guards", () => {
+  it("blocks every single forbidden auth/oauth/lazurio/peer-link/t3-connect/connect path and traversal variant", () => {
+    assert.deepStrictEqual(
+      [...FORBIDDEN_PROXY_PATH_PREFIXES],
+      [
+        "/api/auth",
+        "/oauth",
+        "/.lazurio",
+        "/api/peer-link",
+        "/api/t3-connect",
+        "/api/connect",
+        "/.well-known/oauth-",
+      ],
+    );
+
+    // Every forbidden prefix and nested subpath must be rejected by both isForbiddenProxyPath and classifyProxyHttpRoute.
+    const forbiddenPaths = [
+      "/api/auth",
+      "/api/auth/session",
+      "/api/auth/websocket-ticket",
+      "/api/auth/websocket-ticket/rpc",
+      "/api/auth/websocket-ticket/media",
+      "/api/auth/clients/revoke",
+      "/api/auth/pairing-token",
+      "/API/AUTH/session",
+      "/oauth",
+      "/oauth/token",
+      "/oauth/mcp/token",
+      "/OAuth/token",
+      "/.lazurio",
+      "/.lazurio/native/chat/pairing",
+      "/.lazurio/shell.js",
+      "/api/peer-link",
+      "/api/peer-link/client-pairing",
+      "/api/t3-connect",
+      "/api/t3-connect/health",
+      "/api/t3-connect/mint-credential",
+      "/api/connect",
+      "/api/connect/link-proof",
+      "/api/connect/relay-config",
+      "/.well-known/oauth-protected-resource",
+      "/.well-known/oauth-authorization-server",
+    ];
+
+    for (const path of forbiddenPaths) {
+      assert.isTrue(isForbiddenProxyPath(path), `expected forbidden: ${path}`);
+      for (const method of ["GET", "POST", "PUT", "DELETE"] as const) {
+        const decision = classifyProxyHttpRoute(method, path);
+        assert.isFalse(decision.allowed, `${method} ${path} must be refused`);
+        if (!decision.allowed) {
+          assert.strictEqual(decision.reason, "forbidden-path", `${method} ${path}`);
+        }
+      }
+    }
+
+    // Traversal, backslashes, double slashes, NULs, and percent-encoded tricks fail normalization.
+    for (const invalidPath of [
+      "/api/orchestration/../auth/session",
+      "/api/voice/%2e%2e/auth/session",
+      "/api/auth%2fsession",
+      "/api/auth\\session",
+      "//api/auth/session",
+      "/api/voice/status\0",
+      "relative/path",
+    ]) {
+      assert.isTrue(Option.isNone(normalizeProxyPathname(invalidPath)), invalidPath);
+      assert.isTrue(isForbiddenProxyPath(invalidPath), invalidPath);
+      const decision = classifyProxyHttpRoute("GET", invalidPath);
+      assert.isFalse(decision.allowed, invalidPath);
+    }
+  });
+
+  it("allowlists only EnvironmentHttpApi + asset/attachment/voice routes with bounded request limits", () => {
+    const allowedCases: ReadonlyArray<readonly [string, string, number]> = [
+      ["GET", "/.well-known/t3/environment", 0],
+      ["GET", "/api/orchestration/shell", 0],
+      ["GET", "/api/orchestration/threads/thread-1", 0],
+      ["GET", "/api/orchestration/threads/thread-1/history", 0],
+      ["GET", "/api/projects", 0],
+      ["POST", "/api/projects/mutate", 2 * 1024 * 1024],
+      ["POST", "/api/pull-requests/diff", 1024 * 1024],
+      ["GET", "/api/assets/signed/image.png", 0],
+      ["PUT", "/api/attachments/upload/att-1", 20 * 1024 * 1024],
+      ["GET", "/api/voice/status", 0],
+      ["POST", "/api/voice/transcribe", 20 * 1024 * 1024],
+      ["POST", "/api/voice/cloud/openai/transcribe", 20 * 1024 * 1024],
+      ["POST", "/api/voice/cloud/openai/key", 1024 * 1024],
+      ["POST", "/api/voice/post-process", 2 * 1024 * 1024],
+    ];
+    for (const [method, path, expectedMaxReq] of allowedCases) {
+      const decision = classifyProxyHttpRoute(method, path);
+      assert.isTrue(decision.allowed, `${method} ${path} should be allowed`);
+      if (decision.allowed) {
+        assert.strictEqual(decision.policy.maxRequestBytes, expectedMaxReq, `${method} ${path}`);
+      }
+    }
+
+    // Wrong methods and unknown paths fail closed.
+    assert.isFalse(classifyProxyHttpRoute("POST", "/.well-known/t3/environment").allowed);
+    assert.isFalse(classifyProxyHttpRoute("DELETE", "/api/orchestration/shell").allowed);
+    assert.isFalse(classifyProxyHttpRoute("GET", "/api/unknown/route").allowed);
+    assert.isFalse(classifyProxyHttpRoute("GET", "/api/device/stream").allowed);
+    assert.isFalse(classifyProxyHttpRoute("GET", "/api/preview/stream").allowed);
+  });
+
+  it("blocks executable MIME types, allows only /ws and /ws/voice sockets, and validates external URLs", () => {
+    for (const badMime of [
+      "text/html",
+      "text/html; charset=utf-8",
+      "application/xhtml+xml",
+      "application/javascript",
+      "text/javascript; charset=utf-8",
+      "application/wasm",
+    ]) {
+      assert.isTrue(isBlockedProxyResponseMime(badMime), badMime);
+    }
+    assert.isFalse(isBlockedProxyResponseMime("application/json; charset=utf-8"));
+    assert.isFalse(isBlockedProxyResponseMime("image/png"));
+
+    const rpc = classifySocketPath(
+      "/ws?wsTicket=leaked&dpop=leaked&clientSurface=desktop&orchestrationProtocol=2",
+    );
+    assert.isTrue(rpc.allowed);
+    if (rpc.allowed) {
+      assert.strictEqual(rpc.route.use, "rpc");
+      assert.deepStrictEqual(rpc.route.extraQuery, [
+        ["clientSurface", "desktop"],
+        ["orchestrationProtocol", "2"],
+      ]);
+    }
+
+    const voice = classifySocketPath("/ws/voice?wsTicket=leaked");
+    assert.isTrue(voice.allowed);
+    if (voice.allowed) {
+      assert.strictEqual(voice.route.use, "media");
+      assert.deepStrictEqual(voice.route.extraQuery, []);
+      assert.strictEqual(voice.route.maxClientBinaryBytes, VOICE_WS_MAX_BINARY_FRAME_BYTES);
+      assert.strictEqual(voice.route.maxClientTextBytes, VOICE_WS_MAX_TEXT_FRAME_BYTES);
+    }
+
+    for (const badWs of [
+      "/api/device/stream",
+      "/api/preview/stream",
+      "/api/auth/ws",
+      "/ws/../api/auth",
+      "/ws/other",
+    ]) {
+      assert.isFalse(classifySocketPath(badWs).allowed, badWs);
+    }
+
+    assert.isTrue(isAllowedExternalChatUrl("https://github.com/Lazurio/lazurio-app-v2"));
+    assert.isTrue(isAllowedExternalChatUrl("http://example.com/docs"));
+    for (const badUrl of [
+      "file:///etc/passwd",
+      "javascript:alert(1)",
+      "data:text/html,hi",
+      "lazurio-app://shell/index.html",
+      "https://user:pass@example.com/",
+      "https://example.com/\r\nX-Injected: 1",
+      "",
+    ]) {
+      assert.isFalse(isAllowedExternalChatUrl(badUrl), badUrl);
+    }
+
+    assert.deepStrictEqual(
+      parseHostedProxyEnvironmentId(`${ENV_ORIGIN}/api/voice/status`),
+      Option.some(ENV_ID),
+    );
+    assert.isTrue(Option.isNone(parseHostedProxyEnvironmentId("lazurio-app://shell/index.html")));
+    assert.isTrue(Option.isNone(parseHostedProxyEnvironmentId("https://example.com/")));
+  });
+});
+
+describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252 revocation", () => {
+  it.effect(
+    "enforces forbidden-path 403 with zero upstream calls, MIME/header hardening, binary /ws/voice relay, 0252 teardown, and sender authorization",
+    () =>
+      Effect.gen(function* () {
+        const dpopKeyPair = yield* generateDpopKeyPair;
+        const catalog = makeCatalog(
+          [
+            {
+              id: ENV_ID,
+              kind: "work",
+              baseHost: "env-01.example.lazurio.io",
+              apps: ["launchpad", "t3code"],
+              state: "active",
+            },
+          ],
+          () => ({ name: "Pracovní stanice", organization: "Ukázková Organizace" }),
+        );
+
+        const httpCalls: Array<AuthenticatedHttpRequest> = [];
+        const ticketCalls: Array<WebSocketTicketUse> = [];
+        const refusals: Array<{ envId: string; generation: number; status: 401 | 403 | 409 }> = [];
+        const invalidationListeners = new Set<(event: CredentialInvalidationEvent) => void>();
+        const externalOpened: Array<string> = [];
+
+        let nextHttpResponse: AuthenticatedHttpResponse = {
+          status: 200,
+          contentType: "application/json",
+          headers: {
+            "content-type": "application/json",
+            "set-cookie": "session=NEVER-PASS",
+          },
+          body: new TextEncoder().encode(JSON.stringify({ ok: true })),
+        };
+
+        const wsSent: Array<NativeChatWebSocketPayload> = [];
+        const wsInbox = yield* Queue.unbounded<NativeChatWebSocketPayload>();
+        const wsCloseDeferred = yield* Deferred.make<NativeChatWebSocketClose>();
+        let wsClosed = false;
+
+        const fakeWs: NativeChatWebSocket = {
+          redactedUrl: "wss://t3code.env-01.example.lazurio.io/ws/voice",
+          send: (payload) =>
+            Effect.sync(() => {
+              wsSent.push(payload);
+            }),
+          messages: Stream.empty,
+          frames: Stream.fromQueue(wsInbox),
+          close: (code = 1000, reason = "") =>
+            Effect.sync(() => {
+              if (wsClosed) return;
+              wsClosed = true;
+              Deferred.doneUnsafe(wsCloseDeferred, Effect.succeed({ code, reason }));
+            }),
+          awaitClose: Deferred.await(wsCloseDeferred),
+        };
+
+        const activeGrant: ActiveChatGrant = {
+          target: {
+            environmentId: ENV_ID,
+            chatOrigin: "https://t3code.env-01.example.lazurio.io",
+          },
+          accessToken: Redacted.make("real-dpop-access-secret"),
+          dpopKeyPair,
+          generation: 3,
+        };
+
+        const { ipc, handlers, portHandlers } = makeFakeRelayIpc();
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const relay = yield* serveNativeChatRelay({
+              catalog,
+              session: {
+                connect: () => Effect.die(new Error("connect not needed while grant is active")),
+                getActiveGrant: (envId) =>
+                  Effect.succeed(envId === ENV_ID ? Option.some(activeGrant) : Option.none()),
+                reportUpstreamRefusal: (envId, generation, status) =>
+                  Effect.sync(() => {
+                    refusals.push({ envId, generation, status });
+                  }),
+                onCredentialsInvalidated: (listener) => {
+                  invalidationListeners.add(listener);
+                  return () => {
+                    invalidationListeners.delete(listener);
+                  };
+                },
+              },
+              transport: {
+                requestAuthenticatedHttp: (_target, _token, _key, request) =>
+                  Effect.sync(() => {
+                    httpCalls.push(request);
+                    return nextHttpResponse;
+                  }),
+                issueWebSocketTicketFor: (_target, _token, _key, use) =>
+                  Effect.sync(() => {
+                    ticketCalls.push(use);
+                    return {
+                      ticket: Redacted.make(`ticket-${use}`),
+                      expiresAtMs: 1_800_000_030_000,
+                    };
+                  }),
+                connectWebSocketPath: () =>
+                  Effect.succeed(fakeWs) as Effect.Effect<
+                    NativeChatWebSocket,
+                    NativeChatTransportError
+                  >,
+              },
+              openExternal: async (url) => {
+                externalOpened.push(url);
+                return true;
+              },
+              ipc,
+            });
+
+            // 1. Every forbidden path returns 403 with zero upstream transport calls (even OPTIONS).
+            for (const path of [
+              "/api/auth/session",
+              "/oauth/token",
+              "/.lazurio/native/chat/pairing",
+              "/api/peer-link/client-pairing",
+              "/api/t3-connect/health",
+              "/api/connect/link-proof",
+              "/.well-known/oauth-protected-resource",
+            ]) {
+              const res = yield* Effect.promise(() =>
+                relay.handleEnvironmentHttpRequest(new Request(`${ENV_ORIGIN}${path}`)),
+              );
+              assert.strictEqual(res.status, 403, path);
+              const preflight = yield* Effect.promise(() =>
+                relay.handleEnvironmentHttpRequest(
+                  new Request(`${ENV_ORIGIN}${path}`, { method: "OPTIONS" }),
+                ),
+              );
+              assert.strictEqual(preflight.status, 403, `OPTIONS ${path}`);
+            }
+            assert.strictEqual(httpCalls.length, 0);
+
+            // 2. Allowed route strips renderer Authorization/Cookie/Origin, sets sandbox + CORS, strips Set-Cookie.
+            const okRes = yield* Effect.promise(() =>
+              relay.handleEnvironmentHttpRequest(
+                new Request(`${ENV_ORIGIN}/.well-known/t3/environment`, {
+                  headers: {
+                    Authorization: "Bearer lazurio-host",
+                    Cookie: "evil=1",
+                    Origin: "https://evil.test",
+                    Accept: "application/json",
+                  },
+                }),
+              ),
+            );
+            assert.strictEqual(okRes.status, 200);
+            assert.strictEqual(okRes.headers.get("content-security-policy"), "sandbox");
+            assert.strictEqual(okRes.headers.get("x-content-type-options"), "nosniff");
+            assert.strictEqual(okRes.headers.get("access-control-allow-origin"), "lazurio-app://shell");
+            assert.isNull(okRes.headers.get("set-cookie"));
+            assert.strictEqual(httpCalls.length, 1);
+            assert.isUndefined(httpCalls[0]?.headers?.["authorization"]);
+            assert.isUndefined(httpCalls[0]?.headers?.["cookie"]);
+            assert.isUndefined(httpCalls[0]?.headers?.["origin"]);
+
+            // 3. Blocked HTML response MIME fails closed with 415.
+            nextHttpResponse = {
+              status: 200,
+              contentType: "text/html; charset=utf-8",
+              headers: { "content-type": "text/html; charset=utf-8" },
+              body: new TextEncoder().encode("<script>alert(1)</script>"),
+            };
+            const htmlRes = yield* Effect.promise(() =>
+              relay.handleEnvironmentHttpRequest(
+                new Request(`${ENV_ORIGIN}/api/assets/signed/payload.html`),
+              ),
+            );
+            assert.strictEqual(htmlRes.status, 415);
+
+            // 4. Upstream 401 triggers 0252 refusal reporting on the active generation.
+            nextHttpResponse = {
+              status: 401,
+              contentType: "application/json",
+              headers: { "content-type": "application/json" },
+              body: new TextEncoder().encode('{"error":"revoked"}'),
+            };
+            const revokedRes = yield* Effect.promise(() =>
+              relay.handleEnvironmentHttpRequest(new Request(`${ENV_ORIGIN}/api/projects`)),
+            );
+            assert.strictEqual(revokedRes.status, 401);
+            assert.deepStrictEqual(refusals, [{ envId: ENV_ID, generation: 3, status: 401 }]);
+
+            // 5. Voice /api/voice/transcribe accepts payloads > 2 MiB while /api/projects/mutate rejects them with 413.
+            nextHttpResponse = {
+              status: 200,
+              contentType: "application/json",
+              headers: { "content-type": "application/json" },
+              body: new TextEncoder().encode('{"text":"ok"}'),
+            };
+            const threeMib = new Uint8Array(3 * 1024 * 1024);
+            const tooBigJson = yield* Effect.promise(() =>
+              relay.handleEnvironmentHttpRequest(
+                new Request(`${ENV_ORIGIN}/api/projects/mutate`, {
+                  method: "POST",
+                  body: threeMib,
+                }),
+              ),
+            );
+            assert.strictEqual(tooBigJson.status, 413);
+            const voiceTranscribe = yield* Effect.promise(() =>
+              relay.handleEnvironmentHttpRequest(
+                new Request(`${ENV_ORIGIN}/api/voice/transcribe`, {
+                  method: "POST",
+                  body: threeMib,
+                }),
+              ),
+            );
+            assert.strictEqual(voiceTranscribe.status, 200);
+
+            // 6. IPC channels enforce authorizeChatSender and expose exactly 3 channels.
+            assert.deepStrictEqual([...handlers.keys()].toSorted(), [
+              CHAT_ENVIRONMENTS_CHANNEL,
+              CHAT_OPEN_EXTERNAL_CHANNEL,
+            ]);
+            assert.deepStrictEqual([...portHandlers.keys()], [CHAT_SOCKET_OPEN_CHANNEL]);
+
+            const localMain = makeMainFrame("lazurio-app://shell/index.html");
+            const authorizedEvent: ChatIpcEvent = {
+              sender: { id: 55, isDestroyed: () => false, mainFrame: localMain },
+              senderFrame: localMain,
+            };
+            const unauthorizedEvent: ChatIpcEvent = {
+              sender: { id: 99, isDestroyed: () => false, mainFrame: localMain },
+              senderFrame: localMain,
+            };
+
+            const sentToView: Array<unknown> = [];
+            relay.registerChatView({
+              id: 55,
+              isDestroyed: () => false,
+              send: (_channel, payload) => sentToView.push(payload),
+            });
+
+            const envHandler = handlers.get(CHAT_ENVIRONMENTS_CHANNEL);
+            if (envHandler === undefined) throw new Error("missing envHandler");
+            const envList = yield* Effect.promise(() => envHandler(authorizedEvent, undefined));
+            assert.deepStrictEqual(envList, [
+              {
+                environmentId: ENV_ID,
+                label: "Pracovní stanice",
+                organization: "Ukázková Organizace",
+              },
+            ]);
+            const unauthErr = yield* Effect.flip(
+              Effect.tryPromise(() => envHandler(unauthorizedEvent, undefined)),
+            );
+            assert.isDefined(unauthErr);
+
+            const openExtHandler = handlers.get(CHAT_OPEN_EXTERNAL_CHANNEL);
+            if (openExtHandler === undefined) throw new Error("missing openExtHandler");
+            assert.strictEqual(
+              yield* Effect.promise(() =>
+                openExtHandler(authorizedEvent, { url: "https://example.com" }),
+              ),
+              true,
+            );
+            assert.strictEqual(
+              yield* Effect.promise(() =>
+                openExtHandler(authorizedEvent, { url: "file:///etc/passwd" }),
+              ),
+              false,
+            );
+            assert.deepStrictEqual(externalOpened, ["https://example.com"]);
+
+            // 7. Binary /ws/voice MessagePort relay issues `media` ticket, forwards PCM, and tears down on 0252 invalidation.
+            const socketHandler = portHandlers.get(CHAT_SOCKET_OPEN_CHANNEL);
+            if (socketHandler === undefined) throw new Error("missing socketHandler");
+            const fakePort = makeFakePort();
+            socketHandler(
+              {
+                ...authorizedEvent,
+                ports: [fakePort.port],
+              },
+              { environmentId: ENV_ID, pathAndQuery: "/ws/voice" },
+            );
+            yield* Effect.promise(() => fakePort.openedPromise);
+            assert.deepStrictEqual(ticketCalls, ["media"]);
+            assert.strictEqual(relay.activeSocketCount(ENV_ID), 1);
+
+            const pcm = new Uint8Array([1, 2, 3, 4]);
+            fakePort.sendFromRenderer({ type: "text", data: '{"type":"start"}' });
+            fakePort.sendFromRenderer({ type: "binary", data: pcm.buffer });
+            assert.strictEqual(wsSent[0], '{"type":"start"}');
+            assert.instanceOf(wsSent[1], Uint8Array);
+            assert.deepStrictEqual([...(wsSent[1] as Uint8Array)], [1, 2, 3, 4]);
+
+            // Trigger 0252 invalidation -> active MessagePort and upstream WS tear down immediately.
+            for (const listener of invalidationListeners) {
+              listener({ environmentId: ENV_ID, reason: "refused" });
+            }
+            yield* Effect.promise(() => fakePort.closedPromise);
+            assert.isTrue(fakePort.isClosed());
+            assert.strictEqual(relay.activeSocketCount(ENV_ID), 0);
+          }),
+        );
+      }),
+  );
+});

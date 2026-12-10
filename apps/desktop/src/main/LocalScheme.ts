@@ -32,8 +32,9 @@ const CONTENT_SECURITY_POLICY = [
 
 // Dedicated CSP strictly for the isolated Lazurio Chat bundle inside `persist:lazurio-chat`:
 // allows only the exact pinned inline script SHA-256 hashes (no `'unsafe-inline'` for scripts)
-// plus `'wasm-unsafe-eval'` (required at boot by bundled WASM modules, verified in E2E), while
-// keeping external network egress (`connect-src 'self'`) closed.
+// plus `'wasm-unsafe-eval'` (required at boot by bundled WASM modules, verified in E2E). Proxy
+// fetch/media/image access is scoped to `lazurio-app:` (`lazurio-app://<envId>.env/`), while
+// `script-src` remains strictly `'self'` so proxied responses can never execute as scripts.
 export const chatBundleContentSecurityPolicy = (
   inlineScriptHashes: ReadonlyArray<string>,
 ): string => {
@@ -46,11 +47,11 @@ export const chatBundleContentSecurityPolicy = (
     "default-src 'none'",
     `script-src ${scriptTokens.join(" ")}`,
     "style-src 'self' 'unsafe-inline'",
-    "img-src 'self' data: blob:",
+    "img-src 'self' lazurio-app: data: blob:",
     "font-src 'self' data:",
-    "media-src 'self' blob:",
+    "media-src 'self' lazurio-app: blob:",
     "worker-src 'self'",
-    "connect-src 'self'",
+    "connect-src 'self' lazurio-app:",
     "base-uri 'none'",
     "form-action 'none'",
     "frame-ancestors 'none'",
@@ -72,7 +73,13 @@ export const registerPrivilegesSync = (): void => {
   Electron.protocol.registerSchemesAsPrivileged([
     {
       scheme: LOCAL_SCHEME,
-      privileges: { standard: true, secure: true, supportFetchAPI: true, codeCache: true },
+      privileges: {
+        standard: true,
+        secure: true,
+        supportFetchAPI: true,
+        codeCache: true,
+        corsEnabled: true,
+      },
     },
   ]);
 };
@@ -145,12 +152,14 @@ export const serve = Effect.fn("LocalScheme.serve")(function* (
 
 // Serves the pinned static Lazurio Chat web bundle STRICTLY on the isolated `persist:lazurio-chat`
 // session (never on `defaultSession`), with hash-routed entrypoint and pinned script-hash CSP.
+// Requests to `lazurio-app://<envId>.env/...` are delegated to the token-free main-process proxy.
 export const serveChatBundle = Effect.fn("LocalScheme.serveChatBundle")(function* (
   bundleDirectory: string,
   options: {
     readonly session: Electron.Session;
     readonly inlineScriptHashes: ReadonlyArray<string>;
     readonly fixtures: boolean;
+    readonly proxyEnvironmentRequest?: (request: Request) => Promise<Response>;
   },
 ) {
   const context = yield* Effect.context<FileSystem.FileSystem | Path.Path>();
@@ -160,14 +169,23 @@ export const serveChatBundle = Effect.fn("LocalScheme.serveChatBundle")(function
   yield* Effect.acquireRelease(
     Effect.try({
       try: () =>
-        targetProtocol.handle(LOCAL_SCHEME, async (request) =>
-          withPolicy(
+        targetProtocol.handle(LOCAL_SCHEME, async (request) => {
+          const parsed = URL.parse(request.url);
+          if (
+            parsed !== null &&
+            parsed.host !== LOCAL_HOST &&
+            parsed.hostname.endsWith(".env") &&
+            options.proxyEnvironmentRequest !== undefined
+          ) {
+            return options.proxyEnvironmentRequest(request);
+          }
+          return withPolicy(
             await runPromise(
               serveAsset(request, bundleDirectory, options.fixtures, { rootIndex: true }),
             ),
             policy,
-          ),
-        ),
+          );
+        }),
       catch: (cause) => new LocalSchemeError({ cause }),
     }),
     () => Effect.sync(() => targetProtocol.unhandle(LOCAL_SCHEME)),

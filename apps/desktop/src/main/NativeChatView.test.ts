@@ -313,7 +313,7 @@ const collectTsFiles = (
 
 describe("Option 1 no-local-backend and feature-flagged boundary contract", () => {
   it.effect(
-    "keeps preload.ts untouched, restricts chat-preload.ts to zero-IPC lazurioDesktopHost, gates main.ts behind an off-by-default flag, and forbids local-backend code",
+    "keeps preload.ts untouched, restricts chat-preload.ts to v2 lazurioDesktopHost with exactly 3 channels, gates main.ts behind an off-by-default flag, and forbids local-backend code",
     () =>
       Effect.gen(function* () {
         const fileSystem = yield* FileSystem.FileSystem;
@@ -334,15 +334,23 @@ describe("Option 1 no-local-backend and feature-flagged boundary contract", () =
           assert.notInclude(preloadSource, forbidden);
         }
 
-        // Isolated chat-preload.ts exposes ONLY window.lazurioDesktopHost with zero IPC channels.
+        // Isolated chat-preload.ts exposes ONLY window.lazurioDesktopHost (v2) with exactly the 3
+        // allowlisted IPC channels (`chat-environments`, `chat-socket-open`, `chat-open-external`).
         const chatPreloadSource = yield* fileSystem.readFileString(
           path.join(srcRoot, "preload/chat-preload.ts"),
         );
         assert.include(chatPreloadSource, 'exposeInMainWorld("lazurioDesktopHost"');
-        assert.include(chatPreloadSource, '"lazurio.remote-desktop-bridge.v1"');
+        assert.include(chatPreloadSource, '"lazurio.remote-desktop-bridge.v2"');
         assert.notInclude(chatPreloadSource, 'exposeInMainWorld("lazurio"');
         assert.notInclude(chatPreloadSource, 'exposeInMainWorld("lazurioChat"');
-        assert.notInclude(chatPreloadSource, "ipcRenderer");
+        const declaredChannels = [...chatPreloadSource.matchAll(/"(lazurio:[^"]+)"/gu)].map(
+          (match) => match[1] ?? "",
+        );
+        assert.deepStrictEqual(declaredChannels.toSorted(), [
+          "lazurio:chat-environments",
+          "lazurio:chat-open-external",
+          "lazurio:chat-socket-open",
+        ]);
 
         // main.ts defaults LAZURIO_APP_NATIVE_CHAT to false and gates partition/bundle/panel behind it.
         const mainSource = yield* fileSystem.readFileString(path.join(srcRoot, "main/main.ts"));

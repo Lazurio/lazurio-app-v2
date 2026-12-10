@@ -181,14 +181,24 @@ export const make = Effect.fn("PanelSessions.make")(function* (options: PanelSes
         ),
       );
     }),
-    // First the sessions this run opened, through Electron, then every persistent panel partition's
-    // folder, as a start without a sign-in removes them. On Windows an open session's folder may be
-    // locked: it is logged, stays out of every later sign-in's reach, and goes at the next start.
-    clearAll: Effect.promise(() =>
-      Promise.all(
-        [...made].map((session) =>
-          Promise.all([session.clearStorageData(), session.clearCache(), session.clearAuthCache()]),
-        ),
+    // First the sessions this run opened, through Electron (one it does not clear is logged), then
+    // every persistent panel partition's folder, as a start without a sign-in removes them. On
+    // Windows an open session's folder may be locked: it is logged, stays out of every later
+    // sign-in's reach, and goes at the next start.
+    clearAll: Effect.suspend(() =>
+      Effect.forEach(
+        [...made],
+        (session) =>
+          Effect.tryPromise({
+            try: () =>
+              Promise.all([
+                session.clearStorageData(),
+                session.clearCache(),
+                session.clearAuthCache(),
+              ]),
+            catch: () => "not-cleared" as const,
+          }).pipe(Effect.catch(() => Effect.logWarning("A panel session could not be cleared"))),
+        { concurrency: "unbounded", discard: true },
       ),
     ).pipe(
       Effect.andThen(

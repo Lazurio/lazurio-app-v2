@@ -269,6 +269,23 @@ describe("PanelSessions", () => {
     ),
   );
 
+  it.effect("removes the folders also when Electron does not clear a session, and logs it", () =>
+    inTemp((directory) =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const test = harness(Option.some(KEY), directory);
+        const panel = yield* PanelSessions.make(test.options);
+        const session = yield* panel.sessionFor({ environmentId: OWN, access: "own" });
+        Object.assign(session, { clearStorageData: () => Promise.reject(new Error("refused")) });
+        yield* fileSystem.makeDirectory(path.join(directory, `lazurio-panel-${KEY}-${OWN}`));
+        const logged = yield* logsOf(panel.clearAll);
+        assert.lengthOf(logged("A panel session could not be cleared"), 1);
+        assert.deepStrictEqual([...(yield* fileSystem.readDirectory(directory))], []);
+      }),
+    ),
+  );
+
   it.effect("gives a second, simultaneous opening the session only once it is prepared", () =>
     inTemp((directory) =>
       Effect.gen(function* () {

@@ -71,6 +71,7 @@ import * as NativeChatTransport from "./NativeChatTransport.ts";
 import * as NativeChatView from "./NativeChatView.ts";
 import { environmentOriginOf } from "./Navigation.ts";
 import * as NetworkDirectory from "./NetworkDirectory.ts";
+import * as PanelSessions from "./PanelSessions.ts";
 import type * as Tabs from "./Tabs.ts";
 import * as NodeKeys from "./NodeKeys.ts";
 import * as RemoteUrl from "./RemoteUrl.ts";
@@ -990,6 +991,28 @@ const program = Effect.gen(function* () {
             ),
         })
       : Tailnet.noTailnets;
+  // The right panel's sessions (PanelSessions), off by default until the window shows the panel.
+  const rightPanelEnabled = yield* Config.Boolean(PanelSessions.RIGHT_PANEL_FLAG_ENV).pipe(
+    Config.withDefault(false),
+  );
+  const panelSessions = rightPanelEnabled
+    ? Option.some(
+        yield* PanelSessions.make({
+          fromPartition: (partition) => Electron.session.fromPartition(partition),
+          harden: (session) => Hardening.hardenSession(session),
+          route: tailnets.routeSession,
+          signInKey: auth.sessionId.pipe(
+            Effect.flatMap(
+              Option.match({
+                onNone: () => Effect.succeedNone,
+                onSome: (id) => Effect.asSome(PanelSessions.signInKeyOf(id)),
+              }),
+            ),
+          ),
+          partitionsDirectory: path.join(Electron.app.getPath("userData"), "Partitions"),
+        }),
+      )
+    : Option.none<PanelSessions.PanelSessions>();
   // Agent Desktop (docs/adr/0006): the Device helper of the helpers list, if this build has it.
   // Its service reads the helper outside the helpers' scope, so the helper's last message after
   // Shutdown reaches the updater; without the helper the computer is always idle.
@@ -1097,7 +1120,15 @@ const program = Effect.gen(function* () {
   );
   const signOutApp = Effect.suspend(() => {
     signingOut = true;
-    return restartGate.hold.pipe(Effect.andThen(switches.signOut));
+    return restartGate.hold.pipe(
+      Effect.andThen(switches.signOut),
+      Effect.andThen(
+        Option.match(panelSessions, {
+          onNone: () => Effect.void,
+          onSome: (panel) => panel.clearAll,
+        }),
+      ),
+    );
   }).pipe(
     Effect.ensuring(
       Effect.suspend(() => {

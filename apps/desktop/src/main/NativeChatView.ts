@@ -148,7 +148,8 @@ export const hardenChatSession = Effect.fn("NativeChatView.hardenChatSession")(f
       partition,
     });
   }
-  yield* hardenSession(chatSession);
+  // The Chat bundle's dictation may use the microphone, nothing else (PagePermissions.ts).
+  yield* hardenSession(chatSession, { chatMicrophone: true });
   return chatSession;
 });
 

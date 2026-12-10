@@ -1079,12 +1079,14 @@ export const open = Effect.fn("MainWindow.open")(function* (options: MainWindowO
     const remote = new Electron.WebContentsView(viewOptions({ partition: REMOTE_PARTITION }));
     first = addTab(remote, firstAddress, false);
     list = single(first.id);
-    yield* hardenSession(remote.webContents.session, (contents) => {
-      const tab = [...tabs.values()].find((candidate) => pageOf(candidate) === contents);
-      if (tab === undefined || tab.microphone) return;
-      tab.microphone = true;
-      runFork(Effect.logInfo("microphone refused", { host: hostOf(contents.getURL()) }));
-      publish();
+    yield* hardenSession(remote.webContents.session, {
+      microphoneRefused: (contents) => {
+        const tab = [...tabs.values()].find((candidate) => pageOf(candidate) === contents);
+        if (tab === undefined || tab.microphone) return;
+        tab.microphone = true;
+        runFork(Effect.logInfo("microphone refused", { host: hostOf(contents.getURL()) }));
+        publish();
+      },
     });
     // The app's own page in a tab's place while its page cannot show. It has the bridge, so it can
     // open the status column.

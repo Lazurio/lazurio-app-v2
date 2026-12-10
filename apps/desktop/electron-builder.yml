@@ -67,6 +67,12 @@ mac:
     CFBundleDisplayName: Lazurio App
     # macOS shows it when Agent Desktop's engine first asks to control another app (Automation).
     NSAppleEventsUsageDescription: Lazurio App controls other apps for the agent while you allow it in Agent Desktop.
+    # macOS shows it when Chat's dictation first asks for the microphone (PagePermissions.ts).
+    NSMicrophoneUsageDescription: Lazurio App uses the microphone only while you dictate in Chat.
+  # The same two sentences in Czech, which macOS shows on a Mac set to Czech.
+  extraResources:
+    - from: build/cs.lproj/InfoPlist.strings
+      to: cs.lproj/InfoPlist.strings
   hardenedRuntime: true
   target:
     - dmg

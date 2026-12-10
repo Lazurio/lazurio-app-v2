@@ -194,11 +194,15 @@ jobs:
       - run: pnpm verify:chat-bundle
       - run: pnpm --filter @lazurio/app-desktop build
       # Signs only with a complete set of a system's names; a partial set, as while someone enters
-      # them one by one, builds as before and says what is missing, so no run fails on it.
+      # them one by one, builds as before and says what is missing. On a Mac of a channel that
+      # signs (LAZURIO_APP_SIGNED_CHANNELS), a missing part of the Developer ID fails the run.
       - name: Signing identities
         id: identities
         shell: bash
         env:
+          SIGNED_CHANNEL: >-
+            ${{ contains(format(' {0} ', vars.LAZURIO_APP_SIGNED_CHANNELS || 'nightly stable'),
+            format(' {0} ', needs.plan.outputs.channel)) }}
           MAC_NAMES: >-
             CSC_LINK=${{ secrets.CSC_LINK != '' }}
             CSC_KEY_PASSWORD=${{ secrets.CSC_KEY_PASSWORD != '' }}
@@ -230,7 +234,18 @@ jobs:
             fi
           }
           case "${{ runner.os }}" in
-            macOS) complete mac "$MAC_NAMES"; echo "windows=false" >> "$GITHUB_OUTPUT" ;;
+            macOS)
+              complete mac "$MAC_NAMES"
+              echo "windows=false" >> "$GITHUB_OUTPUT"
+              missing=""
+              for pair in $MAC_NAMES; do
+                [[ "${pair#*=}" == "true" ]] || missing+=" ${pair%%=*}"
+              done
+              if [[ "$SIGNED_CHANNEL" == "true" && -n "$missing" ]]; then
+                echo "::error::this channel signs, and the Environment lacks$missing of the Developer ID"
+                exit 1
+              fi
+              ;;
             Windows) complete windows "$WINDOWS_NAMES"; echo "mac=false" >> "$GITHUB_OUTPUT" ;;
             *) printf 'mac=false\nwindows=false\n' >> "$GITHUB_OUTPUT" ;;
           esac
@@ -246,9 +261,8 @@ jobs:
       # for a nightly too (#31): a nightly writes nightly*.yml, a stable latest*.yml. The feed is this
       # repository's GitHub Releases (electron-builder.yml).
       # Opens the Developer ID certificate before electron-builder does, so that a run says why it
-      # cannot sign. `security import` refuses a .p12 sealed the OpenSSL 3 way (AES-256, SHA-256)
-      # with the same words as a wrong password (#36, 2026-11-29); the certificate is therefore
-      # sealed again the legacy way under a password of this run, in RUNNER_TEMP only.
+      # cannot sign (missing, a wrong password, another team, expired), and seals it again for
+      # macOS in RUNNER_TEMP only (scripts/developer-id-certificate.sh, its test tries every case).
       - name: Developer ID certificate
         if: steps.identities.outputs.mac == 'true'
         shell: bash
@@ -256,44 +270,7 @@ jobs:
           CSC_LINK: ${{ secrets.CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
           APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
-        run: |
-          set -euo pipefail
-          openssl="$(brew --prefix openssl@3)/bin/openssl"
-          "$openssl" version | grep -q '^OpenSSL 3' || { echo "no OpenSSL 3 on this runner"; exit 1; }
-          umask 077
-          given="$RUNNER_TEMP/given.p12"
-          pem="$RUNNER_TEMP/given.pem"
-          trap 'rm -f "$given" "$pem"' EXIT
-          printf '%s' "$CSC_LINK" | tr -d ' \r\n' | "$openssl" base64 -d -A > "$given"
-          [[ -s "$given" ]] || { echo "::error::CSC_LINK is not a .p12 in base64"; exit 1; }
-          opens() { "$openssl" pkcs12 -in "$given" -passin env:PASS -noout "$@" 2>/dev/null; }
-          export PASS="$CSC_KEY_PASSWORD"
-          legacy=()
-          if opens; then :; elif opens -legacy; then legacy=(-legacy); else
-            PASS="$(printf '%s' "$CSC_KEY_PASSWORD" | tr -d '\r\n' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
-            if [[ "$PASS" != "$CSC_KEY_PASSWORD" ]] && { opens || opens -legacy; }; then
-              echo "::error::CSC_KEY_PASSWORD opens the certificate only without its spaces or line ends: enter the password again without them"
-            else
-              echo "::error::CSC_KEY_PASSWORD does not open the certificate in CSC_LINK: export the .p12 again and enter its password, or check that both secrets belong to the same export"
-            fi
-            exit 1
-          fi
-          subject="$("$openssl" pkcs12 -in "$given" -passin env:PASS -nokeys ${legacy[@]+"${legacy[@]}"} 2>/dev/null |
-            "$openssl" x509 -noout -subject -nameopt multiline,utf8)"
-          grep -q 'Developer ID Application' <<<"$subject" ||
-            { echo "::error::the certificate in CSC_LINK is not a Developer ID Application"; exit 1; }
-          grep -q "organizationalUnitName *= *$APPLE_TEAM_ID\$" <<<"$subject" ||
-            { echo "::error::the certificate belongs to another team than APPLE_TEAM_ID"; exit 1; }
-          echo "Developer ID Application of team $APPLE_TEAM_ID; the password opens it"
-          # The same key and certificate, sealed the way macOS imports, under a password of this run.
-          sealed_pass="$("$openssl" rand -hex 24)"
-          echo "::add-mask::$sealed_pass"
-          printf '%s' "$sealed_pass" > "$RUNNER_TEMP/developer-id.pass"
-          # pkcs12 -export reads its input twice, for the key and the certificate, so not a pipe.
-          "$openssl" pkcs12 -in "$given" -passin env:PASS -nodes ${legacy[@]+"${legacy[@]}"} > "$pem" 2>/dev/null
-          SEALED="$sealed_pass" "$openssl" pkcs12 -export -legacy -in "$pem" -passout env:SEALED \
-            -out "$RUNNER_TEMP/developer-id.p12"
-          chmod 600 "$RUNNER_TEMP/developer-id.p12" "$RUNNER_TEMP/developer-id.pass"
+        run: scripts/developer-id-certificate.sh "$(brew --prefix openssl@3)/bin/openssl" "$RUNNER_TEMP"
       # Signed and notarized on a Mac only with the Environment's Developer ID and notary key, ad hoc
       # otherwise; signed on Windows only once the Artifact Signing identity is named.
       - name: Package

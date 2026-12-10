@@ -30,11 +30,16 @@ They are to live in the GitHub Environment **`lazurio-app-signing`** of `Lazurio
 | `AZURE_SIGNING_PROFILE`   | variable | the certificate profile (Public Trust)                                                |
 | `AZURE_SIGNING_PUBLISHER` | variable | the publisher exactly as in the certificate's subject; updates are checked against it |
 
-- **A system signs only with its complete set:** a Mac with all five Apple secrets and `APPLE_TEAM_ID`, Windows with all six `AZURE_*` variables. With a partial set, as while someone enters them one by one, the build stays as before. The step Signing identities names what is missing in a warning, and no run fails on it.
-- **Before a Mac build signs, the step Developer ID certificate opens the certificate with OpenSSL 3.** It stops the run with the reason:
+- **A system signs only with its complete set:** a Mac with all five Apple secrets and `APPLE_TEAM_ID`, Windows with all six `AZURE_*` variables. With a partial set, as while someone enters them one by one, the build stays as before. The step Signing identities names what is missing in a warning.
+- **On a Mac, a channel that signs fails without the whole Developer ID.** When `LAZURIO_APP_SIGNED_CHANNELS` names the build's channel and a part is missing, the step Signing identities names it in an error and stops the run, so that no release of a signing channel goes out ad hoc. A channel left out of the variable builds the Mac ad hoc as before.
+- **Before a Mac build signs, the step Developer ID certificate opens the certificate with OpenSSL 3** (`scripts/developer-id-certificate.sh`). It stops the run with the reason:
+  - when `CSC_LINK`, `CSC_KEY_PASSWORD` or `APPLE_TEAM_ID` is empty;
   - when `CSC_KEY_PASSWORD` does not open the certificate in `CSC_LINK`;
   - when the password opens it only without spaces or line ends;
-  - when the certificate is not a Developer ID Application of `APPLE_TEAM_ID`.
+  - when the certificate is not a Developer ID Application of `APPLE_TEAM_ID`;
+  - when the certificate has expired.
+
+  A certificate that expires within 30 days still signs, with a warning to renew it. `scripts/developer-id-certificate.test.ts` runs the script in CI on self-signed certificates made at each run, for each of these cases. No real identity is involved.
 
   The step seals the certificate again the way `security import` reads it, under a password of the run, in `RUNNER_TEMP` only. A `.p12` exported by OpenSSL 3 works that way too, and macOS would otherwise refuse it with the same words as a wrong password.
 

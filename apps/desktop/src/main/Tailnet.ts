@@ -295,6 +295,9 @@ export interface Tailnets {
   // The newest safe sign-in address of a tailnet that waits for sign-in, for the clipboard only
   // (signInsAfter); none for any other tailnet.
   readonly signInAddress: (tailnet: string) => Option.Option<string>;
+  // Gives another session of the app's own views (PanelSessions) the remote views' routing: the
+  // same PAC script to the helper's proxy and its credentials primed. Nothing without tailnets.
+  readonly routeSession: (session: Electron.Session) => Effect.Effect<void>;
 }
 
 // Tailnets of an app that runs no tailnet helper: every address is reachable as it is.
@@ -304,6 +307,7 @@ export const noTailnets: Tailnets = {
   whenReachable: () => Effect.void,
   proxyFor: () => Option.none(),
   signInAddress: () => Option.none(),
+  routeSession: () => Effect.void,
 };
 
 // Runs the tailnets for as long as the scope lives.
@@ -320,12 +324,14 @@ export const run = Effect.fn("Tailnet.run")(function* (options: TailnetOptions) 
 
   yield* answerProxyChallenge(proxy);
   const domains = options.tailnets.flatMap((tailnet) => tailnet.domains);
-  yield* Effect.promise(() =>
-    options.session.setProxy({
-      mode: "pac_script",
-      pacScript: pacDataUrl(pacScript(domains, proxy)),
-    }),
-  );
+  const routeThrough = (session: Electron.Session) =>
+    Effect.promise(() =>
+      session.setProxy({
+        mode: "pac_script",
+        pacScript: pacDataUrl(pacScript(domains, proxy)),
+      }),
+    );
+  yield* routeThrough(options.session);
   // Which proxy the remote views' session takes for each tailnet's domain, for the log: a PAC
   // script that did not take sends that name directly and the page fails.
   for (const domain of domains) {
@@ -336,14 +342,18 @@ export const run = Effect.fn("Tailnet.run")(function* (options: TailnetOptions) 
   }
   const firstDomain = domains.map(normalizeDomain).find((domain) => domain !== "");
   // No window navigates before the answer, within PRIME_WITHIN (review of #66); the requests go
-  // on beside the start until one challenge is answered.
-  if (firstDomain !== undefined) {
-    const primed = yield* primeProxyCredentials(options.session, proxy, firstDomain).pipe(
-      Effect.repeat({ schedule: Schedule.spaced(PRIME_WITHIN), until: (answered) => answered }),
-      Effect.forkScoped,
-    );
-    yield* Fiber.join(primed).pipe(Effect.timeoutOption(PRIME_WITHIN));
-  }
+  // on beside the start, in the tailnets' scope, until one challenge is answered.
+  const scope = yield* Effect.scope;
+  const primeUntilAnswered = (session: Electron.Session) =>
+    firstDomain === undefined
+      ? Effect.void
+      : primeProxyCredentials(session, proxy, firstDomain).pipe(
+          Effect.repeat({ schedule: Schedule.spaced(PRIME_WITHIN), until: (answered) => answered }),
+          Effect.forkIn(scope),
+          Effect.flatMap((primed) => Fiber.join(primed).pipe(Effect.timeoutOption(PRIME_WITHIN))),
+          Effect.asVoid,
+        );
+  yield* primeUntilAnswered(options.session);
 
   let board = startingBoard(options.tailnets.map((tailnet) => tailnet.tailnet));
   let signIns: ReadonlyMap<string, string> = new Map();
@@ -455,6 +465,8 @@ export const run = Effect.fn("Tailnet.run")(function* (options: TailnetOptions) 
     },
     proxyFor: (host) => proxyForHost(options.tailnets, proxy, host),
     signInAddress: (tailnet) => Option.fromUndefinedOr(signIns.get(tailnet)),
+    routeSession: (session) =>
+      routeThrough(session).pipe(Effect.andThen(primeUntilAnswered(session))),
   };
   return tailnets;
 });

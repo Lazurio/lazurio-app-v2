@@ -34,8 +34,11 @@ check() {
 
 check "$app" com.apple.security.cs.allow-jit true
 check "$app" com.apple.security.automation.apple-events true
+check "$app" com.apple.security.device.audio-input true
 for helper in "$app"/Contents/Resources/helpers/*; do
   check "$helper" com.apple.security.automation.apple-events true
+  # The microphone is Chat's alone: Agent Desktop's engine and the other helpers never get it.
+  check "$helper" com.apple.security.device.audio-input false
   echo "signed: $(basename "$helper")"
 done
 exit "$failed"

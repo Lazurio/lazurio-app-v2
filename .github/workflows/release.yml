@@ -382,6 +382,16 @@ jobs:
             codesign --display --entitlements - --xml "$app" 2>/dev/null |
               grep -q "com.apple.security.automation.apple-events" ||
               { echo "the app lacks the Apple Events entitlement: $app"; return 1; }
+            # Chat's dictation: the microphone's entitlement, and the sentence macOS asks with, in
+            # English and in Czech.
+            codesign --display --entitlements - --xml "$app" 2>/dev/null |
+              grep -q "com.apple.security.device.audio-input" ||
+              { echo "the app lacks the microphone's entitlement: $app"; return 1; }
+            /usr/libexec/PlistBuddy -c "Print :NSMicrophoneUsageDescription" \
+              "$app/Contents/Info.plist" >/dev/null ||
+              { echo "the app's Info.plist lacks NSMicrophoneUsageDescription: $app"; return 1; }
+            grep -q '"NSMicrophoneUsageDescription"' "$app/Contents/Resources/cs.lproj/InfoPlist.strings" ||
+              { echo "the app lacks the Czech NSMicrophoneUsageDescription: $app"; return 1; }
             spctl --assess --type execute --verbose=4 "$app"
             xcrun stapler validate "$app"
           }

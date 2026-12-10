@@ -38,6 +38,8 @@ export interface NativeChatPanelOptions {
   readonly bridge: NativeChatBridge;
   // The page of the Environment the panel opens on, none without one the person may open.
   readonly panelPage: () => Promise<Option.Option<PanelPage>>;
+  // The panel's page could not be had: the panel stays closed, and the app logs why.
+  readonly panelFailed: (cause: unknown) => void;
 }
 
 export interface NativeChatPanel {
@@ -54,8 +56,10 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
     readonly webContentsId: number;
     readonly layout: () => void;
   }>();
-  // The right panel's view while it shows.
+  // The right panel's view while it shows, and whether its page is being had for an opening that
+  // a second toggle has not yet called off.
   let panel = Option.none<Electron.WebContentsView>();
+  let pending = false;
   const closePanel = () => {
     if (Option.isNone(panel)) return;
     const view = panel.value;
@@ -123,8 +127,11 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
     window.contentView.on("bounds-changed", layout);
     window.on("closed", () => {
       unregister();
+      // The panel's page goes with the window, as Chat and the top bar do.
+      const shown = Option.toArray(panel);
       panel = Option.none();
-      for (const each of [view, topbar]) {
+      pending = false;
+      for (const each of [view, topbar, ...shown]) {
         if (!each.webContents.isDestroyed()) each.webContents.close();
       }
       current = Option.none();
@@ -155,19 +162,33 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
   // window is narrow (UnifiedLayout.ts); a second toggle closes it.
   const togglePanel: NativeChatPanel["togglePanel"] = () => {
     if (Option.isSome(panel)) return closePanel();
+    // A toggle while the page is being had calls the opening off.
+    if (pending) {
+      pending = false;
+      return;
+    }
+    pending = true;
     open();
-    void options.panelPage().then((page) => {
-      if (Option.isNone(page) || Option.isNone(current) || current.value.window.isDestroyed())
-        return;
-      if (Option.isSome(panel)) return;
-      const view = new Electron.WebContentsView(panelViewOptions(page.value.session));
-      view.setBackgroundColor(BACKGROUND);
-      registerView(view.webContents, "Lazurio");
-      panel = Option.some(view);
-      current.value.window.contentView.addChildView(view);
-      current.value.layout();
-      void view.webContents.loadURL(page.value.address);
-    });
+    void options.panelPage().then(
+      (page) => {
+        if (!pending) return;
+        pending = false;
+        if (Option.isNone(page) || Option.isNone(current) || current.value.window.isDestroyed())
+          return;
+        if (Option.isSome(panel)) return;
+        const view = new Electron.WebContentsView(panelViewOptions(page.value.session));
+        view.setBackgroundColor(BACKGROUND);
+        registerView(view.webContents, "Lazurio");
+        panel = Option.some(view);
+        current.value.window.contentView.addChildView(view);
+        current.value.layout();
+        void view.webContents.loadURL(page.value.address);
+      },
+      (cause: unknown) => {
+        pending = false;
+        options.panelFailed(cause);
+      },
+    );
   };
 
   return { open, removeMenu, visible, togglePanel } satisfies NativeChatPanel;

@@ -164,5 +164,44 @@ describe("the unified window", () => {
     await toggleRightPanel(app);
     const again = await viewsWhen(app, (found) => found.views.length === 2);
     assert.deepStrictEqual(again.views[1]?.bounds, { x: 0, y: 46, width: 700, height: 814 });
+
+    // Closing the window with the panel open leaves no page of the panel running.
+    await toggleRightPanel(app);
+    await viewsWhen(app, (found) => found.views.length === 3);
+    const left = await app.evaluate(async ({ BaseWindow, webContents }) => {
+      const window = BaseWindow.getAllWindows().find((each) =>
+        each.contentView.children.some(
+          (child) =>
+            "webContents" in child &&
+            (child as Electron.WebContentsView).webContents
+              .getURL()
+              .includes("view=unified-topbar"),
+        ),
+      );
+      if (window === undefined) throw new Error("no unified window");
+      const started = (globalThis as { started?: Record<number, string> }).started ?? {};
+      const panelIds = Object.entries(started)
+        .filter(([, url]) => url.startsWith("https://launchpad."))
+        .map(([id]) => Number(id));
+      await new Promise<void>((resolve) => {
+        window.once("closed", () => resolve());
+        window.close();
+      });
+      // A page closes on its own time: each panel's page must end, or the test times out.
+      const panels = webContents
+        .getAllWebContents()
+        .filter((contents) => panelIds.includes(contents.id));
+      await Promise.all(
+        panels.map(
+          (contents) =>
+            new Promise<void>((resolve) => {
+              if (contents.isDestroyed()) return resolve();
+              contents.once("destroyed", () => resolve());
+            }),
+        ),
+      );
+      return panels.filter((contents) => !contents.isDestroyed()).length;
+    });
+    assert.strictEqual(left, 0);
   });
 });

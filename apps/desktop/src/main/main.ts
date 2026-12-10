@@ -1649,6 +1649,10 @@ const program = Effect.gen(function* () {
               return Option.some({ session, address: `${address.value}/` });
             }),
           ),
+        panelFailed: (cause) =>
+          Effect.runForkWith(panelServices)(
+            Effect.logWarning("The right panel's page could not be had", { cause: String(cause) }),
+          ),
       }),
     );
   }

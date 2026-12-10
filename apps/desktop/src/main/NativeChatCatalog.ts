@@ -1,91 +1,100 @@
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 
 import { namedEnvironment, type EnvironmentNames } from "../shared/environmentName.ts";
 import type { NativeChatEnvironmentChoice } from "../shared/nativeChatBridge.ts";
 
 import type { EnvironmentChatTarget } from "./NativeChatTransport.ts";
-import { environmentOriginOf } from "./Navigation.ts";
 
-// Authoritative main-process catalog of known Environments for Native Chat: combines Environments
-// already known to the app (DeviceEnvironments, visited Overview/Launchpad pages, personal tailnet
-// domains), resolves human-friendly names via `namedEnvironment`, and derives verified `t3code.*`
-// targets strictly in the main process so the renderer never supplies or sees raw Chat URLs.
+// The Environments Native Chat may reach, only as Lazurio Auth's directory describes them
+// (v2-boundary.md §2.3): a record's view (`lazurio.environment-record.v1`) gives the identity `id`
+// and the Chat's origin `https://t3code.<baseHost>` (Auth's rule 0146) while it is `active` and
+// lists `t3code`. No address the app saw, a visited Launchpad or a tailnet's domain, adds one.
 
-const DNS_LABEL_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u;
-const ENVIRONMENT_ID_PATTERN = /^[a-zA-Z0-9._-]{1,128}$/u;
+// The record's view as the person's read answers it (revision 2): only the fields the app uses.
+const EnvironmentViewSchema = Schema.Struct({
+  id: Schema.String,
+  kind: Schema.Literals(["work", "team", "services", "automated", "personal"]),
+  baseHost: Schema.String,
+  apps: Schema.Array(Schema.String),
+  state: Schema.Literals(["prepared", "active", "retired"]),
+});
+type EnvironmentView = typeof EnvironmentViewSchema.Type;
+const decodeEnvironmentView = Schema.decodeUnknownOption(EnvironmentViewSchema);
+
+// Auth's forms: a lowercase UUID, a label, `<slug>.<zone>.lazurio.io` (a personal one in the zone
+// `personal`), and 1 to 16 sorted, unique app slugs.
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
+const LABEL = /^[a-z0-9][a-z0-9-]{0,62}$/u;
+const CHAT_APP = "t3code";
+const NAMES_APP = "launchpad";
+
+const isBaseHost = (host: string, kind: EnvironmentView["kind"]): boolean => {
+  const labels = host.split(".");
+  if (labels.length !== 4 || labels[2] !== "lazurio" || labels[3] !== "io") return false;
+  const [slug = "", zone = ""] = labels;
+  if (!LABEL.test(slug) || !LABEL.test(zone)) return false;
+  return (zone === "personal") === (kind === "personal");
+};
+
+const isAppList = (apps: ReadonlyArray<string>): boolean =>
+  apps.length >= 1 &&
+  apps.length <= 16 &&
+  apps.every((app, index) => LABEL.test(app) && (index === 0 || (apps[index - 1] ?? "") < app));
 
 interface CatalogEntry {
   readonly environmentId: string;
-  readonly launchpadOrigin: string;
   readonly chatOrigin: string;
+  // The Environment's Launchpad, only to read its human names (ShellNames); never a target.
+  readonly launchpadOrigin: string;
   readonly name: string;
   readonly organization?: string;
 }
 
+// An Environment Native Chat may reach: an `active` record that lists `t3code`, in Auth's forms.
+// Anything else, a record Auth marked `invalid` too, gives none.
+export const chatTargetOf = (
+  view: unknown,
+): Option.Option<{
+  readonly environmentId: string;
+  readonly chatOrigin: string;
+  readonly launchpadOrigin: string;
+}> =>
+  Option.flatMap(decodeEnvironmentView(view), (record) =>
+    record.state === "active" &&
+    UUID.test(record.id) &&
+    isBaseHost(record.baseHost, record.kind) &&
+    isAppList(record.apps) &&
+    record.apps.includes(CHAT_APP)
+      ? Option.some({
+          environmentId: record.id,
+          chatOrigin: `https://${CHAT_APP}.${record.baseHost}`,
+          launchpadOrigin: `https://${NAMES_APP}.${record.baseHost}`,
+        })
+      : Option.none(),
+  );
+
+// Where the catalog's records come from. Lazurio Auth has no read of the Environment catalog for
+// the app's own client yet (HumanAndMachine-ai/Auth#291), so the one source answers none.
+export interface EnvironmentSource {
+  readonly views: () => ReadonlyArray<unknown>;
+}
+
+export const noEnvironments: EnvironmentSource = { views: () => [] };
+
 export interface NativeChatCatalog {
   readonly listAvailable: () => ReadonlyArray<NativeChatEnvironmentChoice>;
   readonly resolveTarget: (environmentId: string) => Option.Option<EnvironmentChatTarget>;
-  readonly labelOf: (
-    environmentId: string,
-    fallbackChatOrigin?: string,
-  ) => { readonly name: string; readonly organization?: string };
-  readonly observeUrl: (url: string, names?: EnvironmentNames) => boolean;
+  readonly labelOf: (environmentId: string) => {
+    readonly name: string;
+    readonly organization?: string;
+  };
+  // The Launchpad origin of a known Environment, whose human names the app may read.
+  readonly knowsLaunchpad: (launchpadOrigin: string) => boolean;
   readonly updateNames: (launchpadOrigin: string, names: EnvironmentNames) => void;
 }
 
-export interface CatalogSeed {
-  readonly origin: string;
-  readonly names?: EnvironmentNames;
-}
-
-// Converts an authoritative Launchpad origin (`https://launchpad.<rest>.lazurio.io`) into a
-// validated Native Chat target (`{ environmentId, chatOrigin }`). Rejects anything else.
-export const targetFromLaunchpadOrigin = (
-  rawOrigin: string,
-):
-  | {
-      readonly environmentId: string;
-      readonly launchpadOrigin: string;
-      readonly chatOrigin: string;
-    }
-  | undefined => {
-  const launchpadOrigin = environmentOriginOf(rawOrigin);
-  if (launchpadOrigin === undefined) return undefined;
-  const host = URL.parse(launchpadOrigin)?.hostname.toLowerCase();
-  if (host === undefined || !host.startsWith("launchpad.") || !host.endsWith(".lazurio.io")) {
-    return undefined;
-  }
-  const rest = host.slice("launchpad.".length);
-  const chatHost = `t3code.${rest}`;
-  const labels = chatHost.split(".");
-  if (labels.length < 4 || !labels.every((label) => DNS_LABEL_PATTERN.test(label))) {
-    return undefined;
-  }
-  const environmentId = rest.slice(0, -".lazurio.io".length);
-  if (!ENVIRONMENT_ID_PATTERN.test(environmentId)) return undefined;
-  return {
-    environmentId,
-    launchpadOrigin,
-    chatOrigin: `https://${chatHost}`,
-  };
-};
-
-// Derives a Launchpad origin from a personal tailnet domain suffix (`<env>.lazurio.io`).
-export const launchpadOriginFromPersonalDomain = (domain: string): string | undefined => {
-  const normalized = domain
-    .trim()
-    .toLowerCase()
-    .replace(/^\.+|\.+$/gu, "");
-  if (!normalized.endsWith(".lazurio.io")) return undefined;
-  const labels = normalized.split(".");
-  // Personal Environment base domain: `<env>.lazurio.io` (3 labels).
-  if (labels.length !== 3 || !labels.every((label) => DNS_LABEL_PATTERN.test(label))) {
-    return undefined;
-  }
-  return environmentOriginOf(`https://launchpad.${normalized}`);
-};
-
-const humanLabelFor = (
+const labelFor = (
   launchpadOrigin: string,
   names: EnvironmentNames = {},
 ): { readonly name: string; readonly organization?: string } => {
@@ -95,43 +104,27 @@ const humanLabelFor = (
     : { name: resolved.name, organization: resolved.organization };
 };
 
-const fallbackLabelFromChatOrigin = (
-  environmentId: string,
-  chatOrigin?: string,
-): { readonly name: string; readonly organization?: string } => {
-  if (chatOrigin !== undefined) {
-    const parsed = URL.parse(chatOrigin);
-    if (parsed !== null && parsed.hostname.startsWith("t3code.")) {
-      const launchpad = `https://launchpad.${parsed.hostname.slice("t3code.".length)}`;
-      return humanLabelFor(launchpad);
-    }
+// The catalog of the source's records. An `id` that comes twice is no Environment the app may
+// trust, as Auth answers such a read with an error, so neither is listed.
+export const makeCatalog = (
+  views: ReadonlyArray<unknown>,
+  namesOf: (launchpadOrigin: string) => EnvironmentNames | undefined = () => undefined,
+): NativeChatCatalog => {
+  const targets = views.flatMap((view) => Option.toArray(chatTargetOf(view)));
+  const counts = new Map<string, number>();
+  for (const { environmentId } of targets) {
+    counts.set(environmentId, (counts.get(environmentId) ?? 0) + 1);
   }
-  return { name: environmentId };
-};
-
-export const makeCatalog = (seeds: ReadonlyArray<CatalogSeed> = []): NativeChatCatalog => {
   const entries = new Map<string, CatalogEntry>();
-
-  const upsert = (rawOrigin: string, names?: EnvironmentNames): boolean => {
-    const derived = targetFromLaunchpadOrigin(rawOrigin);
-    if (derived === undefined) return false;
-    const existing = entries.get(derived.environmentId);
-    const mergedNames: EnvironmentNames = {
-      ...(existing?.name !== undefined ? { name: existing.name } : {}),
-      ...(existing?.organization !== undefined ? { organization: existing.organization } : {}),
-      ...names,
-    };
-    const label = humanLabelFor(derived.launchpadOrigin, mergedNames);
-    entries.set(derived.environmentId, {
-      ...derived,
-      ...label,
+  for (const target of targets) {
+    if (counts.get(target.environmentId) !== 1) continue;
+    entries.set(target.environmentId, {
+      ...target,
+      ...labelFor(target.launchpadOrigin, namesOf(target.launchpadOrigin)),
     });
-    return true;
-  };
-
-  for (const seed of seeds) {
-    upsert(seed.origin, seed.names);
   }
+  const byLaunchpad = (launchpadOrigin: string) =>
+    [...entries.values()].find((entry) => entry.launchpadOrigin === launchpadOrigin);
 
   return {
     listAvailable: () =>
@@ -150,20 +143,18 @@ export const makeCatalog = (seeds: ReadonlyArray<CatalogSeed> = []): NativeChatC
         ? Option.none()
         : Option.some({ environmentId: entry.environmentId, chatOrigin: entry.chatOrigin });
     },
-    labelOf: (environmentId, fallbackChatOrigin) => {
+    labelOf: (environmentId) => {
       const entry = entries.get(environmentId);
-      if (entry !== undefined) {
-        return entry.organization === undefined
-          ? { name: entry.name }
-          : { name: entry.name, organization: entry.organization };
-      }
-      return fallbackLabelFromChatOrigin(environmentId, fallbackChatOrigin);
+      if (entry === undefined) return { name: environmentId };
+      return entry.organization === undefined
+        ? { name: entry.name }
+        : { name: entry.name, organization: entry.organization };
     },
-    observeUrl: (url, names) => upsert(url, names),
+    knowsLaunchpad: (launchpadOrigin) => byLaunchpad(launchpadOrigin) !== undefined,
     updateNames: (launchpadOrigin, names) => {
-      const derived = targetFromLaunchpadOrigin(launchpadOrigin);
-      if (derived === undefined || !entries.has(derived.environmentId)) return;
-      upsert(derived.launchpadOrigin, names);
+      const entry = byLaunchpad(launchpadOrigin);
+      if (entry === undefined) return;
+      entries.set(entry.environmentId, { ...entry, ...labelFor(launchpadOrigin, names) });
     },
   };
 };

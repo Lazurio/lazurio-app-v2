@@ -17,7 +17,7 @@ import {
 } from "../shared/nativeChatBridge.ts";
 import { hardenSession } from "./Hardening.ts";
 import { REMOTE_PARTITION } from "./MainWindow.ts";
-import { makeCatalog, type NativeChatCatalog } from "./NativeChatCatalog.ts";
+import { makeCatalog, noEnvironments, type NativeChatCatalog } from "./NativeChatCatalog.ts";
 import {
   NativeChatSessionError,
   type NativeChatEnvironmentSnapshot,
@@ -462,7 +462,7 @@ export const serveNativeChatBridge = Effect.fn("NativeChatView.serveNativeChatBr
   const registered = new Set<number>();
   let closed = false;
   const ipc = options.ipc ?? electronIpcHost();
-  const catalog = options.catalog ?? makeCatalog();
+  const catalog = options.catalog ?? makeCatalog(noEnvironments.views());
   const services = yield* Effect.context<never>();
   const run = <A, E>(effect: Effect.Effect<A, E>) => Effect.runPromiseWith(services)(effect);
 
@@ -498,7 +498,7 @@ export const serveNativeChatBridge = Effect.fn("NativeChatView.serveNativeChatBr
     );
 
   const projectSnapshot = (snapshot: NativeChatEnvironmentSnapshot): NativeChatBridgeSnapshot =>
-    sanitizeBridgeSnapshot(snapshot, catalog.labelOf(snapshot.environmentId, snapshot.chatOrigin));
+    sanitizeBridgeSnapshot(snapshot, catalog.labelOf(snapshot.environmentId));
 
   yield* registerChannel(CHAT_STATE_CHANNEL, (argument) =>
     decodeGetStateInput(argument).pipe(

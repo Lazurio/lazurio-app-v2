@@ -73,6 +73,27 @@ describe("Lazurio App GEN4 while an agent holds the computer", () => {
       return Array.from(image.toBitmap({ scaleFactor: 1 }).subarray(at, at + 4));
     });
   const ORANGE = [0x08, 0x47, 0xb5, 0xff];
+  // The Mac's menu-bar icon, shown only while an agent works: whether it is there, and a template.
+  const menuBar = () =>
+    app.evaluate(() => {
+      const image = Reflect.get(globalThis, "lazurioAppE2eTrayIcon") as
+        | Electron.NativeImage
+        | undefined;
+      return image === undefined || image.isEmpty()
+        ? "gone"
+        : image.isTemplateImage()
+          ? "template"
+          : "not a template";
+    });
+  // Clicks the item of the tray's or menu bar's menu with this label, as the person does.
+  const clickMenuItem = (label: string) =>
+    app.evaluate((_electron, wanted) => {
+      const menu = Reflect.get(globalThis, "lazurioAppE2eTrayMenu") as Electron.Menu | undefined;
+      const item = menu?.items.find((each) => each.label === wanted);
+      if (item === undefined) return false;
+      item.click();
+      return true;
+    }, label);
   const takeTheComputer = () => {
     NodeFS.writeFileSync(`${file()}.new`, "https://launchpad.bob.e2e.lazurio.io|Bob");
     NodeFS.renameSync(`${file()}.new`, file());
@@ -93,16 +114,20 @@ describe("Lazurio App GEN4 while an agent holds the computer", () => {
     });
     const hasTray = !(await strip.evaluate(() => navigator.platform)).startsWith("Mac");
     if (hasTray) assert.notDeepEqual(await trayDot(), ORANGE, "no dot before an agent works");
+    else assert.strictEqual(await menuBar(), "gone", "no menu-bar icon before an agent works");
     takeTheComputer();
     const label = strip.locator('[data-strip-label="agent"]');
     await label.waitFor();
     // The tray's icon gets the dot with the label, and loses it with the label.
     if (hasTray) await expect.poll(trayDot).toEqual(ORANGE);
+    // A Mac shows its menu-bar icon with the label, a template image, and takes it away with it.
+    else await expect.poll(menuBar).toBe("template");
     // The hold ends after the steps, so the label goes once, and only then.
     NodeFS.rmSync(file());
     await label.waitFor({ state: "detached" });
     assert.strictEqual(await strip.evaluate(() => Reflect.get(window, "labelGone")), 1);
     if (hasTray) await expect.poll(trayDot).not.toEqual(ORANGE);
+    else await expect.poll(menuBar).toBe("gone");
   });
 
   it("takes the label away at once after Stop", async () => {
@@ -112,5 +137,19 @@ describe("Lazurio App GEN4 while an agent holds the computer", () => {
     await label.locator('[data-action="device-stop"]:not([disabled])').click();
     await label.waitFor({ state: "detached" });
     assert.isFalse(NodeFS.existsSync(file()), "the agent's hold is over");
+  });
+
+  // The tray's menu (Windows, Linux) and the Mac's menu-bar menu stop the agent the same way.
+  it("stops the agent from the tray's or menu bar's Stop", async () => {
+    const strip = await localPage(app, "view=tabs");
+    const hasTray = !(await strip.evaluate(() => navigator.platform)).startsWith("Mac");
+    takeTheComputer();
+    const label = strip.locator('[data-strip-label="agent"]');
+    await label.waitFor();
+    if (!hasTray) await expect.poll(menuBar).toBe("template");
+    await expect.poll(() => clickMenuItem("Stop the agent")).toBe(true);
+    await label.waitFor({ state: "detached" });
+    assert.isFalse(NodeFS.existsSync(file()), "the agent's hold is over");
+    if (!hasTray) await expect.poll(menuBar).toBe("gone");
   });
 });

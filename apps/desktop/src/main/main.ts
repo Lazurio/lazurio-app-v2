@@ -1725,6 +1725,20 @@ const program = Effect.gen(function* () {
         : path.join(appPath, "build", "icon.png"),
       iconShown: hooks.trayIcon,
     });
+  } else {
+    yield* Tray.serveMenuBar({
+      text: text.tray,
+      show: showWindow,
+      stopAgent: () => Effect.runForkWith(services)(Effect.ignore(deviceControls.stop)),
+      agentWorking: () => workingAgent(deviceControls.current()) !== null,
+      changes: (listener) => deviceControls.subscribe(listener),
+      menuBuilt: hooks.trayMenu,
+      // Packaged under resources/icons (electron-builder.yml), in development from build/.
+      iconPath: Electron.app.isPackaged
+        ? path.join(process.resourcesPath, "icons", "trayTemplate.png")
+        : path.join(appPath, "build", "trayTemplate.png"),
+      iconShown: hooks.trayIcon,
+    });
   }
   const tabKey = (key: Tabs.TabKey) => {
     if (Option.isSome(windowControls)) windowControls.value.tabKey(key);

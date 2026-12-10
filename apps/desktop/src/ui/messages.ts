@@ -385,6 +385,8 @@ export interface TrayText {
   readonly stopAgent: string;
   // The icon's tooltip while an agent works.
   readonly workingTooltip: string;
+  // The first line of the Mac's menu-bar menu, which shows only while an agent works.
+  readonly working: string;
   readonly quit: string;
   readonly hiddenNotice: string;
 }
@@ -944,6 +946,7 @@ const cs: Text = {
     agentDesktop: "Agent Desktop…",
     stopAgent: "Zastavit agenta",
     workingTooltip: `${APP_NAME}: agent pracuje na tomto počítači`,
+    working: "Agent pracuje",
     quit: `Ukončit ${APP_NAME}`,
     hiddenNotice: `${APP_NAME} běží dál v oznamovací oblasti. Zapnutý Agent Desktop zůstává připojený. Ukončíte ji přes ikonu v oznamovací oblasti.`,
   },
@@ -1508,6 +1511,7 @@ const en: Text = {
     agentDesktop: "Agent Desktop…",
     stopAgent: "Stop the agent",
     workingTooltip: `${APP_NAME}: an agent is working on this computer`,
+    working: "An agent is working",
     quit: `Quit ${APP_NAME}`,
     hiddenNotice: `${APP_NAME} keeps running in the notification area. An Agent Desktop that is on stays connected. Quit it from its icon in the notification area.`,
   },

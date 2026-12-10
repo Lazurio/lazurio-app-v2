@@ -22,6 +22,12 @@ extraResources:
   # app.getFileIcon, not the one inside it (#80).
   - from: build/icon.png
     to: icons/icon.png
+  # The Mac's menu-bar icon while an agent works (Tray.serveMenuBar): a template image, so macOS
+  # draws it in the menu bar's own colour. The @2x file sits beside it for Retina displays.
+  - from: build/trayTemplate.png
+    to: icons/trayTemplate.png
+  - from: build/trayTemplate@2x.png
+    to: icons/trayTemplate@2x.png
   - from: ../../helpers/tailnet/bin
     to: helpers
     filter:

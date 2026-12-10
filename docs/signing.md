@@ -19,7 +19,7 @@ They are to live in the GitHub Environment **`lazurio-app-signing`** of `Lazurio
 
   **The Owner sets the variable together with the identities**, for example to `nightly stable`. From then on a Mac build of a channel it names stops without the whole Developer ID (below).
 
-**Create the Environment with these rules before adding a secret.** GitHub creates a missing Environment by itself, without any rules, when a job names it. The `guard` job of `release.yml` therefore checks that the build's Environment exists, and that `lazurio-app-signing` has its deployment refs, before the `build` job names it (#29).
+**Create the Environment with these rules before adding a secret.** GitHub creates a missing Environment by itself, without any rules, when a job names it. The `guard` job of `release.yml` therefore checks that the build's Environment exists before the `build` job names it, and for `lazurio-app-signing` that it has a deployment policy (#29). **It checks only that a policy exists, not which refs it allows:** a custom policy of `*` passes too (#31). Check yourself that the policy allows exactly `main` and the tags `v*` before adding a secret.
 
 | Name                      | Kind     | What it is                                                                            |
 | ------------------------- | -------- | ------------------------------------------------------------------------------------- |

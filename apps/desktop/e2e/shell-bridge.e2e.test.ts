@@ -145,7 +145,8 @@ const askFromColumn = (running: ElectronApplication) =>
   });
 
 const ASK_STATE = `window.lazurio?.shell === undefined ? "no bridge" : window.lazurio.shell.getState().then((state) => ({ switcher: typeof state.switcher, panel: state.panel.open }), () => "refused")`;
-const PAGE = `({ origin: location.origin, title: document.title, bridge: typeof window.lazurio })`;
+// A loaded page's origin and title, and whether it has the app's bridge or Chat's former one.
+const PAGE = `({ origin: location.origin, title: document.title, bridge: typeof window.lazurio, chatBridge: typeof window.lazurioChat })`;
 
 describe("the shell's bridge", () => {
   it("answers the unified window's top bar alone; Chat and the panel's page have none", async () => {
@@ -157,16 +158,22 @@ describe("the shell's bridge", () => {
     // The app's own column is a local page too, but no top bar of the unified window.
     await columnPage(app);
     assert.strictEqual(await askFromColumn(app), "refused");
-    // Chat's window has its own preload, without the app's bridge.
-    assert.strictEqual(
-      await app.evaluate(async ({ session, webContents }) => {
-        const chat = webContents
+    // Chat's window, once its page has loaded, has its own preload, without either bridge.
+    let chat: unknown = null;
+    while (chat === null) {
+      chat = await app.evaluate(({ session, webContents }, script) => {
+        const page = webContents
           .getAllWebContents()
-          .find((each) => each.session === session.fromPartition("persist:lazurio-chat"));
-        return chat?.executeJavaScript(`typeof window.lazurio`, true);
-      }),
-      "undefined",
-    );
+          .find(
+            (each) =>
+              each.session === session.fromPartition("persist:lazurio-chat") &&
+              each.getURL() !== "" &&
+              !each.isLoading(),
+          );
+        return page === undefined ? null : page.executeJavaScript(script, true);
+      }, `({ bridge: typeof window.lazurio, chatBridge: typeof window.lazurioChat })`);
+    }
+    assert.deepStrictEqual(chat, { bridge: "undefined", chatBridge: "undefined" });
     // The top bar opens the right panel on the first Environment's Launchpad: loaded, at that
     // origin, without the bridge.
     await inPage(
@@ -178,6 +185,7 @@ describe("the shell's bridge", () => {
       origin: `https://${A}`,
       title: A,
       bridge: "undefined",
+      chatBridge: "undefined",
     });
     assert.deepStrictEqual(await inPage(app, "view=unified-topbar", ASK_STATE), {
       switcher: "object",
@@ -198,6 +206,7 @@ describe("the shell's bridge", () => {
       origin: `https://${B}`,
       title: B,
       bridge: "undefined",
+      chatBridge: "undefined",
     });
     // The earlier Environment's page is gone.
     assert.strictEqual(

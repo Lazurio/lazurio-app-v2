@@ -1,4 +1,4 @@
-# Lazurio App GEN4. The identity io.lazurio.app never changes (decisions 0241 and 0248): macOS
+# Unified Lazurio App. The identity io.lazurio.app never changes (decisions 0241 and 0248): macOS
 # keeps the person's Accessibility and Screen Recording permissions with it and its signing team.
 # Only a trial build for macOS (desktop-update-trial.yml) is io.lazurio.app.trial, so it never takes
 # the installed app's permissions.
@@ -56,7 +56,7 @@ mac:
   # The name Finder and the Dock show (src/shared/appName.ts). The bundle keeps the product's name
   # (Lazurio App.app), and with it the Keychain item that seals the tailnets' keys.
   extendInfo:
-    CFBundleDisplayName: Lazurio App (Alpha)
+    CFBundleDisplayName: Lazurio App
     # macOS shows it when Agent Desktop's engine first asks to control another app (Automation).
     NSAppleEventsUsageDescription: Lazurio App controls other apps for the agent while you allow it in Agent Desktop.
   hardenedRuntime: true
@@ -83,8 +83,8 @@ nsis:
   # the installed apps. The files keep the product's name: Lazurio App.exe and Uninstall Lazurio
   # App.exe. An update renames an earlier shortcut instead of adding a second one (NSIS template,
   # oldShortcutName), and the installed app keeps its one entry, keyed by appId.
-  shortcutName: Lazurio App (Alpha)
-  uninstallDisplayName: Lazurio App (Alpha)
+  shortcutName: Lazurio App
+  uninstallDisplayName: Lazurio App
 # macOS and Windows show the product's name (Lazurio App.app, Lazurio App.exe); Linux uses a
 # command-line name.
 linux:
@@ -94,4 +94,4 @@ linux:
 publish:
   provider: github
   owner: Lazurio
-  repo: lazurio-app
+  repo: lazurio-app-v2

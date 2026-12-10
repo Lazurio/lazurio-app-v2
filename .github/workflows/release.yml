@@ -40,7 +40,7 @@ jobs:
     # After CI only a green push to main of this repository, and only while that commit is still
     # main's head: the run builds github.sha, main's head, so it must be the commit CI checked.
     if: >-
-      github.repository == 'Lazurio/lazurio-app' &&
+      github.repository == 'Lazurio/lazurio-app-v2' &&
       (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) &&
       (github.event_name != 'workflow_run' ||
         (github.event.workflow_run.conclusion == 'success' &&
@@ -549,5 +549,5 @@ jobs:
             notes=(--notes-file "source/docs/release-notes/$TAG.md")
           fi
           gh release create "$TAG" release-assets/* --draft --target "$GITHUB_SHA" \
-            --title "Lazurio App (Alpha) ${TAG#v}" --generate-notes "${notes[@]}" "${prerelease[@]}"
+            --title "Lazurio App ${TAG#v}" --generate-notes "${notes[@]}" "${prerelease[@]}"
           gh release edit "$TAG" --draft=false "${latest[@]}"

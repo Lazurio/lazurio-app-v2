@@ -237,7 +237,7 @@ describe("Agent Desktop's panel in its sample states", () => {
       assert.strictEqual(await block.locator(".ad__primary").count(), 0);
       assert.deepStrictEqual(await block.locator(".ad__quiet").allInnerTexts(), [
         cs ? "Otevřít Nastavení systému" : "Open System Settings",
-        cs ? "Znovu otevřít Lazurio App (Alpha)" : "Reopen Lazurio App (Alpha)",
+        cs ? "Znovu otevřít Lazurio App" : "Reopen Lazurio App",
       ]);
       await fits();
 

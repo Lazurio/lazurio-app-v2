@@ -53,7 +53,7 @@ const DEVICE: DeviceStatus = {
 describe("statusText", () => {
   it("words the app's status line by line, without any address inside a tailnet", () => {
     const text = statusText({
-      appName: "Lazurio App (Alpha)",
+      appName: "Lazurio App",
       platform: "win32",
       logFile: "%APPDATA%\\Lazurio App\\logs\\main.log",
       status: STATUS,
@@ -63,7 +63,7 @@ describe("statusText", () => {
     assert.strictEqual(
       text,
       [
-        "Lazurio App (Alpha) 0.1.0-nightly.20261118.17 (GEN4, win32)",
+        "Lazurio App 0.1.0-nightly.20261118.17 (GEN4, win32)",
         "Copied: 2026-11-18T23:00:00.000Z",
         "Update channel: latest; update: ready 0.1.1",
         "Networks:",
@@ -132,7 +132,7 @@ describe("statusText", () => {
 
   it("names a failed update by its phase only, never by the updater's text", () => {
     const text = statusText({
-      appName: "Lazurio App (Alpha)",
+      appName: "Lazurio App",
       platform: "win32",
       logFile: "~/logs/main.log",
       status: {

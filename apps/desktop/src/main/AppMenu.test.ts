@@ -26,7 +26,7 @@ describe("AppMenu.menuTemplate", () => {
     const calls: Array<string> = [];
     const menu = menuTemplate({
       text: messages.cs.menu,
-      appName: "Lazurio App (Alpha)",
+      appName: "Lazurio App",
       platform: "win32",
       statusShown: false,
       canGoBack: true,
@@ -45,7 +45,7 @@ describe("AppMenu.menuTemplate", () => {
     for (const item of view) item.click?.();
     for (const item of menu[2]?.submenu ?? []) item.click?.();
     assert.deepStrictEqual(labels(menu[2]?.submenu ?? []), [
-      "O aplikaci Lazurio App (Alpha)",
+      "O aplikaci Lazurio App",
       "Zkontrolovat aktualizace…",
     ]);
     assert.deepStrictEqual(calls, [
@@ -70,7 +70,7 @@ describe("AppMenu.menuTemplate", () => {
   it("ticks the status item while the column shows, and gives a Mac the app's own menu first", () => {
     const menu = menuTemplate({
       text: messages.en.menu,
-      appName: "Lazurio App (Alpha)",
+      appName: "Lazurio App",
       platform: "darwin",
       statusShown: true,
       canGoBack: false,
@@ -79,7 +79,7 @@ describe("AppMenu.menuTemplate", () => {
       readyVersion: null,
       actions: actions([]),
     });
-    assert.deepStrictEqual(labels(menu), ["Lazurio App (Alpha)", "Edit", "View"]);
+    assert.deepStrictEqual(labels(menu), ["Lazurio App", "Edit", "View"]);
     // No Hide on a Mac: the window never hides while an agent works.
     assert.notInclude(
       menu.flatMap((item) => item.submenu ?? []).map((item) => item.role),
@@ -96,7 +96,7 @@ describe("AppMenu.menuTemplate", () => {
     const calls: Array<string> = [];
     const menu = menuTemplate({
       text: messages.cs.menu,
-      appName: "Lazurio App (Alpha)",
+      appName: "Lazurio App",
       platform: "linux",
       statusShown: false,
       canGoBack: false,
@@ -130,7 +130,7 @@ describe("AppMenu.menuTemplate", () => {
 
   it("offers Check for updates after About, and the ready version's restart instead", () => {
     const options = {
-      appName: "Lazurio App (Alpha)",
+      appName: "Lazurio App",
       statusShown: false,
       canGoBack: false,
       canGoForward: false,
@@ -144,7 +144,7 @@ describe("AppMenu.menuTemplate", () => {
       readyVersion: null,
     });
     assert.deepStrictEqual(labels(mac[0]?.submenu ?? []).slice(0, 2), [
-      "About Lazurio App (Alpha)",
+      "About Lazurio App",
       "Check for updates…",
     ]);
     const ready = menuTemplate({
@@ -154,7 +154,7 @@ describe("AppMenu.menuTemplate", () => {
       readyVersion: "0.1.12",
     });
     assert.deepStrictEqual(labels(ready[2]?.submenu ?? []), [
-      "O aplikaci Lazurio App (Alpha)",
+      "O aplikaci Lazurio App",
       "Restartovat a aktualizovat na 0.1.12",
     ]);
   });
@@ -201,7 +201,7 @@ describe("AppMenu.aboutDetail", () => {
     const calls: Array<string> = [];
     const withoutFlag = menuTemplate({
       text: messages.cs.menu,
-      appName: "Lazurio App (Alpha)",
+      appName: "Lazurio App",
       platform: "linux",
       statusShown: false,
       canGoBack: false,
@@ -215,7 +215,7 @@ describe("AppMenu.aboutDetail", () => {
 
     const withFlag = menuTemplate({
       text: messages.cs.menu,
-      appName: "Lazurio App (Alpha)",
+      appName: "Lazurio App",
       platform: "linux",
       statusShown: false,
       canGoBack: false,

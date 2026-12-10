@@ -13,7 +13,7 @@ describe("updateNoteOf", () => {
     assert.deepStrictEqual(updateNoteOf({ updateWaits: null, updates: ready("0.1.14") }, text), {
       version: "0.1.14",
       reason: "ready",
-      sentence: "Lazurio App 0.1.14 installs the next time Lazurio App (Alpha) starts.",
+      sentence: "Lazurio App 0.1.14 installs the next time Lazurio App starts.",
     });
   });
 

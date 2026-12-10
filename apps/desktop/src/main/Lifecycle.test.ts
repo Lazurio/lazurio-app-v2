@@ -117,11 +117,11 @@ describe("Lifecycle", () => {
     assert.deepStrictEqual(
       cs.map((item) => item.label),
       [
-        "Otevřít Lazurio App (Alpha)",
+        "Otevřít Lazurio App",
         "Stav aplikace",
         "Zkontrolovat aktualizace…",
         "Agent Desktop…",
-        "Ukončit Lazurio App (Alpha)",
+        "Ukončit Lazurio App",
       ],
     );
     for (const item of cs) item.click();
@@ -129,11 +129,11 @@ describe("Lifecycle", () => {
     assert.deepStrictEqual(
       trayMenu(messages.en.tray, actions, false).map((item) => item.label),
       [
-        "Open Lazurio App (Alpha)",
+        "Open Lazurio App",
         "App status",
         "Check for updates…",
         "Agent Desktop…",
-        "Quit Lazurio App (Alpha)",
+        "Quit Lazurio App",
       ],
     );
     // A ready update: the same item restarts into it.
@@ -157,24 +157,24 @@ describe("Lifecycle", () => {
     assert.deepStrictEqual(
       working.map((item) => item.label),
       [
-        "Otevřít Lazurio App (Alpha)",
+        "Otevřít Lazurio App",
         "Stav aplikace",
         "Zkontrolovat aktualizace…",
         "Agent Desktop…",
         "Zastavit agenta",
-        "Ukončit Lazurio App (Alpha)",
+        "Ukončit Lazurio App",
       ],
     );
     working[4]?.click();
     assert.deepStrictEqual(calls, ["stop"]);
-    assert.strictEqual(trayTooltip(messages.cs.tray, false), "Lazurio App (Alpha)");
+    assert.strictEqual(trayTooltip(messages.cs.tray, false), "Lazurio App");
     assert.strictEqual(
       trayTooltip(messages.cs.tray, true),
-      "Lazurio App (Alpha): agent pracuje na tomto počítači",
+      "Lazurio App: agent pracuje na tomto počítači",
     );
     assert.strictEqual(
       trayTooltip(messages.en.tray, true),
-      "Lazurio App (Alpha): an agent is working on this computer",
+      "Lazurio App: an agent is working on this computer",
     );
   });
 

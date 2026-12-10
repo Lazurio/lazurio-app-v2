@@ -2,7 +2,7 @@
   "name": "@lazurio/app-desktop",
   "version": "0.1.15",
   "private": true,
-  "description": "Lazurio App GEN4 for macOS and Windows",
+  "description": "Lazurio App: unified desktop app with built-in tailnet and Agent Desktop helpers",
   "license": "Elastic-2.0",
   "author": "Lazurio",
   "type": "module",

@@ -1,4 +1,3 @@
-// The name a person sees for the app in this phase, exactly as Matěj named it on 2026-11-17, in the
-// window, its texts, the shortcut and the installed apps. The files, folders, identifier and update
-// channel keep the product name Lazurio App (electron-builder.yml, productName).
-export const APP_NAME = "Lazurio App (Alpha)";
+// The product name shown to people in unified Lazurio App (decisions 0241 and 0248).
+// The legacy web-wrapper in Lazurio/lazurio-app keeps "Lazurio App (Alpha)".
+export const APP_NAME = "Lazurio App";

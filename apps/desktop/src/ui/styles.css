@@ -39,7 +39,7 @@ body {
 }
 
 /* The name above its facts: in a column of 360 px they do not fit side by side once the name is
-   Lazurio App (Alpha) and the version a nightly's. */
+   Lazurio App and the version a nightly's. */
 .shell__header {
   display: flex;
   flex-direction: column;

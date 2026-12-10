@@ -1,6 +1,6 @@
 module github.com/Lazurio/lazurio-app/helpers/tailnet
 
-go 1.27.4
+go 1.27.5
 
 tool (
 	github.com/josephspurrier/goversioninfo/cmd/goversioninfo

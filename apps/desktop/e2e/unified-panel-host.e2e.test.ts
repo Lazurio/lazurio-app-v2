@@ -2,8 +2,10 @@
 // catalog is empty, routes async `window.open("about:blank")` in-panel, shows the `Waiting` cover
 // with `WindowIpc` routing, and exposes `bubbleRoom` over `ShellBridge`.
 
-// @effect-diagnostics-next-line nodeBuiltinImport:off - HTTP request/response types for test server.
-import type * as NodeHttp from "node:http";
+// @effect-diagnostics-next-line nodeBuiltinImport:off - Switch file for fake tailnet helper.
+import * as NodeFS from "node:fs";
+// @effect-diagnostics-next-line nodeBuiltinImport:off - HTTP control server and request types.
+import * as NodeHttp from "node:http";
 // @effect-diagnostics-next-line nodeBuiltinImport:off - Local HTTPS server playing Overview & apps.
 import * as NodeHttps from "node:https";
 // @effect-diagnostics-next-line nodeBuiltinImport:off - Resolves the desktop app path on disk.
@@ -31,6 +33,8 @@ const COOKIE = "__Secure-lazurio-workspace=panel-e2e";
 const OVERVIEW_COOKIE_NAME = "__Secure-lazurio-overview";
 
 let server: NodeHttps.Server;
+let serverPort = 0;
+let flakyAllowed = true;
 let rules: ReadonlyArray<string> = [];
 let userData: string;
 let app: ElectronApplication;
@@ -46,6 +50,15 @@ const serve = (request: NodeHttp.IncomingMessage, response: NodeHttp.ServerRespo
     return;
   }
   requests.push(`${host}${path} ${request.headers.cookie ?? "-"}`);
+  if (path === "/flaky") {
+    if (!flakyAllowed) {
+      request.socket.destroy();
+      return;
+    }
+    response.writeHead(200, { "content-type": "text/html" });
+    response.end(`<!doctype html><title>Flaky</title><p>recovered</p>`);
+    return;
+  }
   if (host.startsWith("launchpad.")) {
     response.writeHead(200, {
       "content-type": "text/html",
@@ -53,6 +66,7 @@ const serve = (request: NodeHttp.IncomingMessage, response: NodeHttp.ServerRespo
     });
     response.end(`<!doctype html><title>Launchpad</title>
 <a id="broken" href="${BROKEN}">broken</a>
+<a id="flaky" href="/flaky">flaky</a>
 <script>
   window.startThenOpen = (address, delayMs = 50) => {
     const tab = window.open("about:blank", "_blank");
@@ -82,6 +96,7 @@ beforeAll(async () => {
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
   if (address === null || typeof address === "string") throw new Error("no server address");
+  serverPort = address.port;
   rules = [...HOSTS.map((host) => `MAP ${host} 127.0.0.1:${address.port}`), "MAP * ~NOTFOUND"];
   userData = temporaryUserData();
   const env = { ...process.env };
@@ -395,4 +410,151 @@ describe("unified right panel host (Round 7.2)", () => {
       }
     },
   );
+
+  it("shows Try again on an Environment panel waiting for its tailnet and reloads on F5 from the Waiting cover", async () => {
+    const control = NodeHttp.createServer((_request, response) => response.end());
+    await new Promise<void>((resolve) => control.listen(0, "127.0.0.1", resolve));
+    const controlAddress = control.address();
+    if (controlAddress === null || typeof controlAddress === "string") {
+      throw new Error("no control address");
+    }
+    const envUserData = temporaryUserData();
+    const refuse = NodePath.join(envUserData, "refuse-tunnels");
+    NodeFS.writeFileSync(refuse, "");
+    const env = { ...process.env };
+    delete env["ELECTRON_RUN_AS_NODE"];
+    const envApp = await _electron.launch({
+      args: [
+        NodePath.resolve(import.meta.dirname, ".."),
+        "--show-native-chat",
+        `--host-resolver-rules=MAP overview.example.lazurio.io 127.0.0.1:${serverPort}`,
+        "--ignore-certificate-errors",
+      ],
+      chromiumSandbox: process.env["LAZURIO_APP_E2E_OS_SANDBOX"] === "true",
+      env: {
+        ...env,
+        LAZURIO_APP_E2E: "true",
+        LAZURIO_APP_E2E_USER_DATA: envUserData,
+        LAZURIO_APP_NATIVE_CHAT: "true",
+        LAZURIO_APP_E2E_REMOTE_URL: OVERVIEW,
+        LAZURIO_APP_E2E_NODE: process.execPath,
+        LAZURIO_APP_E2E_TAILNET_HELPER: NodePath.resolve(
+          import.meta.dirname,
+          "fake-tailnet-helper.ts",
+        ),
+        LAZURIO_FAKE_RUNNING_URL: `http://127.0.0.1:${controlAddress.port}/running`,
+        LAZURIO_FAKE_UPSTREAM: `127.0.0.1:${serverPort}`,
+        LAZURIO_FAKE_REFUSE_WHILE: refuse,
+        LAZURIO_APP_DEV_TAILNETS: JSON.stringify([
+          {
+            tailnet: "e2e",
+            controlUrl: "https://headscale.e2e.lazurio.invalid",
+            hostname: "e2e-app",
+            domains: ["env-work-01.example.lazurio.io"],
+          },
+        ]),
+        LAZURIO_APP_E2E_NATIVE_CHAT_ENVIRONMENTS: JSON.stringify([
+          {
+            id: "00000000-0000-4000-8000-0000000e0002",
+            kind: "work",
+            access: "assignee",
+            baseHost: "env-work-01.example.lazurio.io",
+            apps: ["launchpad", "t3code"],
+            state: "active",
+          },
+        ]),
+      },
+    });
+    const panelUrl = () =>
+      envApp.evaluate(({ BaseWindow, session }) => {
+        const window = BaseWindow.getAllWindows().find((each) =>
+          each.contentView.children.some(
+            (child) =>
+              "webContents" in child &&
+              (child as Electron.WebContentsView).webContents
+                .getURL()
+                .includes("view=unified-topbar"),
+          ),
+        );
+        if (window === undefined) return "";
+        const chat = session.fromPartition("persist:lazurio-chat");
+        const panel = window.contentView.children
+          .filter((child): child is Electron.WebContentsView => "webContents" in child)
+          .find(
+            (view) =>
+              view.webContents.session !== session.defaultSession &&
+              view.webContents.session !== chat,
+          );
+        return panel?.webContents.getURL() ?? "";
+      });
+    try {
+      const bar = await localPage(envApp, "view=unified-topbar");
+      const mainStrip = await localPage(envApp, "view=tabs");
+      await expect
+        .poll(
+          async () =>
+            (await mainStrip.evaluate(() => window.lazurio.status())).tailnets.find(
+              (each) => each.tailnet === "e2e",
+            )?.state,
+          { timeout: 10_000 },
+        )
+        .toBe("running");
+
+      await bar.evaluate(() => window.lazurio.shell.command({ _tag: "PanelToggle" }));
+      await expect.poll(() => unifiedWaitingCount(envApp), { timeout: 10_000 }).toBe(1);
+
+      // Waiting cover on an Environment panel must show Retry ("Try again"), never Overview.
+      const waitingCover = await localPage(envApp, "problem=waiting");
+      await waitingCover.locator('main[data-waiting-step="unreachable"]').waitFor();
+      assert.strictEqual(await waitingCover.locator('[data-action="page-first"]').count(), 0);
+      const retryButton = waitingCover.locator('[data-action="page-retry"]');
+      await retryButton.waitFor({ state: "visible" });
+      assert.match(await retryButton.innerText(), /Try again|Zkusit znovu/u);
+
+      // Unblocking the tunnel and clicking Try again loads the Environment's Launchpad.
+      NodeFS.unlinkSync(refuse);
+      await retryButton.click();
+      await expect.poll(panelUrl, { timeout: 10_000 }).toBe(ENV_LAUNCHPAD);
+      await expect.poll(() => unifiedWaitingCount(envApp), { timeout: 10_000 }).toBe(0);
+
+      // A failed subpage shows the failed cover (no auto-retry); F5 on the cover reloads it.
+      flakyAllowed = false;
+      await envApp.evaluate(({ BaseWindow, session }) => {
+        const window = BaseWindow.getAllWindows().find((each) =>
+          each.contentView.children.some(
+            (child) =>
+              "webContents" in child &&
+              (child as Electron.WebContentsView).webContents
+                .getURL()
+                .includes("view=unified-topbar"),
+          ),
+        );
+        const chat = session.fromPartition("persist:lazurio-chat");
+        const panel = window?.contentView.children
+          .filter((child): child is Electron.WebContentsView => "webContents" in child)
+          .find(
+            (view) =>
+              view.webContents.session !== session.defaultSession &&
+              view.webContents.session !== chat,
+          );
+        void panel?.webContents.executeJavaScript(`document.getElementById("flaky").click()`, true);
+      });
+      await expect.poll(() => unifiedWaitingCount(envApp), { timeout: 10_000 }).toBe(1);
+
+      const failedCover = await localPage(envApp, "problem=failed");
+      await failedCover.locator('[data-action="page-retry"]').waitFor({ state: "visible" });
+      flakyAllowed = true;
+      await failedCover.locator("main h1").click();
+      await failedCover.keyboard.press("F5");
+
+      await expect.poll(panelUrl, { timeout: 10_000 }).toBe(`${ENV_LAUNCHPAD}flaky`);
+      await expect.poll(() => unifiedWaitingCount(envApp), { timeout: 10_000 }).toBe(0);
+    } finally {
+      flakyAllowed = true;
+      await envApp.close();
+      removeUserData(envUserData);
+      control.closeAllConnections();
+      await new Promise<void>((resolve) => control.close(() => resolve()));
+    }
+  });
 });

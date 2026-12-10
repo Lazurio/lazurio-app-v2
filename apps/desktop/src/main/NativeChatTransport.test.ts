@@ -39,6 +39,7 @@ import {
   generateDpopKeyPair,
   importDpopKeyPair,
   isGatewayClockSkewErrorCode,
+  isGatewayProofInvalidErrorCode,
   makeTransport,
   matchLocalThreadTitles,
   MAX_CHAT_SESSION_TTL_MS,
@@ -1694,13 +1695,19 @@ describe("NativeChatTransport", () => {
           upstream.settings.useOverridePairingGateway = false;
           upstream.settings.overridePairingGateway = undefined;
 
-          // Clock skew 401 gateway_proof_invalid and gateway_proof_clock surface structured errorCode
-          assert.isTrue(isGatewayClockSkewErrorCode("gateway_proof_invalid"));
+          // Clock skew 401 gateway_proof_clock vs generic 401 gateway_proof_invalid
           assert.isTrue(isGatewayClockSkewErrorCode("gateway_proof_clock"));
+          assert.isFalse(isGatewayClockSkewErrorCode("gateway_proof_invalid"));
           assert.isFalse(isGatewayClockSkewErrorCode("lease_inactive"));
+          assert.isTrue(isGatewayProofInvalidErrorCode("gateway_proof_invalid"));
+          assert.isFalse(isGatewayProofInvalidErrorCode("gateway_proof_clock"));
           assert.strictEqual(
             parseGatewayErrorCode('{"error":"gateway_proof_invalid"}'),
             "gateway_proof_invalid",
+          );
+          assert.strictEqual(
+            parseGatewayErrorCode('{"error":"gateway_proof_clock"}'),
+            "gateway_proof_clock",
           );
           upstream.settings.statusByPath[PAIRING_PATH] = 401;
           upstream.settings.errorCodeByPath[PAIRING_PATH] = "gateway_proof_invalid";

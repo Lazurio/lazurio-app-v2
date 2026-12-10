@@ -34,9 +34,9 @@ import {
 } from "./NativeChatSession.ts";
 import {
   generateDpopKeyPair,
+  NativeChatTransportError,
   type AuthenticatedHttpRequest,
   type AuthenticatedHttpResponse,
-  type NativeChatTransportError,
   type NativeChatWebSocket,
   type NativeChatWebSocketClose,
   type NativeChatWebSocketPayload,
@@ -700,7 +700,7 @@ describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252
   );
 
   it.effect(
-    "surfaces localized clock-skew message and retry label on HTTP (401) and WebSocket (4401) for gateway_proof_invalid",
+    "surfaces localized clock-skew message only for gateway_proof_clock, while gateway_proof_invalid re-pairs once and falls back to generic connection error",
     () =>
       Effect.gen(function* () {
         assert.strictEqual(
@@ -728,6 +728,7 @@ describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252
         );
         const { ipc, portHandlers } = makeFakeRelayIpc();
 
+        // 1. gateway_proof_clock -> HTTP 401 clock-skew + localized CZ copy + retryLabel, WS 4401 clock-skew.
         yield* Effect.scoped(
           Effect.gen(function* () {
             const relay = yield* serveNativeChatRelay({
@@ -806,6 +807,163 @@ describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252
                   (msg as { type?: unknown }).type === "close" &&
                   (msg as { code?: unknown }).code === 4401 &&
                   (msg as { reason?: unknown }).reason === "clock-skew",
+              ),
+            );
+          }),
+        );
+
+        // 2. gateway_proof_invalid: re-pairs once and succeeds if gateway recovers; if repeated,
+        //    returns a generic connection error and NEVER the clock-skew sentence.
+        const dpopKeyPair = yield* generateDpopKeyPair();
+        const { ipc: ipc2, portHandlers: portHandlers2 } = makeFakeRelayIpc();
+        let currentGrant: Option.Option<ActiveChatGrant> = Option.some({
+          target: {
+            environmentId: ENV_ID,
+            chatOrigin: "https://t3code.env-01.example.lazurio.io",
+          },
+          accessToken: Redacted.make("gen-1-token"),
+          dpopKeyPair,
+          generation: 1,
+        });
+        let connectCalls = 0;
+        let httpAttempts = 0;
+        let repeatInvalid = false;
+        const reportedRefusals: Array<{ status: 401 | 403 | 409; errorCode: string | undefined }> =
+          [];
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const relay = yield* serveNativeChatRelay({
+              catalog,
+              clockSkewMessage: messages.cs.nativeChat.clockSkew,
+              retryLabel: messages.cs.nativeChat.retry,
+              session: {
+                connect: (target) =>
+                  Effect.sync(() => {
+                    connectCalls += 1;
+                    currentGrant = Option.some({
+                      target,
+                      accessToken: Redacted.make(`gen-${connectCalls + 1}-token`),
+                      dpopKeyPair,
+                      generation: connectCalls + 1,
+                    });
+                    return {
+                      environmentId: target.environmentId,
+                      chatOrigin: target.chatOrigin,
+                      state: {
+                        phase: "connected" as const,
+                        generation: connectCalls + 1,
+                        activeThreads: [],
+                        availableThreads: [],
+                      },
+                      credentialGeneration: connectCalls + 1,
+                    };
+                  }),
+                getActiveGrant: () => Effect.sync(() => currentGrant),
+                reportUpstreamRefusal: (_envId, _gen, status, errorCode) =>
+                  Effect.sync(() => {
+                    reportedRefusals.push({ status, errorCode });
+                    currentGrant = Option.none();
+                  }),
+                onCredentialsInvalidated: () => () => {},
+              },
+              transport: {
+                requestAuthenticatedHttp: () =>
+                  Effect.sync(() => {
+                    httpAttempts += 1;
+                    if (repeatInvalid || httpAttempts === 1) {
+                      return {
+                        status: 401,
+                        contentType: "application/json",
+                        headers: { "content-type": "application/json" },
+                        body: new TextEncoder().encode('{"error":"gateway_proof_invalid"}'),
+                        gatewayErrorCode: "gateway_proof_invalid",
+                      };
+                    }
+                    return {
+                      status: 200,
+                      contentType: "application/json",
+                      headers: { "content-type": "application/json" },
+                      body: new TextEncoder().encode('{"ok":true}'),
+                    };
+                  }),
+                issueWebSocketTicketFor: (target) =>
+                  Effect.fail(
+                    new NativeChatTransportError({
+                      reason: "http-status",
+                      status: 401,
+                      url: target.chatOrigin,
+                      errorCode: "gateway_proof_invalid",
+                    }),
+                  ),
+                connectWebSocketPath: () => Effect.die(new Error("must not open WS")),
+              },
+              openExternal: async () => false,
+              ipc: ipc2,
+            });
+
+            relay.registerChatView({
+              id: 9,
+              isDestroyed: () => false,
+              send: () => {},
+            });
+
+            // 2a. Transient gateway_proof_invalid on HTTP -> wipes, re-pairs once, succeeds (200).
+            const recoveredRes = yield* Effect.promise(() =>
+              relay.handleEnvironmentHttpRequest(
+                new Request(`${ENV_ORIGIN}/.well-known/t3/environment`),
+              ),
+            );
+            assert.strictEqual(recoveredRes.status, 200);
+            assert.strictEqual(connectCalls, 1);
+            assert.strictEqual(httpAttempts, 2);
+            assert.deepStrictEqual(reportedRefusals, [
+              { status: 401, errorCode: "gateway_proof_invalid" },
+            ]);
+
+            // 2b. Repeated gateway_proof_invalid on HTTP -> generic 502 connection-failed, never clock-skew.
+            repeatInvalid = true;
+            const repeatedRes = yield* Effect.promise(() =>
+              relay.handleEnvironmentHttpRequest(
+                new Request(`${ENV_ORIGIN}/.well-known/t3/environment`),
+              ),
+            );
+            assert.strictEqual(repeatedRes.status, 502);
+            const repeatedText = yield* Effect.promise(() => repeatedRes.text());
+            assert.include(repeatedText, "connection-failed");
+            assert.notInclude(repeatedText, "clock-skew");
+            assert.notInclude(repeatedText, messages.cs.nativeChat.clockSkew);
+
+            // 2c. Repeated gateway_proof_invalid on WS ticket -> generic error, never clock-skew.
+            const socketHandler2 = portHandlers2.get(CHAT_SOCKET_OPEN_CHANNEL);
+            if (socketHandler2 === undefined) throw new Error("missing socketHandler2");
+            const invalidPort = makeFakePort();
+            socketHandler2(
+              {
+                sender: { id: 9 },
+                senderFrame: makeMainFrame("lazurio-app://shell/index.html"),
+                ports: [invalidPort.port],
+              },
+              { environmentId: ENV_ID, pathAndQuery: "/ws" },
+            );
+            yield* Effect.promise(() => invalidPort.closedPromise);
+            assert.isFalse(
+              invalidPort.fromMain.some(
+                (msg) =>
+                  typeof msg === "object" &&
+                  msg !== null &&
+                  ((msg as { message?: unknown }).message === messages.cs.nativeChat.clockSkew ||
+                    (msg as { reason?: unknown }).reason === "clock-skew"),
+              ),
+            );
+            assert.isTrue(
+              invalidPort.fromMain.some(
+                (msg) =>
+                  typeof msg === "object" &&
+                  msg !== null &&
+                  (msg as { type?: unknown }).type === "close" &&
+                  (msg as { code?: unknown }).code === 4401 &&
+                  (msg as { reason?: unknown }).reason === "ticket-failed",
               ),
             );
           }),

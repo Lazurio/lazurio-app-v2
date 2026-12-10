@@ -36,10 +36,8 @@ export const WS_VOICE_PATH = "/ws/voice";
 export const SUPPORTED_GATEWAY_VERSION = 1;
 const GATEWAY_REFUSAL_HEADER = "x-lazurio-refusal";
 const GATEWAY_ERROR_CODE_PATTERN = /^[a-z0-9_-]{1,64}$/u;
-const GATEWAY_CLOCK_SKEW_ERROR_CODES: ReadonlySet<string> = new Set([
-  "gateway_proof_clock",
-  "gateway_proof_invalid",
-]);
+const GATEWAY_PROOF_CLOCK_ERROR_CODE = "gateway_proof_clock";
+const GATEWAY_PROOF_INVALID_ERROR_CODE = "gateway_proof_invalid";
 const MAX_WS_ERROR_BODY_BYTES = 4096;
 export const ORCHESTRATION_PROTOCOL_HEADER = "x-t3-orchestration-protocol";
 export const ORCHESTRATION_PROTOCOL_VERSION = "2";
@@ -168,7 +166,10 @@ export const parseGatewayErrorCode = (
 };
 
 export const isGatewayClockSkewErrorCode = (code: string | undefined): boolean =>
-  code !== undefined && GATEWAY_CLOCK_SKEW_ERROR_CODES.has(code);
+  code === GATEWAY_PROOF_CLOCK_ERROR_CODE;
+
+export const isGatewayProofInvalidErrorCode = (code: string | undefined): boolean =>
+  code === GATEWAY_PROOF_INVALID_ERROR_CODE;
 
 // Merged T3 OAuth token-exchange answer (`POST /oauth/token`).
 const DpopTokenExchangeResponseSchema = Schema.Struct({

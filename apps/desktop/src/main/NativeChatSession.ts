@@ -2690,16 +2690,20 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
           if (wsResult._tag === "Success") {
             return yield* snapshotOf(slot);
           }
+          const afterState = yield* SubscriptionRef.get(slot.stateRef);
           // If sign-out or disconnect happened during restore, never fall through to re-pair.
+          // A 401 unauthorized (e.g. gateway_proof_invalid after a gateway restart) wipes the
+          // stale credential and falls through to one fresh re-pair below.
+          const wasRefusedUnauthorized =
+            afterState.phase === "refused" && afterState.reason === "unauthorized";
           if (
             signedOut ||
             globalSignOutEpoch !== restoreSignOutEpoch ||
-            slot.wipeEpoch !== restoreWipeEpoch
+            (slot.wipeEpoch !== restoreWipeEpoch && !wasRefusedUnauthorized)
           ) {
             return yield* wsResult.failure;
           }
-          // If the restored credential was refused with 403/409, do not re-pair in a loop.
-          const afterState = yield* SubscriptionRef.get(slot.stateRef);
+          // If the restored credential was refused with 403/409/clock-skew, do not re-pair.
           if (afterState.phase === "refused" && afterState.reason !== "unauthorized") {
             return yield* wsResult.failure;
           }

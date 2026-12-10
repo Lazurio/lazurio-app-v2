@@ -267,7 +267,7 @@ export interface TabsText {
   };
 }
 
-export interface NativeChatText {
+interface NativeChatText {
   readonly title: string;
   readonly clockSkew: string;
   readonly retry: string;

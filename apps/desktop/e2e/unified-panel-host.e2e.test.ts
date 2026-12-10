@@ -544,8 +544,24 @@ describe("unified right panel host (Round 7.2)", () => {
       const failedCover = await localPage(envApp, "problem=failed");
       await failedCover.locator('[data-action="page-retry"]').waitFor({ state: "visible" });
       flakyAllowed = true;
-      await failedCover.locator("main h1").click();
-      await failedCover.keyboard.press("F5");
+      // Send F5 as a real Electron input event (like view-navigation.e2e.test.ts) so
+      // `before-input-event` fires on the Waiting cover's webContents.
+      await envApp.evaluate(({ BaseWindow }) => {
+        const window = BaseWindow.getAllWindows().find((each) =>
+          each.contentView.children.some(
+            (child) =>
+              "webContents" in child &&
+              (child as Electron.WebContentsView).webContents
+                .getURL()
+                .includes("view=unified-topbar"),
+          ),
+        );
+        const waiting = window?.contentView.children
+          .filter((child): child is Electron.WebContentsView => "webContents" in child)
+          .find((view) => view.getVisible() && view.webContents.getURL().includes("#waiting"));
+        if (waiting === undefined) throw new Error("no visible Waiting cover in unified window");
+        waiting.webContents.sendInputEvent({ type: "keyDown", keyCode: "F5" });
+      });
 
       await expect.poll(panelUrl, { timeout: 10_000 }).toBe(`${ENV_LAUNCHPAD}flaky`);
       await expect.poll(() => unifiedWaitingCount(envApp), { timeout: 10_000 }).toBe(0);

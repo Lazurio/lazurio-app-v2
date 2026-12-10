@@ -16,7 +16,9 @@
     "build": "vp run -r build",
     "check": "pnpm check:javascript && pnpm fmt:check && pnpm lint && pnpm typecheck && pnpm knip && pnpm proto:lint && pnpm test",
     "check:javascript": "node scripts/check-no-javascript.ts",
-    "build:helpers": "node scripts/build-helpers.ts"
+    "build:helpers": "node scripts/build-helpers.ts",
+    "build:chat-bundle": "node scripts/build-chat-bundle.ts",
+    "verify:chat-bundle": "node scripts/verify-chat-bundle.ts"
   },
   "devDependencies": {
     "@bufbuild/buf": "catalog:",

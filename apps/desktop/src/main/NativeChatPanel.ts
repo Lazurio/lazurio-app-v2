@@ -7,14 +7,14 @@ import { registerIsolatedLocalView } from "./Hardening.ts";
 import { LOCAL_ENTRY } from "./LocalScheme.ts";
 import { chatViewOptions, type NativeChatBridge } from "./NativeChatView.ts";
 
-// Dedicated native window for the feature-flagged Native Chat view (`?view=native-chat`): pinned
-// strictly to `persist:lazurio-chat` via `chatViewOptions`, isolated from `persist:lazurio-remote`
-// and `defaultSession`, using `chat-preload.cjs` (only the 5 narrow Chat IPC channels).
+// Dedicated native window for the feature-flagged Lazurio Chat view: pinned strictly to
+// `persist:lazurio-chat` via `chatViewOptions`, isolated from `persist:lazurio-remote` and
+// `defaultSession`, serving the pinned Chat bundle from `dist-chat` with `chat-preload.cjs`.
 
-const NATIVE_CHAT_PAGE = `${LOCAL_ENTRY}?view=native-chat`;
-const WIDTH = 520;
-const HEIGHT = 680;
-const MIN_WIDTH = 360;
+const NATIVE_CHAT_PAGE = LOCAL_ENTRY;
+const WIDTH = 1100;
+const HEIGHT = 740;
+const MIN_WIDTH = 390;
 const MIN_HEIGHT = 420;
 const BACKGROUND = "#111318";
 

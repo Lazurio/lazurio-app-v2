@@ -100,6 +100,16 @@ import * as MacLoginItem from "./MacLoginItem.ts";
 LocalScheme.registerPrivilegesSync();
 Electron.app.enableSandbox();
 
+const decodeChatBundleLock = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(
+    Schema.Struct({
+      inlineScriptHashes: Schema.Array(
+        Schema.String.check(Schema.isPattern(/^sha256-[A-Za-z0-9+/]+={0,2}$/u)),
+      ).check(Schema.isMinLength(1)),
+    }),
+  ),
+);
+
 // The app's sign-in opens in the system's browser (AuthClient, RFC 8252).
 // The app's sign-in keeps waiting when the browser does not open; the person copies the address.
 const openInSystemBrowser = BrowserOpen.openOrOffer(
@@ -1587,10 +1597,15 @@ const program = Effect.gen(function* () {
   // partition/IPC/UI side effects occur.
   const chatCatalogNamedOrigins = new Set<string>();
   if (nativeChatEnabled) {
+    const chatBundleLockText = yield* fileSystem.readFileString(
+      path.join(appPath, "chat-bundle.lock"),
+    );
+    const chatBundleLock = yield* decodeChatBundleLock(chatBundleLockText);
     const chatSession = yield* NativeChatView.hardenChatSession();
-    yield* LocalScheme.serve(path.join(appPath, "dist-ui"), {
-      fixtures: hooks.fixtures,
+    yield* LocalScheme.serveChatBundle(path.join(appPath, "dist-chat"), {
       session: chatSession,
+      inlineScriptHashes: chatBundleLock.inlineScriptHashes,
+      fixtures: hooks.fixtures,
     });
     // Only Lazurio Auth's records (NativeChatCatalog), and the tests' own records.
     const catalog = NativeChatCatalog.makeCatalog(

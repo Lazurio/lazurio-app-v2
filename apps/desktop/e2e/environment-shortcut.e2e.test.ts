@@ -9,7 +9,7 @@ import * as HostProcess from "@lazurio/app-shared/HostProcess";
 import * as Effect from "effect/Effect";
 import { _electron, type ElectronApplication } from "playwright-core";
 
-import { columnPage, localPage } from "./local-page.ts";
+import { columnPage } from "./local-page.ts";
 import { removeUserData, temporaryUserData } from "./user-data.ts";
 
 let app: ElectronApplication | undefined;
@@ -43,21 +43,62 @@ const launch = async (nativeChat: boolean) => {
   return app;
 };
 
-const COLUMN = "lazurio-app://shell/index.html";
-const CHAT = "lazurio-app://shell/index.html?view=native-chat";
+const SHELL_ENTRY = "lazurio-app://shell/index.html";
+type TargetPage = "column" | "chat";
 
-// Sends Cmd/Ctrl+Shift and a key to the page at `address`, as a person types it there, and gives
-// the keys its page saw.
+const waitForChatPage = (running: ElectronApplication) =>
+  running.evaluate(async ({ app: electronApp, session, webContents }) => {
+    const chatSession = session.fromPartition("persist:lazurio-chat");
+    const findChat = () =>
+      webContents
+        .getAllWebContents()
+        .find((each) => !each.isDestroyed() && each.session === chatSession);
+    const chat =
+      findChat() ??
+      (await new Promise<Electron.WebContents>((resolve) => {
+        const onCreated = (_event: Electron.Event, contents: Electron.WebContents) => {
+          if (!contents.isDestroyed() && contents.session === chatSession) {
+            electronApp.off("web-contents-created", onCreated);
+            resolve(contents);
+          }
+        };
+        electronApp.on("web-contents-created", onCreated);
+      }));
+    if (chat.isLoading() || !chat.getURL().startsWith("lazurio-app://shell/index.html")) {
+      await new Promise<void>((resolve) => {
+        const onFinish = () => {
+          if (chat.getURL().startsWith("lazurio-app://shell/index.html")) {
+            chat.off("did-finish-load", onFinish);
+            resolve();
+          }
+        };
+        chat.on("did-finish-load", onFinish);
+      });
+    }
+    return { id: chat.id, url: chat.getURL() };
+  });
+
+// Sends Cmd/Ctrl+Shift and a key to the page identified by both its Electron session and URL, as a
+// person types it there, and gives the keys its page saw.
 const typedIn = (
   running: ElectronApplication,
-  address: string,
+  target: TargetPage,
   keyCode: string,
   command: "control" | "meta",
 ) =>
   running.evaluate(
-    async ({ webContents }, [wanted, key, modifier]) => {
-      const page = webContents.getAllWebContents().find((each) => each.getURL() === wanted);
-      if (page === undefined) throw new Error(`no page ${wanted}`);
+    async ({ session, webContents }, [kind, entry, key, modifier]) => {
+      const expectedSession =
+        kind === "chat" ? session.fromPartition("persist:lazurio-chat") : session.defaultSession;
+      const page = webContents
+        .getAllWebContents()
+        .find(
+          (each) =>
+            !each.isDestroyed() &&
+            each.session === expectedSession &&
+            (kind === "chat" ? each.getURL().startsWith(entry) : each.getURL() === entry),
+        );
+      if (page === undefined) throw new Error(`no ${kind} page at ${entry}`);
       await page.executeJavaScript(
         `window.seenKeys = []; window.addEventListener("keydown", (event) => window.seenKeys.push(event.code), true);`,
         true,
@@ -71,7 +112,7 @@ const typedIn = (
         true,
       )) as ReadonlyArray<string>;
     },
-    [address, keyCode, command] as const,
+    [target, SHELL_ENTRY, keyCode, command] as const,
   );
 
 const withCommandKey = (body: (command: "control" | "meta") => Promise<void>) =>
@@ -98,9 +139,10 @@ describe("the Environment switcher's shortcut", () => {
     withCommandKey(async (command) => {
       const running = await launch(true);
       await columnPage(running);
-      await localPage(running, "view=native-chat");
-      assert.notInclude(await typedIn(running, CHAT, "E", command), "KeyE");
-      assert.notInclude(await typedIn(running, COLUMN, "E", command), "KeyE");
+      const chat = await waitForChatPage(running);
+      assert.isTrue(chat.url.startsWith(SHELL_ENTRY));
+      assert.notInclude(await typedIn(running, "chat", "E", command), "KeyE");
+      assert.notInclude(await typedIn(running, "column", "E", command), "KeyE");
       // The first opens the switcher's dialog, the second closes it.
       await loggedTimes(running, "Environment switcher closed", 1);
       assert.strictEqual(logged("Environment switcher opened"), 1);
@@ -112,7 +154,7 @@ describe("the Environment switcher's shortcut", () => {
     withCommandKey(async (command) => {
       const running = await launch(false);
       await columnPage(running);
-      assert.include(await typedIn(running, COLUMN, "E", command), "KeyE");
+      assert.include(await typedIn(running, "column", "E", command), "KeyE");
       assert.strictEqual(logged("Environment switcher opened"), 0);
     }),
   );

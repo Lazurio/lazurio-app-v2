@@ -17,7 +17,12 @@ import {
   windowOpenOf,
 } from "./Navigation.ts";
 import { popUp } from "./ContextMenu.ts";
-import { asksForMicrophone, mayWriteClipboard } from "./PagePermissions.ts";
+import {
+  asksForMicrophone,
+  mayUseMicrophone,
+  mayWriteClipboard,
+  mediaTypesOf,
+} from "./PagePermissions.ts";
 
 // Pages hold no power (decision 0248): every permission is refused but the clipboard's one write
 // (PagePermissions.ts), a page opens no window of its own, only a tab, every frame stays on what its
@@ -141,30 +146,45 @@ const sinceInput = (contents: Electron.WebContents): number | undefined => {
   return last === undefined ? undefined : performance.now() - last;
 };
 
-// A remote session also tells whose page asked for the microphone (PagePermissions.ts): the request
-// is refused all the same.
+export interface HardenOptions {
+  // A remote session also tells whose page asked for the microphone in vain (PagePermissions.ts).
+  readonly microphoneRefused?: (contents: Electron.WebContents) => void;
+  // Only Chat's own session, persist:lazurio-chat: its bundle may dictate (mayUseMicrophone).
+  readonly chatMicrophone?: boolean;
+}
+
 export const hardenSession = (
   session: Electron.Session,
-  microphoneRefused?: (contents: Electron.WebContents) => void,
+  options: HardenOptions = {},
 ): Effect.Effect<void> =>
   Effect.sync(() => {
+    const microphone = (
+      permission: string,
+      details: object,
+      page: { readonly address: string | undefined; readonly isMainFrame: boolean },
+    ) =>
+      options.chatMicrophone === true && mayUseMicrophone(permission, mediaTypesOf(details), page);
     session.setPermissionRequestHandler((contents, permission, callback, details) => {
       const address = "requestingUrl" in details ? details.requestingUrl : undefined;
       const isMainFrame = "isMainFrame" in details && details.isMainFrame;
-      callback(
-        mayWriteClipboard(permission, { address, isMainFrame, sinceInput: sinceInput(contents) }),
-      );
-      if (microphoneRefused !== undefined && asksForMicrophone(permission, details)) {
-        microphoneRefused(contents);
+      const granted =
+        mayWriteClipboard(permission, { address, isMainFrame, sinceInput: sinceInput(contents) }) ||
+        microphone(permission, details, { address, isMainFrame });
+      callback(granted);
+      if (!granted && options.microphoneRefused !== undefined) {
+        if (asksForMicrophone(permission, details)) options.microphoneRefused(contents);
       }
     });
-    session.setPermissionCheckHandler((contents, permission, requestingOrigin, details) =>
-      mayWriteClipboard(permission, {
-        address: details.requestingUrl ?? requestingOrigin,
-        isMainFrame: details.isMainFrame,
-        sinceInput: contents === null ? undefined : sinceInput(contents),
-      }),
-    );
+    session.setPermissionCheckHandler((contents, permission, requestingOrigin, details) => {
+      const address = details.requestingUrl ?? requestingOrigin;
+      return (
+        mayWriteClipboard(permission, {
+          address,
+          isMainFrame: details.isMainFrame,
+          sinceInput: contents === null ? undefined : sinceInput(contents),
+        }) || microphone(permission, details, { address, isMainFrame: details.isMainFrame })
+      );
+    });
     session.setDevicePermissionHandler(() => false);
     session.setDisplayMediaRequestHandler((_request, callback) => callback({}));
   });

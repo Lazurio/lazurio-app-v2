@@ -167,13 +167,13 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
       active.waiting = waiting;
       window.contentView.addChildView(waiting);
       raiseTopbar();
+      layout();
     }
     const waiting = active.waiting;
     if (active.coverLoaded === want) {
       if (!window.contentView.children.includes(waiting)) {
         window.contentView.addChildView(waiting);
       }
-      // Show before applying panel bounds so Chromium syncs a non-zero viewport on Linux/Aura.
       waiting.setVisible(true);
       active.view.setVisible(false);
       raiseTopbar();
@@ -280,9 +280,7 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
       chatView?.setBounds(bounds.chat);
       if (Option.isSome(panel) && bounds.panel !== undefined) {
         panel.value.view.setBounds(bounds.panel);
-        if (panel.value.waiting?.getVisible() === true) {
-          panel.value.waiting.setBounds(bounds.panel);
-        }
+        panel.value.waiting?.setBounds(bounds.panel);
       }
     };
     // Inside the 0248 frame the views stand FRAME_WIDTH from each edge.

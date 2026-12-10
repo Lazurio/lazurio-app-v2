@@ -1094,11 +1094,7 @@ export const serveNativeChatRelay = Effect.fn("NativeChatRelay.serve")(function*
               if (closeInfo.code === 4401 || closeInfo.code === 4403 || closeInfo.code === 4409) {
                 const status = closeInfo.code === 4401 ? 401 : closeInfo.code === 4403 ? 403 : 409;
                 void run(
-                  options.session.reportUpstreamRefusal(
-                    environmentId,
-                    grant.value.generation,
-                    status,
-                  ),
+                  options.session.reportUpstreamRefusal(environmentId, grant.generation, status),
                 );
               }
               teardown(closeInfo.code, closeInfo.reason, closeInfo.code === 1000);

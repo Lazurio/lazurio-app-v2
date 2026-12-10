@@ -623,17 +623,18 @@ describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252
     "surfaces unsupported-gateway on both HTTP proxy (502) and WebSocket relay (4426) with zero fallback",
     () =>
       Effect.gen(function* () {
-        const catalog = makeCatalog();
-        catalog.replace([
-          {
-            environmentId: ENV_ID,
-            name: "Alpha Workspace",
-            kind: "work",
-            chatOrigin: "https://t3code.env-01.example.lazurio.io",
-            organizationId: "org-alpha",
-            organizationName: "Alpha",
-          },
-        ]);
+        const catalog = makeCatalog(
+          [
+            {
+              id: ENV_ID,
+              kind: "work",
+              baseHost: "env-01.example.lazurio.io",
+              apps: ["launchpad", "t3code"],
+              state: "active",
+            },
+          ],
+          () => ({ name: "Alpha Workspace", organization: "Alpha" }),
+        );
         const { ipc, portHandlers } = makeFakeRelayIpc();
 
         yield* Effect.scoped(
@@ -648,7 +649,7 @@ describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252
                       detail: "unsupported-gateway",
                     }),
                   ),
-                getActiveGrant: () => Effect.succeed(Option.none()),
+                getActiveGrant: () => Effect.succeedNone,
                 reportUpstreamRefusal: () => Effect.void,
                 onCredentialsInvalidated: () => () => {},
               },
@@ -690,7 +691,7 @@ describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252
             );
             yield* Effect.promise(() => fakePort.closedPromise);
             assert.isTrue(
-              fakePort.outbound.some(
+              fakePort.fromMain.some(
                 (msg) =>
                   typeof msg === "object" &&
                   msg !== null &&

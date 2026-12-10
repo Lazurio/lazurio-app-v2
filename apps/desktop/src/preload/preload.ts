@@ -34,12 +34,16 @@ import {
   SHOW_UPDATES_CHANNEL,
   STATUS_CHANGED_CHANNEL,
   STATUS_CHANNEL,
+  SHELL_COMMAND_CHANNEL,
+  SHELL_STATE_CHANGED_CHANNEL,
+  SHELL_STATE_CHANNEL,
   TAB_COMMAND_CHANNEL,
   TABS_CHANGED_CHANNEL,
   TABS_CHANNEL,
   type AppStatus,
   type DeviceStatus,
   type LazurioBridge,
+  type ShellView,
   type TabsView,
 } from "../shared/bridge.ts";
 
@@ -166,6 +170,19 @@ const bridge: LazurioBridge = {
     },
     command: async (command) => {
       await Electron.ipcRenderer.invoke(TAB_COMMAND_CHANNEL, command);
+    },
+  },
+  shell: {
+    getState: () => Electron.ipcRenderer.invoke(SHELL_STATE_CHANNEL) as Promise<ShellView>,
+    subscribe: (listener) => {
+      const receive = (_event: Electron.IpcRendererEvent, view: ShellView) => listener(view);
+      Electron.ipcRenderer.on(SHELL_STATE_CHANGED_CHANNEL, receive);
+      return () => {
+        Electron.ipcRenderer.removeListener(SHELL_STATE_CHANGED_CHANNEL, receive);
+      };
+    },
+    command: async (command) => {
+      await Electron.ipcRenderer.invoke(SHELL_COMMAND_CHANNEL, command);
     },
   },
 };

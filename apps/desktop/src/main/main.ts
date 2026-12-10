@@ -54,6 +54,7 @@ import * as ElectronUpdater from "./ElectronUpdater.ts";
 import * as EnvironmentShortcut from "./EnvironmentShortcut.ts";
 import * as EnvironmentSwitcher from "./EnvironmentSwitcher.ts";
 import * as Hardening from "./Hardening.ts";
+import * as ShellBridge from "./ShellBridge.ts";
 import { withAppToken } from "./UserAgent.ts";
 import * as KeystoreCheck from "./KeystoreCheck.ts";
 import * as Helpers from "./Helpers.ts";
@@ -910,7 +911,8 @@ const program = Effect.gen(function* () {
   let chatCatalog = Option.none<NativeChatCatalog.NativeChatCatalog>();
   let chatRelay = Option.none<NativeChatRelay.NativeChatRelay>();
   // The jump to an Environment (EnvironmentShortcut.ts), with Native Chat: it picks Chat's
-  // Environment from its catalog. The switcher has no window yet (round 6): its dialog is logged.
+  // Environment from its catalog, and the unified window's top bar draws it (ShellBridge.ts).
+  let environmentSwitcher = Option.none<EnvironmentSwitcher.EnvironmentSwitcher>();
   if (nativeChatEnabled) {
     const switcher = yield* EnvironmentSwitcher.make(() =>
       Option.match(chatCatalog, {
@@ -927,6 +929,7 @@ const program = Effect.gen(function* () {
           ),
       }),
     );
+    environmentSwitcher = Option.some(switcher);
     const run = Effect.runForkWith(yield* Effect.context<never>());
     yield* EnvironmentShortcut.catchSwitcherShortcut(
       (yield* HostProcess.Platform) === "darwin",
@@ -1637,6 +1640,22 @@ const program = Effect.gen(function* () {
       fixtures: hooks.fixtures,
       proxyEnvironmentRequest: relay.handleEnvironmentHttpRequest,
     });
+    // The unified window's top bar and the main process: the switcher and the right panel.
+    const shellBridge = yield* Option.match(environmentSwitcher, {
+      onNone: () => Effect.succeedNone,
+      onSome: (switcher) =>
+        Effect.asSome(
+          ShellBridge.serve({
+            switcher,
+            panelOpen: () =>
+              Option.match(nativeChatPanel, {
+                onNone: () => false,
+                onSome: (panel) => panel.panelOpen(),
+              }),
+            togglePanel: () => Option.map(nativeChatPanel, (panel) => panel.togglePanel()),
+          }),
+        ),
+    });
     nativeChatPanel = Option.some(
       yield* NativeChatPanel.make({
         preloadPath: path.join(appPath, "dist-electron", "chat-preload.cjs"),
@@ -1644,27 +1663,58 @@ const program = Effect.gen(function* () {
         title: messages[localeOf(Electron.app.getLocale())].nativeChat.title,
         parent: () => mainWindow,
         relay,
-        // The Launchpad of the catalog's first Environment, until the switcher picks one (round 6).
+        // The Launchpad of the Environment the switcher picked, else of the catalog's first.
         panelPage: () =>
           Effect.runPromiseWith(panelServices)(
             Effect.gen(function* () {
-              const first = catalog.listAvailable()[0];
-              if (first === undefined || Option.isNone(panelSessions)) return Option.none();
-              const address = catalog.launchpadOf(first.environmentId);
+              const picked = yield* Option.match(environmentSwitcher, {
+                onNone: () => Effect.succeedNone,
+                onSome: (switcher) => Effect.map(switcher.state, (state) => state.current),
+              });
+              const environmentId = Option.orElse(picked, () =>
+                Option.map(
+                  Option.fromUndefinedOr(catalog.listAvailable()[0]),
+                  (first) => first.environmentId,
+                ),
+              );
+              if (Option.isNone(environmentId) || Option.isNone(panelSessions)) {
+                return Option.none();
+              }
+              const address = catalog.launchpadOf(environmentId.value);
               if (Option.isNone(address)) return Option.none();
               const session = yield* panelSessions.value.sessionFor({
-                environmentId: first.environmentId,
+                environmentId: environmentId.value,
                 access: "unknown",
               });
               return Option.some({ session, address: `${address.value}/` });
             }),
           ),
+        topbarCreated: (contents) =>
+          Option.map(shellBridge, (bridge) => bridge.registerTopbar(contents)),
+        panelChanged: () => Option.map(shellBridge, (bridge) => bridge.changed()),
         panelFailed: (cause) =>
           Effect.runForkWith(panelServices)(
             Effect.logWarning("The right panel's page could not be had", { cause: String(cause) }),
           ),
       }),
     );
+    // Another Environment chosen: the right panel follows it, shown or opening, never the earlier.
+    if (Option.isSome(environmentSwitcher)) {
+      const switcher = environmentSwitcher.value;
+      let chosen = Option.none<string>();
+      const followChoice = () =>
+        Effect.runForkWith(panelServices)(
+          Effect.map(switcher.state, (state) => {
+            if (Option.getOrNull(state.current) === Option.getOrNull(chosen)) return;
+            chosen = state.current;
+            Option.map(nativeChatPanel, (panel) => panel.environmentChanged());
+          }),
+        );
+      yield* Effect.acquireRelease(
+        Effect.sync(() => switcher.onChange(followChoice)),
+        (stop) => Effect.sync(stop),
+      );
+    }
   }
   // The app ends only when it quits: Quit in the tray, Cmd+Q on a Mac, a session that ends, or
   // opening the window failing. Closing the window hides it (Lifecycle.closeStep), so the app and

@@ -1,6 +1,8 @@
 import { assert, describe, it } from "@effect/vitest";
 
-import { makePanelRequests } from "./PanelRequests.ts";
+import * as Option from "effect/Option";
+
+import { makePanelOpenings, makePanelRequests } from "./PanelRequests.ts";
 
 describe("the right panel's openings", () => {
   it("lets a request show its page once it has it", () => {
@@ -53,5 +55,96 @@ describe("the right panel's openings", () => {
     const after = requests.toggle() ?? -1;
     assert.isFalse(requests.settle(before));
     assert.isTrue(requests.settle(after));
+  });
+
+  it("says whether a request waits", () => {
+    const requests = makePanelRequests();
+    assert.isFalse(requests.waiting());
+    const id = requests.toggle() ?? -1;
+    assert.isTrue(requests.waiting());
+    requests.settle(id);
+    assert.isFalse(requests.waiting());
+  });
+});
+
+// A panel whose pages answer when the test says: each ask holds the Environment chosen at the time.
+const heldPanel = () => {
+  let chosen = "A";
+  let shown: string | undefined;
+  const asked: Array<{
+    readonly environment: string;
+    readonly answer: () => Promise<void>;
+  }> = [];
+  const showings: Array<string> = [];
+  const openings = makePanelOpenings<string>({
+    shown: () => shown !== undefined,
+    page: () => {
+      const environment = chosen;
+      const { promise, resolve } = Promise.withResolvers<Option.Option<string>>();
+      asked.push({
+        environment,
+        // Answers, then lets the panel's own reaction to the answer run first.
+        answer: async () => {
+          resolve(Option.some(environment));
+          await promise;
+        },
+      });
+      return promise;
+    },
+    starting: () => undefined,
+    show: (page) => {
+      shown = page;
+      showings.push(page);
+    },
+    close: () => {
+      shown = undefined;
+    },
+    failed: () => undefined,
+  });
+  return {
+    openings,
+    choose: (environment: string) => {
+      chosen = environment;
+      openings.environmentChanged();
+    },
+    asked: (environment: string) => asked.find((each) => each.environment === environment),
+    shown: () => shown,
+    showings,
+  };
+};
+
+describe("the right panel when another Environment is chosen while it opens", () => {
+  it.each([
+    { order: "B's page answers first, A's after it", first: "B", second: "A" },
+    { order: "A's page answers first, B's after it", first: "A", second: "B" },
+  ])("shows only B's page when $order", async ({ first, second }) => {
+    const panel = heldPanel();
+    panel.openings.toggle();
+    // A's page is being had when the person chooses B.
+    assert.isDefined(panel.asked("A"));
+    panel.choose("B");
+    assert.isDefined(panel.asked("B"));
+    await panel.asked(first)?.answer();
+    await panel.asked(second)?.answer();
+    assert.strictEqual(panel.shown(), "B");
+    assert.deepStrictEqual(panel.showings, ["B"]);
+  });
+
+  it("opens again on B when the panel showed A", async () => {
+    const panel = heldPanel();
+    panel.openings.toggle();
+    await panel.asked("A")?.answer();
+    assert.strictEqual(panel.shown(), "A");
+    panel.choose("B");
+    assert.isUndefined(panel.shown());
+    await panel.asked("B")?.answer();
+    assert.deepStrictEqual(panel.showings, ["A", "B"]);
+  });
+
+  it("stays closed on B when the panel was closed", () => {
+    const panel = heldPanel();
+    panel.choose("B");
+    assert.isUndefined(panel.asked("B"));
+    assert.isUndefined(panel.shown());
   });
 });

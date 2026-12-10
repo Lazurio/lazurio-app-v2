@@ -10,7 +10,7 @@ import { LOCAL_ENTRY } from "./LocalScheme.ts";
 import { localViewOptions } from "./MainWindow.ts";
 import type { NativeChatRelay } from "./NativeChatRelay.ts";
 import { chatViewOptions } from "./NativeChatView.ts";
-import { makePanelRequests } from "./PanelRequests.ts";
+import { makePanelOpenings } from "./PanelRequests.ts";
 import { roomView, takeBubble } from "./StripBubbles.ts";
 import { panelViewOptions } from "./PanelSessions.ts";
 import { TOPBAR_HEIGHT, unifiedLayout } from "./UnifiedLayout.ts";
@@ -47,14 +47,21 @@ export interface NativeChatPanelOptions {
   readonly panelPage: () => Promise<Option.Option<PanelPage>>;
   // The panel's page could not be had: the panel stays closed, and the app logs why.
   readonly panelFailed: (cause: unknown) => void;
+  // The top bar's page, which alone may ask the shell's bridge (ShellBridge.ts), and the panel
+  // having opened or closed.
+  readonly topbarCreated: (contents: Electron.WebContents) => void;
+  readonly panelChanged: () => void;
 }
 
 export interface NativeChatPanel {
   readonly open: () => void;
+  readonly panelOpen: () => boolean;
   readonly removeMenu: () => void;
   readonly visible: () => boolean;
   // Opens the right panel beside Chat, or closes it; opens the window first.
   readonly togglePanel: () => void;
+  // The person chose another Environment: a panel shown or opening closes, and opens again on it.
+  readonly environmentChanged: () => void;
 }
 
 export const make = Effect.fn("NativeChatPanel.make")(function* (options: NativeChatPanelOptions) {
@@ -67,7 +74,6 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
   }>();
   // The right panel's view while it shows, and its openings whose page is being had.
   let panel = Option.none<Electron.WebContentsView>();
-  const requests = makePanelRequests();
   const closePanel = () => {
     if (Option.isNone(panel)) return;
     const view = panel.value;
@@ -77,6 +83,7 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
       current.value.layout();
     }
     if (!view.webContents.isDestroyed()) view.webContents.close();
+    options.panelChanged();
   };
 
   const close = () => {
@@ -124,6 +131,7 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
     const topbar = new Electron.WebContentsView(localViewOptions(options.shellPreloadPath));
     topbar.setBackgroundColor("#00000000");
     registerView(topbar.webContents, "Local");
+    options.topbarCreated(topbar.webContents);
     window.contentView.addChildView(view);
     window.contentView.addChildView(topbar);
     const raiseTopbar = () => window.contentView.addChildView(topbar);
@@ -162,7 +170,7 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
       // The panel's page goes with the window, as Chat and the top bar do.
       const shown = Option.toArray(panel);
       panel = Option.none();
-      requests.reset();
+      openings.reset();
       for (const each of [view, topbar, ...shown]) {
         if (!each.webContents.isDestroyed()) each.webContents.close();
       }
@@ -191,34 +199,35 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
     !current.value.window.isMinimized();
 
   // A page of Lazurio in the panel session of its Environment, over Chat's right side when the
-  // window is narrow (UnifiedLayout.ts); a second toggle closes it.
-  const togglePanel: NativeChatPanel["togglePanel"] = () => {
-    if (Option.isSome(panel)) return closePanel();
-    // A toggle while the page is being had calls the opening off (PanelRequests.ts).
-    const id = requests.toggle();
-    if (id === undefined) return;
-    open();
-    void options.panelPage().then(
-      (page) => {
-        if (!requests.settle(id)) return;
-        if (Option.isNone(page) || Option.isNone(current) || current.value.window.isDestroyed())
-          return;
-        if (Option.isSome(panel)) return;
-        const view = new Electron.WebContentsView(panelViewOptions(page.value.session));
-        view.setBackgroundColor(BACKGROUND);
-        registerView(view.webContents, "Lazurio");
-        panel = Option.some(view);
-        current.value.window.contentView.addChildView(view);
-        current.value.raiseTopbar();
-        current.value.layout();
-        void view.webContents.loadURL(page.value.address);
-      },
-      (cause: unknown) => {
-        requests.fail(id);
-        options.panelFailed(cause);
-      },
-    );
-  };
+  // window is narrow (UnifiedLayout.ts); a second toggle closes it (PanelRequests.ts).
+  const openings = makePanelOpenings({
+    shown: () => Option.isSome(panel),
+    page: options.panelPage,
+    starting: () => open(),
+    show: (page) => {
+      if (Option.isNone(current) || current.value.window.isDestroyed()) return;
+      const view = new Electron.WebContentsView(panelViewOptions(page.session));
+      view.setBackgroundColor(BACKGROUND);
+      registerView(view.webContents, "Lazurio");
+      panel = Option.some(view);
+      current.value.window.contentView.addChildView(view);
+      current.value.raiseTopbar();
+      current.value.layout();
+      options.panelChanged();
+      void view.webContents.loadURL(page.address);
+    },
+    close: () => closePanel(),
+    failed: options.panelFailed,
+  });
 
-  return { open, removeMenu, visible, togglePanel } satisfies NativeChatPanel;
+  const panelOpen = () => Option.isSome(panel);
+
+  return {
+    open,
+    panelOpen,
+    removeMenu,
+    visible,
+    togglePanel: openings.toggle,
+    environmentChanged: openings.environmentChanged,
+  } satisfies NativeChatPanel;
 });

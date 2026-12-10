@@ -931,11 +931,7 @@ describe("NativeChatTransport", () => {
               archivedThreads: [],
               projects: [],
             });
-            const manyThreads = yield* transport.listThreads(
-              TARGET,
-              grant.accessToken,
-              reimported,
-            );
+            const manyThreads = yield* transport.listThreads(TARGET, grant.accessToken, reimported);
             assert.strictEqual(manyThreads.threads.length, 125);
             assert.deepStrictEqual(manyThreads.threads[0], {
               threadId: "thread-125",

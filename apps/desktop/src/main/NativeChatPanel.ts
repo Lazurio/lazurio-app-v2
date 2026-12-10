@@ -5,7 +5,7 @@ import * as Electron from "electron";
 
 import { registerIsolatedLocalView } from "./Hardening.ts";
 import { LOCAL_ENTRY } from "./LocalScheme.ts";
-import { chatViewOptions, type NativeChatBridge } from "./NativeChatView.ts";
+import { chatViewOptions } from "./NativeChatView.ts";
 
 // Dedicated native window for the feature-flagged Lazurio Chat view: pinned strictly to
 // `persist:lazurio-chat` via `chatViewOptions`, isolated from `persist:lazurio-remote` and
@@ -22,7 +22,6 @@ export interface NativeChatPanelOptions {
   readonly preloadPath: string;
   readonly title: string;
   readonly parent: () => Option.Option<Electron.BaseWindow>;
-  readonly bridge: NativeChatBridge;
 }
 
 export interface NativeChatPanel {
@@ -32,23 +31,19 @@ export interface NativeChatPanel {
 }
 
 export const make = Effect.fn("NativeChatPanel.make")(function* (options: NativeChatPanelOptions) {
-  let current = Option.none<{
-    readonly window: Electron.BaseWindow;
-    readonly webContentsId: number;
-  }>();
+  let current = Option.none<Electron.BaseWindow>();
 
   const close = () => {
-    if (Option.isSome(current)) {
-      options.bridge.unregisterChatView(current.value.webContentsId);
-      if (!current.value.window.isDestroyed()) current.value.window.destroy();
+    if (Option.isSome(current) && !current.value.isDestroyed()) {
+      current.value.destroy();
     }
     current = Option.none();
   };
   yield* Effect.addFinalizer(() => Effect.sync(close));
 
   const open: NativeChatPanel["open"] = () => {
-    if (Option.isSome(current) && !current.value.window.isDestroyed()) {
-      const { window } = current.value;
+    if (Option.isSome(current) && !current.value.isDestroyed()) {
+      const window = current.value;
       if (window.isMinimized()) window.restore();
       window.show();
       window.focus();
@@ -69,13 +64,6 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
     const view = new Electron.WebContentsView(chatViewOptions(options.preloadPath));
     view.setBackgroundColor(BACKGROUND);
     registerIsolatedLocalView(view.webContents);
-    const webContentsId = view.webContents.id;
-    options.bridge.registerChatView(webContentsId);
-
-    const unregister = () => {
-      options.bridge.unregisterChatView(webContentsId);
-    };
-    view.webContents.once("destroyed", unregister);
 
     window.contentView.addChildView(view);
     const layout = () => {
@@ -85,11 +73,10 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
     layout();
     window.contentView.on("bounds-changed", layout);
     window.on("closed", () => {
-      unregister();
       if (!view.webContents.isDestroyed()) view.webContents.close();
       current = Option.none();
     });
-    current = Option.some({ window, webContentsId });
+    current = Option.some(window);
     view.webContents.once("did-finish-load", () => {
       if (window.isDestroyed()) return;
       window.show();
@@ -99,16 +86,16 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
   };
 
   const removeMenu = () => {
-    if (Option.isSome(current) && !current.value.window.isDestroyed()) {
-      current.value.window.removeMenu();
+    if (Option.isSome(current) && !current.value.isDestroyed()) {
+      current.value.removeMenu();
     }
   };
 
   const visible = () =>
     Option.isSome(current) &&
-    !current.value.window.isDestroyed() &&
-    current.value.window.isVisible() &&
-    !current.value.window.isMinimized();
+    !current.value.isDestroyed() &&
+    current.value.isVisible() &&
+    !current.value.isMinimized();
 
   return { open, removeMenu, visible } satisfies NativeChatPanel;
 });

@@ -239,10 +239,17 @@ const processState = () => {
     `its processes:\n${tree || "(none, or not listed)"}`,
   ].join("\n");
 };
+// The quit's steps the app wrote (main.ts, quitStep): none means the quit never reached the app.
+const quitSteps = () => {
+  const file = NodePath.join(userData, "e2e-restarts");
+  return NodeFS.existsSync(file) ? NodeFS.readFileSync(file, "utf8") : "(no quit step written)\n";
+};
 afterEach((context) => {
   if (context.task.result?.state !== "fail") return;
   const last = output.join("").split("\n").slice(-60).join("\n");
-  process.stderr.write(`sign-out-unanswered stopped at: ${step}\n${processState()}\n${last}\n`);
+  process.stderr.write(
+    `sign-out-unanswered stopped at: ${step}\n${processState()}\nquit steps:\n${quitSteps()}${last}\n`,
+  );
 });
 
 describe("Lazurio App GEN4's sign-out while Lazurio Auth does not answer", () => {

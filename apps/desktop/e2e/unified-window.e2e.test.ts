@@ -1,0 +1,168 @@
+// End-to-end: the unified window of Native Chat's flag (round 6, docs/prototype/unified-window): the
+// top bar, a local page of the app in defaultSession; Chat in persist:lazurio-chat; and the right
+// panel, opened and closed from the menu, in an Environment's panel session beside Chat, or over
+// Chat's right side in a narrow window (UnifiedLayout.ts).
+// @effect-diagnostics-next-line nodeBuiltinImport:off - The test resolves the app's path.
+import * as NodePath from "node:path";
+
+import { afterAll, assert, describe, it } from "@effect/vitest";
+import { _electron, type ElectronApplication } from "playwright-core";
+
+import { removeUserData, temporaryUserData } from "./user-data.ts";
+
+const ENVIRONMENT = "00000000-0000-4000-8000-0000000e0001";
+let app: ElectronApplication | undefined;
+let userData: string | undefined;
+
+afterAll(async () => {
+  await app?.close();
+  if (userData !== undefined) removeUserData(userData);
+});
+
+// The unified window's views as the main process holds them: each one's address, session and
+// bounds, the window's content size, and whether the panel shows.
+const views = (running: ElectronApplication) =>
+  running.evaluate(({ BaseWindow, session }) => {
+    const window = BaseWindow.getAllWindows().find((each) =>
+      each.contentView.children.some(
+        (child) =>
+          "webContents" in child &&
+          (child as Electron.WebContentsView).webContents.getURL().includes("view=unified-topbar"),
+      ),
+    );
+    if (window === undefined) return null;
+    const chat = session.fromPartition("persist:lazurio-chat");
+    return {
+      size: window.contentView.getBounds(),
+      views: window.contentView.children
+        .filter((child): child is Electron.WebContentsView => "webContents" in child)
+        .map((view) => {
+          const contents = view.webContents;
+          const kind =
+            contents.session === session.defaultSession
+              ? "default"
+              : contents.session === chat
+                ? "chat"
+                : contents.session.storagePath === null
+                  ? "memory"
+                  : "other";
+          // The test's Launchpad has no host to load from, so the address it started with.
+          const started = (globalThis as { started?: Record<number, string> }).started;
+          const url = contents.getURL() || started?.[contents.id] || "";
+          return { url, kind, bounds: view.getBounds() };
+        }),
+    };
+  });
+
+// Asks the main process until the unified window's views satisfy `ready`; each ask is a round trip.
+const viewsWhen = async (
+  running: ElectronApplication,
+  ready: (found: NonNullable<Awaited<ReturnType<typeof views>>>) => boolean,
+) => {
+  for (;;) {
+    const found = await views(running);
+    if (found !== null && ready(found)) return found;
+  }
+};
+
+const toggleRightPanel = (running: ElectronApplication) =>
+  running.evaluate(({ Menu }) => {
+    const walk = (items: ReadonlyArray<Electron.MenuItem>): Electron.MenuItem | undefined => {
+      for (const item of items) {
+        if (item.label === "Right panel" || item.label === "Pravý panel") return item;
+        const found =
+          item.submenu === null || item.submenu === undefined
+            ? undefined
+            : walk(item.submenu.items);
+        if (found !== undefined) return found;
+      }
+      return undefined;
+    };
+    const item = walk(Menu.getApplicationMenu()?.items ?? []);
+    if (item === undefined) throw new Error("no right panel's menu item");
+    item.click();
+  });
+
+const resize = (running: ElectronApplication, width: number, height: number) =>
+  running.evaluate(
+    ({ BaseWindow }, [w, h]) => {
+      for (const window of BaseWindow.getAllWindows()) {
+        if (window.contentView.children.length >= 2) window.setContentSize(w, h);
+      }
+    },
+    [width, height] as const,
+  );
+
+describe("the unified window", () => {
+  it("shows the top bar and Chat, and the right panel beside Chat or over it when narrow", async () => {
+    userData = temporaryUserData();
+    const env = { ...process.env };
+    delete env["ELECTRON_RUN_AS_NODE"];
+    app = await _electron.launch({
+      args: [NodePath.resolve(import.meta.dirname, ".."), "--show-native-chat"],
+      chromiumSandbox: process.env["LAZURIO_APP_E2E_OS_SANDBOX"] === "true",
+      env: {
+        ...env,
+        LAZURIO_APP_E2E: "true",
+        LAZURIO_APP_E2E_USER_DATA: userData,
+        LAZURIO_APP_NATIVE_CHAT: "true",
+        LAZURIO_APP_E2E_NATIVE_CHAT_ENVIRONMENTS: JSON.stringify([
+          {
+            id: ENVIRONMENT,
+            kind: "work",
+            baseHost: "env-work-01.example.lazurio.io",
+            apps: ["launchpad", "t3code"],
+            state: "active",
+          },
+        ]),
+      },
+    });
+
+    // The window exists first, then it takes the screens' size.
+    await viewsWhen(app, (found) => found.views.length === 2);
+    await resize(app, 1440, 900);
+    const closed = await viewsWhen(
+      app,
+      (found) => found.views.length === 2 && found.size.width === 1440,
+    );
+    const [topbar, chat] = closed.views;
+    assert.include(topbar?.url, "lazurio-app://shell/index.html?view=unified-topbar");
+    assert.strictEqual(topbar?.kind, "default");
+    assert.deepStrictEqual(topbar?.bounds, { x: 0, y: 0, width: 1440, height: 46 });
+    assert.strictEqual(chat?.kind, "chat");
+    assert.deepStrictEqual(chat?.bounds, { x: 0, y: 46, width: 1440, height: 854 });
+
+    // The panel opens beside Chat, on the Environment's Launchpad, in a session in memory: Auth
+    // does not yet say whose the Environment is.
+    await app.evaluate(({ app: electronApp }) => {
+      const started: Record<number, string> = {};
+      (globalThis as { started?: Record<number, string> }).started = started;
+      electronApp.on("web-contents-created", (_event, contents) => {
+        contents.on("did-start-navigation", (details) => {
+          if (details.isMainFrame) started[contents.id] ??= details.url;
+        });
+      });
+    });
+    await toggleRightPanel(app);
+    const wide = await viewsWhen(
+      app,
+      (found) => found.views.length === 3 && found.views[2]?.url !== "",
+    );
+    const panel = wide.views[2];
+    assert.strictEqual(panel?.url, "https://launchpad.env-work-01.example.lazurio.io/");
+    assert.strictEqual(panel?.kind, "memory");
+    assert.deepStrictEqual(panel?.bounds, { x: 970, y: 46, width: 470, height: 854 });
+    assert.deepStrictEqual(wide.views[1]?.bounds, { x: 0, y: 46, width: 970, height: 854 });
+
+    // Narrow, the panel lies over Chat's right side and Chat keeps the window's width.
+    await resize(app, 700, 860);
+    const narrow = await viewsWhen(app, (found) => found.size.width === 700);
+    assert.deepStrictEqual(narrow.views[1]?.bounds, { x: 0, y: 46, width: 700, height: 814 });
+    assert.deepStrictEqual(narrow.views[2]?.bounds, { x: 320, y: 46, width: 380, height: 814 });
+
+    // A second toggle closes it, and Chat takes the window again.
+    await toggleRightPanel(app);
+    const again = await viewsWhen(app, (found) => found.views.length === 2);
+    assert.deepStrictEqual(again.views[1]?.bounds, { x: 0, y: 46, width: 700, height: 814 });
+  });
+});

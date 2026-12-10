@@ -3,41 +3,72 @@ import * as Option from "effect/Option";
 
 import * as Electron from "electron";
 
-import { registerIsolatedLocalView } from "./Hardening.ts";
+import { registerIsolatedLocalView, registerView } from "./Hardening.ts";
 import { LOCAL_ENTRY } from "./LocalScheme.ts";
+import { localViewOptions } from "./MainWindow.ts";
 import { chatViewOptions, type NativeChatBridge } from "./NativeChatView.ts";
+import { panelViewOptions } from "./PanelSessions.ts";
+import { unifiedLayout } from "./UnifiedLayout.ts";
 
-// Dedicated native window for the feature-flagged Lazurio Chat view: pinned strictly to
-// `persist:lazurio-chat` via `chatViewOptions`, isolated from `persist:lazurio-remote` and
-// `defaultSession`, serving the pinned Chat bundle from `dist-chat` with `chat-preload.cjs`.
+// The unified window of Native Chat's flag (round 6, docs/prototype/unified-window): the top bar, a
+// local page with the app's bridge; Chat, pinned to `persist:lazurio-chat` with `chat-preload`; and
+// the right panel the person opens, in its Environment's panel session (PanelSessions.ts) without a
+// preload.
 
 const NATIVE_CHAT_PAGE = LOCAL_ENTRY;
-const WIDTH = 1100;
-const HEIGHT = 740;
+const TOPBAR_PAGE = `${LOCAL_ENTRY}?view=unified-topbar`;
+const WIDTH = 1280;
+const HEIGHT = 820;
 const MIN_WIDTH = 390;
 const MIN_HEIGHT = 420;
 const BACKGROUND = "#111318";
 
+// What the right panel shows: the page and the session it gets.
+interface PanelPage {
+  readonly session: Electron.Session;
+  readonly address: string;
+}
+
 export interface NativeChatPanelOptions {
   readonly preloadPath: string;
+  // The app's own preload, for the top bar.
+  readonly shellPreloadPath: string;
   readonly title: string;
   readonly parent: () => Option.Option<Electron.BaseWindow>;
   readonly bridge: NativeChatBridge;
+  // The page of the Environment the panel opens on, none without one the person may open.
+  readonly panelPage: () => Promise<Option.Option<PanelPage>>;
 }
 
 export interface NativeChatPanel {
   readonly open: () => void;
   readonly removeMenu: () => void;
   readonly visible: () => boolean;
+  // Opens the right panel beside Chat, or closes it; opens the window first.
+  readonly togglePanel: () => void;
 }
 
 export const make = Effect.fn("NativeChatPanel.make")(function* (options: NativeChatPanelOptions) {
   let current = Option.none<{
     readonly window: Electron.BaseWindow;
     readonly webContentsId: number;
+    readonly layout: () => void;
   }>();
+  // The right panel's view while it shows.
+  let panel = Option.none<Electron.WebContentsView>();
+  const closePanel = () => {
+    if (Option.isNone(panel)) return;
+    const view = panel.value;
+    panel = Option.none();
+    if (Option.isSome(current) && !current.value.window.isDestroyed()) {
+      current.value.window.contentView.removeChildView(view);
+      current.value.layout();
+    }
+    if (!view.webContents.isDestroyed()) view.webContents.close();
+  };
 
   const close = () => {
+    closePanel();
     if (Option.isSome(current)) {
       options.bridge.unregisterChatView(current.value.webContentsId);
       if (!current.value.window.isDestroyed()) current.value.window.destroy();
@@ -77,19 +108,29 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
     };
     view.webContents.once("destroyed", unregister);
 
+    const topbar = new Electron.WebContentsView(localViewOptions(options.shellPreloadPath));
+    topbar.setBackgroundColor(BACKGROUND);
+    registerView(topbar.webContents, "Local");
+    window.contentView.addChildView(topbar);
     window.contentView.addChildView(view);
     const layout = () => {
-      const { width, height } = window.contentView.getBounds();
-      view.setBounds({ x: 0, y: 0, width, height });
+      const bounds = unifiedLayout(window.contentView.getBounds(), Option.isSome(panel));
+      topbar.setBounds(bounds.topbar);
+      view.setBounds(bounds.chat);
+      if (Option.isSome(panel) && bounds.panel !== undefined) panel.value.setBounds(bounds.panel);
     };
     layout();
     window.contentView.on("bounds-changed", layout);
     window.on("closed", () => {
       unregister();
-      if (!view.webContents.isDestroyed()) view.webContents.close();
+      panel = Option.none();
+      for (const each of [view, topbar]) {
+        if (!each.webContents.isDestroyed()) each.webContents.close();
+      }
       current = Option.none();
     });
-    current = Option.some({ window, webContentsId });
+    current = Option.some({ window, webContentsId, layout });
+    void topbar.webContents.loadURL(TOPBAR_PAGE);
     view.webContents.once("did-finish-load", () => {
       if (window.isDestroyed()) return;
       window.show();
@@ -110,5 +151,24 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
     current.value.window.isVisible() &&
     !current.value.window.isMinimized();
 
-  return { open, removeMenu, visible } satisfies NativeChatPanel;
+  // A page of Lazurio in the panel session of its Environment, over Chat's right side when the
+  // window is narrow (UnifiedLayout.ts); a second toggle closes it.
+  const togglePanel: NativeChatPanel["togglePanel"] = () => {
+    if (Option.isSome(panel)) return closePanel();
+    open();
+    void options.panelPage().then((page) => {
+      if (Option.isNone(page) || Option.isNone(current) || current.value.window.isDestroyed())
+        return;
+      if (Option.isSome(panel)) return;
+      const view = new Electron.WebContentsView(panelViewOptions(page.value.session));
+      view.setBackgroundColor(BACKGROUND);
+      registerView(view.webContents, "Lazurio");
+      panel = Option.some(view);
+      current.value.window.contentView.addChildView(view);
+      current.value.layout();
+      void view.webContents.loadURL(page.value.address);
+    });
+  };
+
+  return { open, removeMenu, visible, togglePanel } satisfies NativeChatPanel;
 });

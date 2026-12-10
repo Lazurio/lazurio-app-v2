@@ -2,7 +2,7 @@
 // v2#16): the top bar across the window, Chat below it, and the right panel beside Chat in a wide
 // window or over Chat's right side in a narrow one, as the prototype's 780 px breakpoint does.
 
-export interface Bounds {
+interface Bounds {
   readonly x: number;
   readonly y: number;
   readonly width: number;

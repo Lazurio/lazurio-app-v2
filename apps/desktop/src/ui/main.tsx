@@ -9,6 +9,7 @@ import { App } from "./App.tsx";
 import { NativeChatFixtures } from "./NativeChatFixtures.tsx";
 import { NativeChatWindow } from "./NativeChatWindow.tsx";
 import { TabStrip } from "./TabStrip.tsx";
+import { UnifiedTopBar } from "./UnifiedTopBar.tsx";
 import { viewOf } from "./view.ts";
 import { Waiting } from "./Waiting.tsx";
 import "./styles.css";
@@ -34,6 +35,8 @@ function LocalPage() {
       return <NativeChatFixtures />;
     case "tabs":
       return <TabStrip />;
+    case "unified-topbar":
+      return <UnifiedTopBar />;
     case "column":
       firstStatus ??= window.lazurio.status();
       return <App status={firstStatus} />;

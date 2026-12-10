@@ -15,6 +15,7 @@ describe("viewOf", () => {
       viewOf("?view=native-chat-fixtures&state=empty", ""),
       "native-chat-fixtures",
     );
+    assert.strictEqual(viewOf("?view=unified-topbar", ""), "unified-topbar");
     assert.strictEqual(viewOf("", "#waiting"), "waiting");
   });
 

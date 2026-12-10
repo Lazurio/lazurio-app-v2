@@ -95,6 +95,9 @@ export interface NativeChatCatalog {
   };
   // The kind of the record, for the Environment switcher (EnvironmentSwitcher.ts).
   readonly kindOf: (environmentId: string) => Option.Option<EnvironmentKind>;
+  // The Environment's Launchpad, `https://launchpad.<baseHost>` by Auth's rule 0146, which the
+  // unified window's right panel shows.
+  readonly launchpadOf: (environmentId: string) => Option.Option<string>;
   // The Launchpad origin of a known Environment, whose human names the app may read.
   readonly knowsLaunchpad: (launchpadOrigin: string) => boolean;
   readonly updateNames: (launchpadOrigin: string, names: EnvironmentNames) => void;
@@ -165,6 +168,11 @@ export const makeCatalog = (
     },
     kindOf: (environmentId) =>
       Option.map(Option.fromUndefinedOr(entries.get(environmentId)), (entry) => entry.kind),
+    launchpadOf: (environmentId) =>
+      Option.map(
+        Option.fromUndefinedOr(entries.get(environmentId)),
+        (entry) => entry.launchpadOrigin,
+      ),
     knowsLaunchpad: (launchpadOrigin) => byLaunchpad(launchpadOrigin) !== undefined,
     updateNames: (launchpadOrigin, names) => {
       const entry = byLaunchpad(launchpadOrigin);

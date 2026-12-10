@@ -9,6 +9,8 @@ export type LocalView =
   | "native-chat"
   | "native-chat-fixtures"
   | "tabs"
+  // The unified window's top bar (UnifiedTopBar.tsx), with Native Chat's flag.
+  | "unified-topbar"
   | "waiting";
 
 export const viewOf = (search: string, hash: string): LocalView => {
@@ -18,7 +20,8 @@ export const viewOf = (search: string, hash: string): LocalView => {
     view === "agent-desktop-fixtures" ||
     view === "native-chat" ||
     view === "native-chat-fixtures" ||
-    view === "tabs"
+    view === "tabs" ||
+    view === "unified-topbar"
     ? view
     : "column";
 };

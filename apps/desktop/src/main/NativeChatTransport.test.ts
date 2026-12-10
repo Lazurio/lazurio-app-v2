@@ -38,6 +38,7 @@ import {
   EnvironmentChatTargetSchema,
   generateDpopKeyPair,
   importDpopKeyPair,
+  isGatewayClockSkewErrorCode,
   makeTransport,
   matchLocalThreadTitles,
   MAX_CHAT_SESSION_TTL_MS,
@@ -46,6 +47,7 @@ import {
   ORCHESTRATION_PROTOCOL_HEADER,
   ORCHESTRATION_PROTOCOL_VERSION,
   PAIRING_PATH,
+  parseGatewayErrorCode,
   parseOlderSettledThreadsCount,
   parseOlderSettledThreadsPage,
   parseSearchThreadsResponse,
@@ -170,6 +172,8 @@ interface UpstreamHarness {
   readonly settings: {
     redirectPath: string | undefined;
     statusByPath: Record<string, number>;
+    errorCodeByPath: Record<string, string>;
+    wsUpgradeErrorCode: string | undefined;
     overridePairingSessionTtlMs: number | undefined;
     overridePairingGateway: unknown;
     useOverridePairingGateway: boolean;
@@ -205,6 +209,8 @@ const startUpstreamTlsServer = (sanNames: ReadonlyArray<string>) =>
           const settings: UpstreamHarness["settings"] = {
             redirectPath: undefined,
             statusByPath: {},
+            errorCodeByPath: {},
+            wsUpgradeErrorCode: undefined,
             overridePairingSessionTtlMs: undefined,
             overridePairingGateway: undefined,
             useOverridePairingGateway: false,
@@ -257,8 +263,12 @@ const startUpstreamTlsServer = (sanNames: ReadonlyArray<string>) =>
                 }
                 const forcedStatus = settings.statusByPath[pathOnly];
                 if (forcedStatus !== undefined) {
-                  response.writeHead(forcedStatus, { "content-type": "application/json" });
-                  response.end(JSON.stringify({ error: "forced_status" }));
+                  const code = settings.errorCodeByPath[pathOnly] ?? "forced_status";
+                  response.writeHead(forcedStatus, {
+                    "content-type": "application/json",
+                    "x-lazurio-refusal": code,
+                  });
+                  response.end(JSON.stringify({ error: code }));
                   return;
                 }
 
@@ -486,6 +496,21 @@ const startUpstreamTlsServer = (sanNames: ReadonlyArray<string>) =>
             if (settings.redirectPath === pathOnly) {
               socket.end(
                 "HTTP/1.1 302 Found\r\nLocation: https://evil.example.test/ws\r\nConnection: close\r\n\r\n",
+              );
+              return;
+            }
+            if (settings.wsUpgradeErrorCode !== undefined) {
+              const errBody = JSON.stringify({ error: settings.wsUpgradeErrorCode });
+              socket.end(
+                [
+                  "HTTP/1.1 401 Unauthorized",
+                  "Content-Type: application/json",
+                  `X-Lazurio-Refusal: ${settings.wsUpgradeErrorCode}`,
+                  `Content-Length: ${Buffer.byteLength(errBody)}`,
+                  "Connection: close",
+                  "",
+                  errBody,
+                ].join("\r\n"),
               );
               return;
             }
@@ -1669,6 +1694,31 @@ describe("NativeChatTransport", () => {
           upstream.settings.useOverridePairingGateway = false;
           upstream.settings.overridePairingGateway = undefined;
 
+          // Clock skew 401 gateway_proof_invalid and gateway_proof_clock surface structured errorCode
+          assert.isTrue(isGatewayClockSkewErrorCode("gateway_proof_invalid"));
+          assert.isTrue(isGatewayClockSkewErrorCode("gateway_proof_clock"));
+          assert.isFalse(isGatewayClockSkewErrorCode("lease_inactive"));
+          assert.strictEqual(
+            parseGatewayErrorCode('{"error":"gateway_proof_invalid"}'),
+            "gateway_proof_invalid",
+          );
+          upstream.settings.statusByPath[PAIRING_PATH] = 401;
+          upstream.settings.errorCodeByPath[PAIRING_PATH] = "gateway_proof_invalid";
+          const pairClockErr = yield* Effect.flip(
+            transport.pair(TARGET, Redacted.make("tok"), dpopKey),
+          );
+          assert.strictEqual(pairClockErr.reason, "http-status");
+          assert.strictEqual(pairClockErr.status, 401);
+          assert.strictEqual(pairClockErr.errorCode, "gateway_proof_invalid");
+          upstream.settings.errorCodeByPath[PAIRING_PATH] = "gateway_proof_clock";
+          const pairClockDedicatedErr = yield* Effect.flip(
+            transport.pair(TARGET, Redacted.make("tok"), dpopKey),
+          );
+          assert.strictEqual(pairClockDedicatedErr.status, 401);
+          assert.strictEqual(pairClockDedicatedErr.errorCode, "gateway_proof_clock");
+          delete upstream.settings.statusByPath[PAIRING_PATH];
+          delete upstream.settings.errorCodeByPath[PAIRING_PATH];
+
           // Redirect on pairing
           upstream.settings.redirectPath = PAIRING_PATH;
           const pairRedirectErr = yield* Effect.flip(
@@ -1724,6 +1774,16 @@ describe("NativeChatTransport", () => {
           assert.strictEqual(protocolErr.reason, "websocket-upgrade-refused");
           assert.strictEqual(protocolErr.status, 426);
           upstream.settings.expectedOrchestrationProtocol = ORCHESTRATION_PROTOCOL_VERSION;
+
+          // WS upgrade 401 gateway_proof_clock carries errorCode for clock-skew classification
+          upstream.settings.wsUpgradeErrorCode = "gateway_proof_clock";
+          const wsClockErr = yield* Effect.flip(
+            transport.connectWebSocket(TARGET, ticket, dpopKey),
+          );
+          assert.strictEqual(wsClockErr.reason, "websocket-upgrade-refused");
+          assert.strictEqual(wsClockErr.status, 401);
+          assert.strictEqual(wsClockErr.errorCode, "gateway_proof_clock");
+          upstream.settings.wsUpgradeErrorCode = undefined;
           dpopKey.destroy();
 
           // Invalid target shapes refused before touching proxy

@@ -33,6 +33,7 @@ import {
   encodeSearchThreadsRpcRequest,
   generateDpopKeyPair,
   importDpopKeyPair,
+  isGatewayClockSkewErrorCode,
   matchLocalThreadTitles,
   MAX_CHAT_SESSION_TTL_MS,
   MAX_THREAD_FAMILY_LOOKUPS,
@@ -211,6 +212,7 @@ export type NativeChatState =
         | "forbidden"
         | "conflict"
         | "lease-revoked"
+        | "clock-skew"
         | "unsupported-gateway";
       readonly wipeFailed?: boolean;
     };
@@ -386,6 +388,7 @@ export interface NativeChatSessionShape {
     environmentId: string,
     generation: number,
     status: 401 | 403 | 409,
+    errorCode?: string,
   ) => Effect.Effect<void>;
   // Subscribes to generation swaps, 0252 refusals, disconnects, and sign-outs so relayed ports tear down immediately.
   readonly onCredentialsInvalidated: (
@@ -405,7 +408,12 @@ type FailureClassification =
   | {
       readonly kind: "hard-refusal";
       readonly status?: number;
-      readonly reason: "unauthorized" | "forbidden" | "conflict" | "unsupported-gateway";
+      readonly reason:
+        | "unauthorized"
+        | "forbidden"
+        | "conflict"
+        | "clock-skew"
+        | "unsupported-gateway";
     }
   | { readonly kind: "retryable"; readonly detail: string };
 
@@ -440,6 +448,9 @@ const classifyTransportFailure = (error: NativeChatTransportError): FailureClass
     return { kind: "hard-refusal", reason: "unsupported-gateway" };
   }
   if (error.reason === "http-status" || error.reason === "websocket-upgrade-refused") {
+    if (error.status === 401 && isGatewayClockSkewErrorCode(error.errorCode)) {
+      return { kind: "hard-refusal", status: 401, reason: "clock-skew" };
+    }
     return error.status === undefined
       ? { kind: "retryable", detail: error.message }
       : classifyHttpStatus(error.status);
@@ -3192,11 +3203,19 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
     environmentId: string,
     generation: number,
     status: 401 | 403 | 409,
+    errorCode?: string,
   ) {
     const slot = slots.get(environmentId);
     if (slot === undefined || Option.isNone(slot.activeCredential)) return;
     if (slot.activeCredential.value.generation !== generation) return;
-    const reason = status === 401 ? "unauthorized" : status === 403 ? "forbidden" : "conflict";
+    const reason =
+      status === 401
+        ? isGatewayClockSkewErrorCode(errorCode)
+          ? "clock-skew"
+          : "unauthorized"
+        : status === 403
+          ? "forbidden"
+          : "conflict";
     yield* wipeSlotCredentials(slot, { phase: "refused", status, reason });
   });
 

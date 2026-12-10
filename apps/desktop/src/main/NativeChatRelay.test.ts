@@ -6,6 +6,7 @@ import * as Queue from "effect/Queue";
 import * as Redacted from "effect/Redacted";
 import * as Stream from "effect/Stream";
 
+import { messages } from "../ui/messages.ts";
 import { makeCatalog } from "./NativeChatCatalog.ts";
 import {
   CHAT_ENVIRONMENTS_CHANNEL,
@@ -691,6 +692,120 @@ describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252
                   (msg as { type?: unknown; code?: unknown; reason?: unknown }).type === "close" &&
                   (msg as { code?: unknown }).code === 4426 &&
                   (msg as { reason?: unknown }).reason === "unsupported-gateway",
+              ),
+            );
+          }),
+        );
+      }),
+  );
+
+  it.effect(
+    "surfaces localized clock-skew message and retry label on HTTP (401) and WebSocket (4401) for gateway_proof_invalid",
+    () =>
+      Effect.gen(function* () {
+        assert.strictEqual(
+          messages.cs.nativeChat.clockSkew,
+          "Chat se nepřipojil, protože hodiny tohoto počítače jdou o víc než minutu jinak. Zapněte v nastavení systému automatické nastavení data a času a zkuste to znovu.",
+        );
+        assert.strictEqual(messages.cs.nativeChat.retry, "Zkusit znovu");
+        assert.strictEqual(
+          messages.en.nativeChat.clockSkew,
+          "Chat couldn't connect because this computer's clock is off by more than a minute. Turn on automatic date and time in your system settings, then try again.",
+        );
+        assert.strictEqual(messages.en.nativeChat.retry, "Try again");
+
+        const catalog = makeCatalog(
+          [
+            {
+              id: ENV_ID,
+              kind: "work",
+              baseHost: "env-01.example.lazurio.io",
+              apps: ["launchpad", "t3code"],
+              state: "active",
+            },
+          ],
+          () => ({ name: "Alpha Workspace", organization: "Alpha" }),
+        );
+        const { ipc, portHandlers } = makeFakeRelayIpc();
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const relay = yield* serveNativeChatRelay({
+              catalog,
+              clockSkewMessage: messages.cs.nativeChat.clockSkew,
+              retryLabel: messages.cs.nativeChat.retry,
+              session: {
+                connect: () =>
+                  Effect.fail(
+                    new NativeChatSessionError({
+                      reason: "refused",
+                      status: 401,
+                      detail: "clock-skew",
+                    }),
+                  ),
+                getActiveGrant: () => Effect.succeedNone,
+                reportUpstreamRefusal: () => Effect.void,
+                onCredentialsInvalidated: () => () => {},
+              },
+              transport: {
+                requestAuthenticatedHttp: () =>
+                  Effect.die(new Error("must not call HTTP upstream")),
+                issueWebSocketTicketFor: () => Effect.die(new Error("must not issue ticket")),
+                connectWebSocketPath: () => Effect.die(new Error("must not connect WS")),
+              },
+              openExternal: async () => false,
+              ipc,
+            });
+
+            relay.registerChatView({
+              id: 8,
+              isDestroyed: () => false,
+              send: () => {},
+            });
+
+            const res = yield* Effect.promise(() =>
+              relay.handleEnvironmentHttpRequest(
+                new Request(`${ENV_ORIGIN}/.well-known/t3/environment`),
+              ),
+            );
+            assert.strictEqual(res.status, 401);
+            const body = JSON.parse(yield* Effect.promise(() => res.text())) as Record<
+              string,
+              unknown
+            >;
+            assert.strictEqual(body["error"], "clock-skew");
+            assert.strictEqual(body["message"], messages.cs.nativeChat.clockSkew);
+            assert.strictEqual(body["retryLabel"], messages.cs.nativeChat.retry);
+
+            const socketHandler = portHandlers.get(CHAT_SOCKET_OPEN_CHANNEL);
+            if (socketHandler === undefined) throw new Error("missing socketHandler");
+            const fakePort = makeFakePort();
+            socketHandler(
+              {
+                sender: { id: 8 },
+                senderFrame: makeMainFrame("lazurio-app://shell/index.html"),
+                ports: [fakePort.port],
+              },
+              { environmentId: ENV_ID, pathAndQuery: "/ws" },
+            );
+            yield* Effect.promise(() => fakePort.closedPromise);
+            assert.isTrue(
+              fakePort.fromMain.some(
+                (msg) =>
+                  typeof msg === "object" &&
+                  msg !== null &&
+                  (msg as { type?: unknown }).type === "error" &&
+                  (msg as { message?: unknown }).message === messages.cs.nativeChat.clockSkew,
+              ),
+            );
+            assert.isTrue(
+              fakePort.fromMain.some(
+                (msg) =>
+                  typeof msg === "object" &&
+                  msg !== null &&
+                  (msg as { type?: unknown }).type === "close" &&
+                  (msg as { code?: unknown }).code === 4401 &&
+                  (msg as { reason?: unknown }).reason === "clock-skew",
               ),
             );
           }),

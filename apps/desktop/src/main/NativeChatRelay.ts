@@ -7,9 +7,11 @@ import * as Stream from "effect/Stream";
 
 import * as Electron from "electron";
 
+import { messages } from "../ui/messages.ts";
 import type { NativeChatCatalog } from "./NativeChatCatalog.ts";
 import type { ActiveChatGrant, NativeChatSessionShape } from "./NativeChatSession.ts";
 import {
+  isGatewayClockSkewErrorCode,
   WS_PATH,
   WS_VOICE_PATH,
   type NativeChatTransportShape,
@@ -524,14 +526,25 @@ const corsHeaders = (): Record<string, string> => ({
   "X-Content-Type-Options": "nosniff",
 });
 
-const proxyErrorResponse = (status: number, code: string): Response =>
-  new Response(JSON.stringify({ error: code }), {
-    status,
-    headers: {
-      ...corsHeaders(),
-      "Content-Type": "application/json",
+const proxyErrorResponse = (
+  status: number,
+  code: string,
+  extra?: { readonly message?: string; readonly retryLabel?: string },
+): Response =>
+  new Response(
+    JSON.stringify({
+      error: code,
+      ...(extra?.message === undefined ? {} : { message: extra.message }),
+      ...(extra?.retryLabel === undefined ? {} : { retryLabel: extra.retryLabel }),
+    }),
+    {
+      status,
+      headers: {
+        ...corsHeaders(),
+        "Content-Type": "application/json",
+      },
     },
-  });
+  );
 
 export interface ChatRelayMessagePort {
   readonly postMessage: (message: unknown) => void;
@@ -629,6 +642,8 @@ export interface NativeChatRelayOptions {
     "requestAuthenticatedHttp" | "issueWebSocketTicketFor" | "connectWebSocketPath"
   >;
   readonly openExternal: (url: string) => Promise<boolean>;
+  readonly clockSkewMessage?: string;
+  readonly retryLabel?: string;
   readonly ipc?: ChatRelayIpcHost;
 }
 
@@ -649,6 +664,8 @@ export const serveNativeChatRelay = Effect.fn("NativeChatRelay.serve")(function*
   options: NativeChatRelayOptions,
 ) {
   const ipc = options.ipc ?? electronRelayIpcHost();
+  const clockSkewMessage = options.clockSkewMessage ?? messages.en.nativeChat.clockSkew;
+  const retryLabel = options.retryLabel ?? messages.en.nativeChat.retry;
   const registeredIds = new Set<number>();
   const viewsById = new Map<number, ChatRelayWebContents>();
   const activePorts = new Set<ActiveRelayedPort>();
@@ -703,6 +720,7 @@ export const serveNativeChatRelay = Effect.fn("NativeChatRelay.serve")(function*
 
   type ResolvedGrant =
     | { readonly _tag: "Grant"; readonly grant: ActiveChatGrant }
+    | { readonly _tag: "ClockSkew" }
     | { readonly _tag: "UnsupportedGateway" }
     | { readonly _tag: "Unavailable" };
 
@@ -715,6 +733,9 @@ export const serveNativeChatRelay = Effect.fn("NativeChatRelay.serve")(function*
     if (Option.isNone(target)) return { _tag: "Unavailable" };
     const connected = yield* options.session.connect(target.value).pipe(Effect.result);
     if (connected._tag === "Failure") {
+      if (connected.failure.reason === "refused" && connected.failure.detail === "clock-skew") {
+        return { _tag: "ClockSkew" };
+      }
       if (
         connected.failure.reason === "refused" &&
         connected.failure.detail === "unsupported-gateway"
@@ -792,6 +813,9 @@ export const serveNativeChatRelay = Effect.fn("NativeChatRelay.serve")(function*
     const outcome = await run(
       Effect.gen(function* () {
         const resolved = yield* resolveActiveGrant(envId);
+        if (resolved._tag === "ClockSkew") {
+          return { _tag: "ClockSkew" as const };
+        }
         if (resolved._tag === "UnsupportedGateway") {
           return { _tag: "UnsupportedGateway" as const };
         }
@@ -818,12 +842,22 @@ export const serveNativeChatRelay = Effect.fn("NativeChatRelay.serve")(function*
             envId,
             grant.generation,
             response.success.status,
+            response.success.gatewayErrorCode,
           );
+          if (
+            response.success.status === 401 &&
+            isGatewayClockSkewErrorCode(response.success.gatewayErrorCode)
+          ) {
+            return { _tag: "ClockSkew" as const };
+          }
         }
         return { _tag: "Ok" as const, response: response.success };
       }),
     );
 
+    if (outcome._tag === "ClockSkew") {
+      return proxyErrorResponse(401, "clock-skew", { message: clockSkewMessage, retryLabel });
+    }
     if (outcome._tag === "UnsupportedGateway") {
       return proxyErrorResponse(502, "unsupported-gateway");
     }
@@ -993,6 +1027,11 @@ export const serveNativeChatRelay = Effect.fn("NativeChatRelay.serve")(function*
     void run(
       Effect.gen(function* () {
         const resolved = yield* resolveActiveGrant(environmentId);
+        if (resolved._tag === "ClockSkew") {
+          port.postMessage({ type: "error", message: clockSkewMessage });
+          teardown(4401, "clock-skew", false);
+          return;
+        }
         if (resolved._tag === "UnsupportedGateway") {
           port.postMessage({
             type: "error",
@@ -1012,8 +1051,19 @@ export const serveNativeChatRelay = Effect.fn("NativeChatRelay.serve")(function*
           .pipe(Effect.result);
         if (ticketResult._tag === "Failure") {
           const status = ticketResult.failure.status;
+          const errorCode = ticketResult.failure.errorCode;
           if (status !== undefined && isRefusalStatus(status)) {
-            yield* options.session.reportUpstreamRefusal(environmentId, grant.generation, status);
+            yield* options.session.reportUpstreamRefusal(
+              environmentId,
+              grant.generation,
+              status,
+              errorCode,
+            );
+          }
+          if (status === 401 && isGatewayClockSkewErrorCode(errorCode)) {
+            port.postMessage({ type: "error", message: clockSkewMessage });
+            teardown(4401, "clock-skew", false);
+            return;
           }
           port.postMessage({ type: "error", message: "Could not authorize environment socket" });
           teardown(status === 401 || status === 403 ? 4401 : 1006, "ticket-failed", false);
@@ -1029,8 +1079,19 @@ export const serveNativeChatRelay = Effect.fn("NativeChatRelay.serve")(function*
           .pipe(Effect.result);
         if (wsResult._tag === "Failure") {
           const status = wsResult.failure.status;
+          const errorCode = wsResult.failure.errorCode;
           if (status !== undefined && isRefusalStatus(status)) {
-            yield* options.session.reportUpstreamRefusal(environmentId, grant.generation, status);
+            yield* options.session.reportUpstreamRefusal(
+              environmentId,
+              grant.generation,
+              status,
+              errorCode,
+            );
+          }
+          if (status === 401 && isGatewayClockSkewErrorCode(errorCode)) {
+            port.postMessage({ type: "error", message: clockSkewMessage });
+            teardown(4401, "clock-skew", false);
+            return;
           }
           port.postMessage({ type: "error", message: "Could not open environment socket" });
           teardown(status === 401 || status === 403 ? 4401 : 1006, "connect-failed", false);

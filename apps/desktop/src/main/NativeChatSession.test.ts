@@ -143,6 +143,7 @@ interface Harness {
     authMode: "ok" | "scope-not-granted" | "signed-out" | "unreachable" | "unauthorized";
     authSessionId: string | undefined;
     pairStatus: number;
+    pairErrorCode: string | undefined;
     pairUnsupportedGateway: boolean;
     exchangeStatus: number;
     ticketStatus: number;
@@ -188,6 +189,7 @@ const makeHarness = Effect.fn("NativeChatSessionTest.makeHarness")(function* () 
     authMode: "ok",
     authSessionId: "auth-session-1",
     pairStatus: 200,
+    pairErrorCode: undefined,
     pairUnsupportedGateway: false,
     exchangeStatus: 200,
     ticketStatus: 200,
@@ -259,6 +261,7 @@ const makeHarness = Effect.fn("NativeChatSessionTest.makeHarness")(function* () 
             reason: "http-status",
             status: state.pairStatus,
             url: target.chatOrigin,
+            ...(state.pairErrorCode === undefined ? {} : { errorCode: state.pairErrorCode }),
           });
         }
         return {
@@ -3642,6 +3645,39 @@ describe("NativeChatSession", () => {
               restoredGrant.value.dpopKeyPair.thumbprint,
               harness.pairedKeyThumbprints[1],
             );
+          }
+
+          // 4. Gateway 401 gateway_proof_invalid / gateway_proof_clock classifies as clock-skew
+          //    and recovers cleanly when the user fixes their clock and retries connect().
+          for (const errorCode of ["gateway_proof_invalid", "gateway_proof_clock"] as const) {
+            harness.state.pairStatus = 401;
+            harness.state.pairErrorCode = errorCode;
+            const subDir = NodePath.join(storageDir, errorCode);
+            NodeFS.mkdirSync(subDir, { recursive: true });
+            const clockManager = yield* make({
+              auth: harness.auth,
+              transport: harness.transport,
+              keystore,
+              storageDir: subDir,
+              allowWithoutKeystore: false,
+              nowMs: Effect.sync(() => harness.state.nowMs),
+              resolveSessionId: harness.resolveSessionId,
+            });
+            const clockErr = yield* Effect.flip(clockManager.connect(TARGET));
+            assert.strictEqual(clockErr.reason, "refused");
+            assert.strictEqual(clockErr.status, 401);
+            assert.strictEqual(clockErr.detail, "clock-skew");
+            const clockSnap = yield* clockManager.snapshot(TARGET.environmentId);
+            assert.deepStrictEqual(clockSnap.state, {
+              phase: "refused",
+              status: 401,
+              reason: "clock-skew",
+            });
+            // User fixes system clock and clicks Retry ("Zkusit znovu").
+            harness.state.pairStatus = 200;
+            harness.state.pairErrorCode = undefined;
+            const recovered = yield* clockManager.connect(TARGET);
+            assert.strictEqual(recovered.state.phase, "connected");
           }
         }),
       ).pipe(Effect.scoped, Effect.provide(FileSystemLayer)),

@@ -34,6 +34,13 @@ export const SHELL_SNAPSHOT_PATH = "/api/orchestration/shell";
 export const WS_PATH = "/ws";
 export const WS_VOICE_PATH = "/ws/voice";
 export const SUPPORTED_GATEWAY_VERSION = 1;
+const GATEWAY_REFUSAL_HEADER = "x-lazurio-refusal";
+const GATEWAY_ERROR_CODE_PATTERN = /^[a-z0-9_-]{1,64}$/u;
+const GATEWAY_CLOCK_SKEW_ERROR_CODES: ReadonlySet<string> = new Set([
+  "gateway_proof_clock",
+  "gateway_proof_invalid",
+]);
+const MAX_WS_ERROR_BODY_BYTES = 4096;
 export const ORCHESTRATION_PROTOCOL_HEADER = "x-t3-orchestration-protocol";
 export const ORCHESTRATION_PROTOCOL_VERSION = "2";
 export const WS_RPC_GET_OLDER_SETTLED_THREADS = "orchestration.getOlderSettledThreads";
@@ -137,6 +144,31 @@ const GatewayDescriptorSchema = Schema.Struct({
   version: Schema.Literal(SUPPORTED_GATEWAY_VERSION),
 });
 const decodeGatewayDescriptor = Schema.decodeUnknownOption(GatewayDescriptorSchema);
+
+const GatewayErrorBodySchema = Schema.Struct({
+  error: Schema.String,
+});
+const decodeGatewayErrorBody = Schema.decodeUnknownOption(
+  Schema.fromJsonString(GatewayErrorBodySchema),
+);
+
+export const parseGatewayErrorCode = (
+  body: string,
+  refusalHeader?: string | ReadonlyArray<string>,
+): string | undefined => {
+  const rawHeader = Array.isArray(refusalHeader) ? refusalHeader[0] : refusalHeader;
+  if (typeof rawHeader === "string" && GATEWAY_ERROR_CODE_PATTERN.test(rawHeader.trim())) {
+    return rawHeader.trim();
+  }
+  const decoded = decodeGatewayErrorBody(body);
+  if (Option.isSome(decoded) && GATEWAY_ERROR_CODE_PATTERN.test(decoded.value.error)) {
+    return decoded.value.error;
+  }
+  return undefined;
+};
+
+export const isGatewayClockSkewErrorCode = (code: string | undefined): boolean =>
+  code !== undefined && GATEWAY_CLOCK_SKEW_ERROR_CODES.has(code);
 
 // Merged T3 OAuth token-exchange answer (`POST /oauth/token`).
 const DpopTokenExchangeResponseSchema = Schema.Struct({
@@ -799,6 +831,7 @@ export class NativeChatTransportError extends Schema.TaggedError<NativeChatTrans
     ]),
     url: Schema.optional(Schema.String),
     status: Schema.optional(Schema.Number),
+    errorCode: Schema.optional(Schema.String),
     detail: Schema.optional(Schema.String),
   },
 ) {
@@ -848,6 +881,7 @@ export interface AuthenticatedHttpResponse {
   readonly contentType: string;
   readonly headers: Readonly<Record<string, string>>;
   readonly body: Uint8Array;
+  readonly gatewayErrorCode?: string;
 }
 
 export interface NativeChatWebSocketClose {
@@ -1365,6 +1399,7 @@ interface ProxiedHttpResponse {
   readonly bodyBytes: Uint8Array;
   readonly contentType: string;
   readonly headers: Readonly<Record<string, string>>;
+  readonly gatewayRefusal: string | undefined;
 }
 
 const ALLOWED_INBOUND_RESPONSE_HEADERS: ReadonlySet<string> = new Set([
@@ -1491,6 +1526,8 @@ const requestOverProxiedTls = Effect.fn("NativeChatTransport.requestOverProxiedT
             return;
           }
           const cleanedHeaders = sanitizeIncomingResponseHeaders(response.headers);
+          const rawRefusal = response.headers[GATEWAY_REFUSAL_HEADER];
+          const gatewayRefusal = Array.isArray(rawRefusal) ? rawRefusal[0] : rawRefusal;
           const contentType = cleanedHeaders["content-type"] ?? "application/octet-stream";
           const chunks: Array<Buffer> = [];
           let totalBytes = 0;
@@ -1523,6 +1560,7 @@ const requestOverProxiedTls = Effect.fn("NativeChatTransport.requestOverProxiedT
                 bodyBytes: bodyCopy,
                 contentType,
                 headers: cleanedHeaders,
+                gatewayRefusal,
               }),
             );
           });
@@ -1759,8 +1797,8 @@ const openProxiedWebSocket = Effect.fn("NativeChatTransport.openProxiedWebSocket
 
       request.on("response", (response) => {
         const status = response.statusCode ?? 0;
-        response.resume();
         if (status >= 300 && status < 400) {
+          response.resume();
           fail(
             new NativeChatTransportError({
               reason: "redirect-refused",
@@ -1770,13 +1808,41 @@ const openProxiedWebSocket = Effect.fn("NativeChatTransport.openProxiedWebSocket
           );
           return;
         }
-        fail(
-          new NativeChatTransportError({
-            reason: "websocket-upgrade-refused",
-            status,
-            url: redactedUrl,
-          }),
-        );
+        const refusalHeader = response.headers[GATEWAY_REFUSAL_HEADER];
+        if (status !== 401) {
+          response.resume();
+          fail(
+            new NativeChatTransportError({
+              reason: "websocket-upgrade-refused",
+              status,
+              url: redactedUrl,
+            }),
+          );
+          return;
+        }
+        const chunks: Array<Buffer> = [];
+        let total = 0;
+        const finishUpgradeRefusal = () => {
+          const bodyText = Buffer.concat(chunks).toString("utf8");
+          const errorCode = parseGatewayErrorCode(bodyText, refusalHeader);
+          fail(
+            new NativeChatTransportError({
+              reason: "websocket-upgrade-refused",
+              status,
+              url: redactedUrl,
+              ...(errorCode === undefined ? {} : { errorCode }),
+            }),
+          );
+        };
+        response.on("data", (chunk: Buffer) => {
+          if (total < MAX_WS_ERROR_BODY_BYTES) {
+            const remaining = MAX_WS_ERROR_BODY_BYTES - total;
+            chunks.push(chunk.length <= remaining ? chunk : chunk.subarray(0, remaining));
+            total += Math.min(chunk.length, remaining);
+          }
+        });
+        response.on("end", finishUpgradeRefusal);
+        response.on("error", finishUpgradeRefusal);
       });
 
       request.on("error", (cause: Error) => {
@@ -2109,10 +2175,12 @@ export const makeTransport = (options: NativeChatTransportOptions): NativeChatTr
         timeout,
       });
       if (response.status !== 200) {
+        const errorCode = parseGatewayErrorCode(response.body, response.gatewayRefusal);
         return yield* new NativeChatTransportError({
           reason: "http-status",
           status: response.status,
           url,
+          ...(errorCode === undefined ? {} : { errorCode }),
         });
       }
       const decoded = decodePairingAnswer(response.body);
@@ -2217,10 +2285,12 @@ export const makeTransport = (options: NativeChatTransportOptions): NativeChatTr
         timeout,
       });
       if (response.status !== 200) {
+        const errorCode = parseGatewayErrorCode(response.body, response.gatewayRefusal);
         return yield* new NativeChatTransportError({
           reason: "http-status",
           status: response.status,
           url,
+          ...(errorCode === undefined ? {} : { errorCode }),
         });
       }
       const decoded = decodeDpopTokenExchangeResponse(response.body);
@@ -2298,10 +2368,12 @@ export const makeTransport = (options: NativeChatTransportOptions): NativeChatTr
       });
       if (response.status === 404) return false;
       if (response.status !== 200) {
+        const errorCode = parseGatewayErrorCode(response.body, response.gatewayRefusal);
         return yield* new NativeChatTransportError({
           reason: "http-status",
           status: response.status,
           url,
+          ...(errorCode === undefined ? {} : { errorCode }),
         });
       }
       const decoded = decodeRevokeClientResponse(response.body);
@@ -2344,10 +2416,12 @@ export const makeTransport = (options: NativeChatTransportOptions): NativeChatTr
         timeout,
       });
       if (response.status !== 200) {
+        const errorCode = parseGatewayErrorCode(response.body, response.gatewayRefusal);
         return yield* new NativeChatTransportError({
           reason: "http-status",
           status: response.status,
           url,
+          ...(errorCode === undefined ? {} : { errorCode }),
         });
       }
       const decoded = decodeWsTicketResponse(response.body);
@@ -2406,10 +2480,12 @@ export const makeTransport = (options: NativeChatTransportOptions): NativeChatTr
         timeout,
       });
       if (response.status !== 200) {
+        const errorCode = parseGatewayErrorCode(response.body, response.gatewayRefusal);
         return yield* new NativeChatTransportError({
           reason: "http-status",
           status: response.status,
           url,
+          ...(errorCode === undefined ? {} : { errorCode }),
         });
       }
       const decoded = decodeWsTicketResponse(response.body);
@@ -2507,10 +2583,12 @@ export const makeTransport = (options: NativeChatTransportOptions): NativeChatTr
         return yield* primaryResult.failure;
       }
       if (response.status !== 200) {
+        const errorCode = parseGatewayErrorCode(response.body, response.gatewayRefusal);
         return yield* new NativeChatTransportError({
           reason: "http-status",
           status: response.status,
           url,
+          ...(errorCode === undefined ? {} : { errorCode }),
         });
       }
       const parsed = parseShellSnapshotResult(response.body);
@@ -2587,11 +2665,16 @@ export const makeTransport = (options: NativeChatTransportOptions): NativeChatTr
           : { maxBodyBytes: request.maxResponseBytes }),
         ...(request.signal === undefined ? {} : { signal: request.signal }),
       });
+      const gatewayErrorCode =
+        response.status === 401
+          ? parseGatewayErrorCode(response.body, response.gatewayRefusal)
+          : undefined;
       return {
         status: response.status,
         contentType: response.contentType,
         headers: response.headers,
         body: response.bodyBytes,
+        ...(gatewayErrorCode === undefined ? {} : { gatewayErrorCode }),
       } satisfies AuthenticatedHttpResponse;
     }),
 

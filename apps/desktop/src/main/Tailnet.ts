@@ -342,14 +342,18 @@ export const run = Effect.fn("Tailnet.run")(function* (options: TailnetOptions) 
   }
   const firstDomain = domains.map(normalizeDomain).find((domain) => domain !== "");
   // No window navigates before the answer, within PRIME_WITHIN (review of #66); the requests go
-  // on beside the start until one challenge is answered.
-  if (firstDomain !== undefined) {
-    const primed = yield* primeProxyCredentials(options.session, proxy, firstDomain).pipe(
-      Effect.repeat({ schedule: Schedule.spaced(PRIME_WITHIN), until: (answered) => answered }),
-      Effect.forkScoped,
-    );
-    yield* Fiber.join(primed).pipe(Effect.timeoutOption(PRIME_WITHIN));
-  }
+  // on beside the start, in the tailnets' scope, until one challenge is answered.
+  const scope = yield* Effect.scope;
+  const primeUntilAnswered = (session: Electron.Session) =>
+    firstDomain === undefined
+      ? Effect.void
+      : primeProxyCredentials(session, proxy, firstDomain).pipe(
+          Effect.repeat({ schedule: Schedule.spaced(PRIME_WITHIN), until: (answered) => answered }),
+          Effect.forkIn(scope),
+          Effect.flatMap((primed) => Fiber.join(primed).pipe(Effect.timeoutOption(PRIME_WITHIN))),
+          Effect.asVoid,
+        );
+  yield* primeUntilAnswered(options.session);
 
   let board = startingBoard(options.tailnets.map((tailnet) => tailnet.tailnet));
   let signIns: ReadonlyMap<string, string> = new Map();
@@ -462,16 +466,7 @@ export const run = Effect.fn("Tailnet.run")(function* (options: TailnetOptions) 
     proxyFor: (host) => proxyForHost(options.tailnets, proxy, host),
     signInAddress: (tailnet) => Option.fromUndefinedOr(signIns.get(tailnet)),
     routeSession: (session) =>
-      routeThrough(session).pipe(
-        Effect.andThen(
-          firstDomain === undefined
-            ? Effect.void
-            : primeProxyCredentials(session, proxy, firstDomain).pipe(
-                Effect.timeoutOption(PRIME_WITHIN),
-                Effect.asVoid,
-              ),
-        ),
-      ),
+      routeThrough(session).pipe(Effect.andThen(primeUntilAnswered(session))),
   };
   return tailnets;
 });

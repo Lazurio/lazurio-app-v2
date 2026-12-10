@@ -37,7 +37,8 @@ export interface PanelSessionsOptions {
 
 export interface PanelSessions {
   readonly sessionFor: (environment: PanelEnvironment) => Effect.Effect<Electron.Session>;
-  // At a sign-out: everything of the panel's sessions goes, storage, cache and HTTP credentials.
+  // At a sign-out: everything of the panel's sessions goes, storage, cache, HTTP credentials and
+  // the folders of the persistent ones.
   readonly clearAll: Effect.Effect<void>;
 }
 
@@ -89,23 +90,30 @@ const removeOtherSignIns = Effect.fn("PanelSessions.removeOtherSignIns")(functio
 });
 
 export const make = Effect.fn("PanelSessions.make")(function* (options: PanelSessionsOptions) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
   yield* removeOtherSignIns(options.partitionsDirectory, yield* options.signInKey);
   const persistent = new Map<string, Electron.Session>();
   const memory = new Set<Electron.Session>();
   let opened = 0;
 
   // A new session takes the remote views' hardening and routing, and declines downloads until
-  // the panel has a place to show them (round 6).
+  // the panel has a place to show them (round 6). Electron gives the same session for a name
+  // again, also after a sign-out cleared it, so each is prepared once.
+  const prepared = new WeakSet<Electron.Session>();
   const prepare = (session: Electron.Session) =>
-    options.harden(session).pipe(
-      Effect.andThen(options.route(session)),
-      Effect.andThen(
-        Effect.sync(() => {
-          session.on("will-download", (event) => event.preventDefault());
-        }),
-      ),
-      Effect.as(session),
-    );
+    prepared.has(session)
+      ? Effect.succeed(session)
+      : options.harden(session).pipe(
+          Effect.andThen(options.route(session)),
+          Effect.andThen(
+            Effect.sync(() => {
+              session.on("will-download", (event) => event.preventDefault());
+              prepared.add(session);
+            }),
+          ),
+          Effect.as(session),
+        );
 
   const inMemory = (environmentId: string) =>
     Effect.suspend(() => {
@@ -131,6 +139,8 @@ export const make = Effect.fn("PanelSessions.make")(function* (options: PanelSes
       persistent.set(partition, session);
       return yield* prepare(session);
     }),
+    // First the sessions this run opened, through Electron, then every persistent panel partition's
+    // folder, as a start without a sign-in removes them: nothing of the panel outlives a sign-out.
     clearAll: Effect.promise(() =>
       Promise.all(
         [...persistent.values(), ...memory].map((session) =>
@@ -144,6 +154,9 @@ export const make = Effect.fn("PanelSessions.make")(function* (options: PanelSes
           memory.clear();
         }),
       ),
+      Effect.andThen(removeOtherSignIns(options.partitionsDirectory, Option.none())),
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, path),
     ),
   };
   return panelSessions;

@@ -24,8 +24,12 @@ const harness = (key: Option.Option<string>, partitionsDirectory: string) => {
   const hardened: Array<string> = [];
   const routed: Array<string> = [];
   const asSession = (fake: FakeSession) => fake as unknown as Electron.Session;
+  // Electron gives the same session for the same partition's name.
+  const byName = new Map<string, Electron.Session>();
   const options: PanelSessions.PanelSessionsOptions = {
     fromPartition: (partition) => {
+      const known = byName.get(partition);
+      if (known !== undefined) return known;
       const fake: FakeSession = { partition, cleared: [], downloads: [] };
       const session = {
         ...fake,
@@ -37,7 +41,9 @@ const harness = (key: Option.Option<string>, partitionsDirectory: string) => {
         clearAuthCache: async () => void fake.cleared.push("auth"),
       };
       made.push(fake);
-      return asSession(session as unknown as FakeSession);
+      const made_ = asSession(session as unknown as FakeSession);
+      byName.set(partition, made_);
+      return made_;
     },
     harden: (session) =>
       Effect.sync(() => void hardened.push((session as unknown as FakeSession).partition)),
@@ -87,7 +93,7 @@ describe("PanelSessions", () => {
         const panel = yield* PanelSessions.make(test.options);
         const first = yield* panel.sessionFor({ environmentId: OTHER, access });
         const second = yield* panel.sessionFor({ environmentId: OTHER, access });
-        assert.notStrictEqual(first, second);
+        assert.notStrictEqual(partitionOf(first), partitionOf(second));
         for (const session of [first, second]) {
           assert.isFalse(partitionOf(session).startsWith("persist:"), partitionOf(session));
           assert.include(partitionOf(session), OTHER);
@@ -127,24 +133,61 @@ describe("PanelSessions", () => {
     ),
   );
 
-  it.effect("clears every panel session at a sign-out, and touches no other session", () =>
+  it.effect("clears every panel session at a sign-out, and removes every panel folder", () =>
     inTemp((directory) =>
       Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        // A partition of this sign-in from an earlier run, never opened in this one, and others'.
+        for (const name of [
+          `lazurio-panel-${KEY}-00000000-0000-4000-8000-0000000e0009`,
+          "lazurio-remote",
+          "lazurio-chat",
+        ]) {
+          yield* fileSystem.makeDirectory(path.join(directory, name, "Cookies"), {
+            recursive: true,
+          });
+        }
         const test = harness(Option.some(KEY), directory);
         const panel = yield* PanelSessions.make(test.options);
         yield* panel.sessionFor({ environmentId: OWN, access: "own" });
+        yield* fileSystem.makeDirectory(path.join(directory, `lazurio-panel-${KEY}-${OWN}`));
         yield* panel.sessionFor({ environmentId: OTHER, access: "service" });
         yield* panel.clearAll;
         assert.lengthOf(test.made, 2);
         for (const session of test.made) {
           assert.sameMembers(session.cleared, ["storage", "cache", "auth"], session.partition);
-          assert.isTrue(session.partition.includes("lazurio-panel-"), session.partition);
         }
-        // After the sign-out a session is made anew, not one of before.
+        assert.sameMembers(
+          [...(yield* fileSystem.readDirectory(directory))],
+          ["lazurio-remote", "lazurio-chat"],
+        );
+        // The same session again after the sign-out is prepared only once.
         yield* panel.sessionFor({ environmentId: OWN, access: "own" });
-        assert.lengthOf(test.made, 3);
+        assert.lengthOf(test.hardened, 2);
+        assert.lengthOf(test.made[0]?.downloads ?? [], 1);
       }),
     ),
+  );
+
+  // main.ts's wiring, which a unit test does not reach: the flag is off by default, and the app's
+  // sign-out clears the panel's sessions.
+  it.effect("is off by default in main.ts, and the app's sign-out clears it", () =>
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const source = yield* (yield* FileSystem.FileSystem).readFileString(
+        path.join(import.meta.dirname, "main.ts"),
+      );
+      assert.match(
+        source,
+        /Config\.Boolean\(PanelSessions\.RIGHT_PANEL_FLAG_ENV\)\.pipe\(\s*Config\.withDefault\(false\)/u,
+      );
+      const signOut = source.slice(
+        source.indexOf("const signOutApp = Effect.suspend("),
+        source.indexOf("}).pipe(", source.indexOf("const signOutApp = Effect.suspend(")),
+      );
+      assert.include(signOut, "panel.clearAll");
+    }).pipe(Effect.provide(NodeServices.layer)),
   );
 
   it.effect.each([

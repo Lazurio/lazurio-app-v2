@@ -130,7 +130,11 @@ interface Harness {
   readonly transport: NativeChatTransportShape;
   readonly sockets: Array<FakeSocketHandle>;
   readonly keysSeen: Array<DpopKeyPair>;
-  readonly revokeCalls: Array<{ readonly sessionId: string; readonly authenticatorToken: string }>;
+  readonly pairedKeyThumbprints: Array<string>;
+  readonly revokeCalls: Array<{
+    readonly sessionId: string;
+    readonly authenticatorToken: string;
+  }>;
   readonly state: {
     nowMs: number;
     pairCount: number;
@@ -139,8 +143,11 @@ interface Harness {
     authMode: "ok" | "scope-not-granted" | "signed-out" | "unreachable" | "unauthorized";
     authSessionId: string | undefined;
     pairStatus: number;
+    pairErrorCode: string | undefined;
+    pairUnsupportedGateway: boolean;
     exchangeStatus: number;
     ticketStatus: number;
+    ticketErrorCode: string | undefined;
     listThreadsStatus: number;
     listedThreads: ReadonlyArray<{
       readonly threadId: string;
@@ -169,8 +176,11 @@ const makeHarness = Effect.fn("NativeChatSessionTest.makeHarness")(function* () 
   const authRef = yield* SubscriptionRef.make<AuthState>("signedIn");
   const sockets: Array<FakeSocketHandle> = [];
   const keysSeen: Array<DpopKeyPair> = [];
-  const revokeCalls: Array<{ readonly sessionId: string; readonly authenticatorToken: string }> =
-    [];
+  const pairedKeyThumbprints: Array<string> = [];
+  const revokeCalls: Array<{
+    readonly sessionId: string;
+    readonly authenticatorToken: string;
+  }> = [];
   const tokenToSessionId = new Map<string, string>();
   const state: Harness["state"] = {
     nowMs: BASE_NOW_MS,
@@ -180,8 +190,11 @@ const makeHarness = Effect.fn("NativeChatSessionTest.makeHarness")(function* () 
     authMode: "ok",
     authSessionId: "auth-session-1",
     pairStatus: 200,
+    pairErrorCode: undefined,
+    pairUnsupportedGateway: false,
     exchangeStatus: 200,
     ticketStatus: 200,
+    ticketErrorCode: undefined,
     listThreadsStatus: 200,
     listedThreads: [
       { threadId: "thread-plan", title: "Quarterly planning" },
@@ -226,8 +239,9 @@ const makeHarness = Effect.fn("NativeChatSessionTest.makeHarness")(function* () 
   };
 
   const transport: NativeChatTransportShape = {
-    pair: (target, _token) =>
+    pair: (target, _token, dpopKeyPair) =>
       Effect.gen(function* () {
+        pairedKeyThumbprints.push(dpopKeyPair.thumbprint);
         const gate = state.gateNextPair;
         const entered = state.enteredNextPair;
         if (gate !== undefined) {
@@ -237,11 +251,19 @@ const makeHarness = Effect.fn("NativeChatSessionTest.makeHarness")(function* () 
           yield* Deferred.await(gate);
         }
         state.pairCount += 1;
+        if (state.pairUnsupportedGateway) {
+          return yield* new NativeChatTransportError({
+            reason: "unsupported-gateway",
+            url: target.chatOrigin,
+            detail: "unsupported gateway version",
+          });
+        }
         if (state.pairStatus !== 200) {
           return yield* new NativeChatTransportError({
             reason: "http-status",
             status: state.pairStatus,
             url: target.chatOrigin,
+            ...(state.pairErrorCode === undefined ? {} : { errorCode: state.pairErrorCode }),
           });
         }
         return {
@@ -303,6 +325,7 @@ const makeHarness = Effect.fn("NativeChatSessionTest.makeHarness")(function* () 
             reason: "http-status",
             status: state.ticketStatus,
             url: target.chatOrigin,
+            ...(state.ticketErrorCode === undefined ? {} : { errorCode: state.ticketErrorCode }),
           });
         }
         return {
@@ -311,7 +334,7 @@ const makeHarness = Effect.fn("NativeChatSessionTest.makeHarness")(function* () 
         };
       }),
 
-    issueWebSocketTicket: (target, _accessToken, _dpopKeyPair) =>
+    issueWebSocketTicket: (target) =>
       Effect.gen(function* () {
         const gate = state.gateNextTicket;
         const entered = state.enteredNextTicket;
@@ -327,6 +350,7 @@ const makeHarness = Effect.fn("NativeChatSessionTest.makeHarness")(function* () 
             reason: "http-status",
             status: state.ticketStatus,
             url: target.chatOrigin,
+            ...(state.ticketErrorCode === undefined ? {} : { errorCode: state.ticketErrorCode }),
           });
         }
         return {
@@ -335,7 +359,7 @@ const makeHarness = Effect.fn("NativeChatSessionTest.makeHarness")(function* () 
         };
       }),
 
-    listThreads: (target, _accessToken, _dpopKeyPair) =>
+    listThreads: (target) =>
       Effect.gen(function* () {
         if (state.listThreadsStatus !== 200) {
           return yield* new NativeChatTransportError({
@@ -353,7 +377,7 @@ const makeHarness = Effect.fn("NativeChatSessionTest.makeHarness")(function* () 
         };
       }),
 
-    requestAuthenticatedHttp: (target, _accessToken, _dpopKeyPair, _request) =>
+    requestAuthenticatedHttp: (target) =>
       Effect.fail(
         new NativeChatTransportError({
           reason: "http-status",
@@ -362,7 +386,7 @@ const makeHarness = Effect.fn("NativeChatSessionTest.makeHarness")(function* () 
         }),
       ),
 
-    connectWebSocketPath: (_target, _ticket, dpopKeyPair, _wsOptions) =>
+    connectWebSocketPath: (_target, _ticket, dpopKeyPair) =>
       makeFakeSocket(dpopKeyPair).pipe(Effect.map((handle) => handle.ws)),
 
     connectWebSocket: (_target, _ticket, dpopKeyPair) =>
@@ -413,6 +437,7 @@ const makeHarness = Effect.fn("NativeChatSessionTest.makeHarness")(function* () 
     transport,
     sockets,
     keysSeen,
+    pairedKeyThumbprints,
     revokeCalls,
     state,
     resolveSessionId,
@@ -3564,6 +3589,159 @@ describe("NativeChatSession", () => {
           yield* TestClock.adjust(Duration.millis(WS_RPC_FAMILY_BUDGET_MS));
           yield* Deferred.await(interruptedStalledSend);
           assert.strictEqual(familyCalls.length, 0);
+        }),
+      ).pipe(Effect.scoped, Effect.provide(FileSystemLayer)),
+  );
+
+  it.effect(
+    "binds the same DPoP key on pairing and exchange and fails closed on unsupported-gateway",
+    () =>
+      withTempDir((storageDir) =>
+        Effect.gen(function* () {
+          const harness = yield* makeHarness();
+          const keystore = makeMemoryKeystore();
+
+          // 1. Older gateway without `gateway: { version: 1 }` fails closed (no outage retry).
+          harness.state.pairUnsupportedGateway = true;
+          const unsupportedManager = yield* make({
+            auth: harness.auth,
+            transport: harness.transport,
+            keystore,
+            storageDir,
+            allowWithoutKeystore: false,
+            nowMs: Effect.sync(() => harness.state.nowMs),
+            resolveSessionId: harness.resolveSessionId,
+          });
+          const err = yield* Effect.flip(unsupportedManager.connect(TARGET));
+          assert.strictEqual(err.reason, "refused");
+          assert.strictEqual(err.detail, "unsupported-gateway");
+          const refusedSnap = yield* unsupportedManager.snapshot(TARGET.environmentId);
+          assert.deepStrictEqual(refusedSnap.state, {
+            phase: "refused",
+            reason: "unsupported-gateway",
+          });
+          assert.strictEqual(harness.state.exchangeCount, 0);
+          assert.strictEqual(NodeFS.readdirSync(storageDir).length, 0);
+
+          // 2. Supported gateway v1 binds the same key on pair + exchange and persists cleanly.
+          harness.state.pairUnsupportedGateway = false;
+          yield* unsupportedManager.connect(TARGET);
+          assert.strictEqual(harness.pairedKeyThumbprints.length, 2);
+          assert.strictEqual(harness.keysSeen.length, 1);
+          assert.strictEqual(harness.pairedKeyThumbprints[1], harness.keysSeen[0]?.thumbprint);
+
+          // 3. Restart restores sealed v2 record with the same key without re-pairing.
+          const restoredManager = yield* make({
+            auth: harness.auth,
+            transport: harness.transport,
+            keystore,
+            storageDir,
+            allowWithoutKeystore: false,
+            nowMs: Effect.sync(() => harness.state.nowMs),
+            resolveSessionId: harness.resolveSessionId,
+          });
+          yield* restoredManager.connect(TARGET);
+          assert.strictEqual(harness.state.pairCount, 2);
+          const restoredGrant = yield* restoredManager.getActiveGrant(TARGET.environmentId);
+          assert.isTrue(Option.isSome(restoredGrant));
+          if (Option.isSome(restoredGrant)) {
+            assert.strictEqual(
+              restoredGrant.value.dpopKeyPair.thumbprint,
+              harness.pairedKeyThumbprints[1],
+            );
+          }
+
+          // 4. Only 401 gateway_proof_clock classifies as clock-skew (recovers on explicit retry).
+          harness.state.pairStatus = 401;
+          harness.state.pairErrorCode = "gateway_proof_clock";
+          const clockDir = NodePath.join(storageDir, "gateway_proof_clock");
+          NodeFS.mkdirSync(clockDir, { recursive: true });
+          const clockManager = yield* make({
+            auth: harness.auth,
+            transport: harness.transport,
+            keystore,
+            storageDir: clockDir,
+            allowWithoutKeystore: false,
+            nowMs: Effect.sync(() => harness.state.nowMs),
+            resolveSessionId: harness.resolveSessionId,
+          });
+          const clockErr = yield* Effect.flip(clockManager.connect(TARGET));
+          assert.strictEqual(clockErr.reason, "refused");
+          assert.strictEqual(clockErr.status, 401);
+          assert.strictEqual(clockErr.detail, "clock-skew");
+          const clockSnap = yield* clockManager.snapshot(TARGET.environmentId);
+          assert.deepStrictEqual(clockSnap.state, {
+            phase: "refused",
+            status: 401,
+            reason: "clock-skew",
+          });
+          // User fixes system clock and clicks Retry ("Zkusit znovu").
+          harness.state.pairStatus = 200;
+          harness.state.pairErrorCode = undefined;
+          const recovered = yield* clockManager.connect(TARGET);
+          assert.strictEqual(recovered.state.phase, "connected");
+
+          // 5. 401 gateway_proof_invalid is NOT clock-skew: on restore it wipes stale creds and
+          //    re-pairs once; if it repeats on pair, it reports generic unauthorized refusal.
+          const pairCountBeforeInvalid = harness.state.pairCount;
+          let invalidTicketOnce = true;
+          const origIssueTicket = harness.transport.issueWebSocketTicket;
+          const restoreInvalidTransport: NativeChatTransportShape = {
+            ...harness.transport,
+            issueWebSocketTicket: (target, accessToken, dpopKeyPair) => {
+              if (invalidTicketOnce) {
+                invalidTicketOnce = false;
+                return Effect.fail(
+                  new NativeChatTransportError({
+                    reason: "http-status",
+                    status: 401,
+                    url: target.chatOrigin,
+                    errorCode: "gateway_proof_invalid",
+                  }),
+                );
+              }
+              return origIssueTicket(target, accessToken, dpopKeyPair);
+            },
+          };
+          const rePairManager = yield* make({
+            auth: harness.auth,
+            transport: restoreInvalidTransport,
+            keystore,
+            storageDir: clockDir,
+            allowWithoutKeystore: false,
+            nowMs: Effect.sync(() => harness.state.nowMs),
+            resolveSessionId: harness.resolveSessionId,
+          });
+          const rePaired = yield* rePairManager.connect(TARGET);
+          assert.strictEqual(rePaired.state.phase, "connected");
+          assert.strictEqual(harness.state.pairCount, pairCountBeforeInvalid + 1);
+
+          // Repeated 401 gateway_proof_invalid on pairing -> generic unauthorized (never clock-skew).
+          harness.state.pairStatus = 401;
+          harness.state.pairErrorCode = "gateway_proof_invalid";
+          const invalidDir = NodePath.join(storageDir, "gateway_proof_invalid");
+          NodeFS.mkdirSync(invalidDir, { recursive: true });
+          const invalidManager = yield* make({
+            auth: harness.auth,
+            transport: harness.transport,
+            keystore,
+            storageDir: invalidDir,
+            allowWithoutKeystore: false,
+            nowMs: Effect.sync(() => harness.state.nowMs),
+            resolveSessionId: harness.resolveSessionId,
+          });
+          const invalidErr = yield* Effect.flip(invalidManager.connect(TARGET));
+          assert.strictEqual(invalidErr.reason, "refused");
+          assert.strictEqual(invalidErr.status, 401);
+          assert.strictEqual(invalidErr.detail, "unauthorized");
+          const invalidSnap = yield* invalidManager.snapshot(TARGET.environmentId);
+          assert.deepStrictEqual(invalidSnap.state, {
+            phase: "refused",
+            status: 401,
+            reason: "unauthorized",
+          });
+          harness.state.pairStatus = 200;
+          harness.state.pairErrorCode = undefined;
         }),
       ).pipe(Effect.scoped, Effect.provide(FileSystemLayer)),
   );

@@ -33,6 +33,7 @@ import {
   encodeSearchThreadsRpcRequest,
   generateDpopKeyPair,
   importDpopKeyPair,
+  isGatewayClockSkewErrorCode,
   matchLocalThreadTitles,
   MAX_CHAT_SESSION_TTL_MS,
   MAX_THREAD_FAMILY_LOOKUPS,
@@ -206,7 +207,13 @@ export type NativeChatState =
   | {
       readonly phase: "refused";
       readonly status?: number;
-      readonly reason: "unauthorized" | "forbidden" | "conflict" | "lease-revoked";
+      readonly reason:
+        | "unauthorized"
+        | "forbidden"
+        | "conflict"
+        | "lease-revoked"
+        | "clock-skew"
+        | "unsupported-gateway";
       readonly wipeFailed?: boolean;
     };
 
@@ -381,6 +388,7 @@ export interface NativeChatSessionShape {
     environmentId: string,
     generation: number,
     status: 401 | 403 | 409,
+    errorCode?: string,
   ) => Effect.Effect<void>;
   // Subscribes to generation swaps, 0252 refusals, disconnects, and sign-outs so relayed ports tear down immediately.
   readonly onCredentialsInvalidated: (
@@ -400,7 +408,12 @@ type FailureClassification =
   | {
       readonly kind: "hard-refusal";
       readonly status?: number;
-      readonly reason: "unauthorized" | "forbidden" | "conflict";
+      readonly reason:
+        | "unauthorized"
+        | "forbidden"
+        | "conflict"
+        | "clock-skew"
+        | "unsupported-gateway";
     }
   | { readonly kind: "retryable"; readonly detail: string };
 
@@ -431,7 +444,13 @@ const classifyAuthFailure = (error: PairingAuthFailure): FailureClassification =
 };
 
 const classifyTransportFailure = (error: NativeChatTransportError): FailureClassification => {
+  if (error.reason === "unsupported-gateway") {
+    return { kind: "hard-refusal", reason: "unsupported-gateway" };
+  }
   if (error.reason === "http-status" || error.reason === "websocket-upgrade-refused") {
+    if (error.status === 401 && isGatewayClockSkewErrorCode(error.errorCode)) {
+      return { kind: "hard-refusal", status: 401, reason: "clock-skew" };
+    }
     return error.status === undefined
       ? { kind: "retryable", detail: error.message }
       : classifyHttpStatus(error.status);
@@ -1939,20 +1958,7 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
             );
           }
 
-          // Step 3: POST /.lazurio/native/chat/pairing over helper-backed tailnet transport.
-          const pairResult = yield* options.transport
-            .pair(slot.target, tokenResult.success)
-            .pipe(Effect.result);
-          if (pairResult._tag === "Failure") {
-            return yield* applyClassification(
-              slot,
-              classifyTransportFailure(pairResult.failure),
-              scheduleRetryOnOutage,
-              "swap",
-            );
-          }
-
-          // Step 4: Generate fresh ES256 DPoP keypair and exchange bootstrap credential.
+          // Step 3: Generate fresh ES256 DPoP keypair so pairing binds its thumbprint to the lease.
           const nextKeyPair = yield* generateDpopKeyPair().pipe(
             Effect.mapError(
               (error) =>
@@ -1967,6 +1973,19 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
           let keyCommitted = false;
           let supersededKeyToDestroy: DpopKeyPair | undefined;
           return yield* Effect.gen(function* () {
+            // Step 4: POST /.lazurio/native/chat/pairing with DPoP proof and exchange bootstrap.
+            const pairResult = yield* options.transport
+              .pair(slot.target, tokenResult.success, nextKeyPair)
+              .pipe(Effect.result);
+            if (pairResult._tag === "Failure") {
+              nextKeyPair.destroy();
+              return yield* applyClassification(
+                slot,
+                classifyTransportFailure(pairResult.failure),
+                scheduleRetryOnOutage,
+                "swap",
+              );
+            }
             const grantResult = yield* options.transport
               .exchangeBootstrap(slot.target, pairResult.success, nextKeyPair)
               .pipe(Effect.result);
@@ -2159,7 +2178,11 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
         const renewed = yield* restore(
           Effect.gen(function* () {
             const token = yield* options.auth.nativeChatPairingToken;
-            const pairing = yield* options.transport.pair(slot.target, token);
+            const pairing = yield* options.transport.pair(
+              slot.target,
+              token,
+              snapshot.credential.keyPair,
+            );
             const grant = yield* options.transport.exchangeBootstrap(
               slot.target,
               pairing,
@@ -2667,16 +2690,20 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
           if (wsResult._tag === "Success") {
             return yield* snapshotOf(slot);
           }
+          const afterState = yield* SubscriptionRef.get(slot.stateRef);
           // If sign-out or disconnect happened during restore, never fall through to re-pair.
+          // A 401 unauthorized (e.g. gateway_proof_invalid after a gateway restart) wipes the
+          // stale credential and falls through to one fresh re-pair below.
+          const wasRefusedUnauthorized =
+            afterState.phase === "refused" && afterState.reason === "unauthorized";
           if (
             signedOut ||
             globalSignOutEpoch !== restoreSignOutEpoch ||
-            slot.wipeEpoch !== restoreWipeEpoch
+            (slot.wipeEpoch !== restoreWipeEpoch && !wasRefusedUnauthorized)
           ) {
             return yield* wsResult.failure;
           }
-          // If the restored credential was refused with 403/409, do not re-pair in a loop.
-          const afterState = yield* SubscriptionRef.get(slot.stateRef);
+          // If the restored credential was refused with 403/409/clock-skew, do not re-pair.
           if (afterState.phase === "refused" && afterState.reason !== "unauthorized") {
             return yield* wsResult.failure;
           }
@@ -3180,11 +3207,19 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
     environmentId: string,
     generation: number,
     status: 401 | 403 | 409,
+    errorCode?: string,
   ) {
     const slot = slots.get(environmentId);
     if (slot === undefined || Option.isNone(slot.activeCredential)) return;
     if (slot.activeCredential.value.generation !== generation) return;
-    const reason = status === 401 ? "unauthorized" : status === 403 ? "forbidden" : "conflict";
+    const reason =
+      status === 401
+        ? isGatewayClockSkewErrorCode(errorCode)
+          ? "clock-skew"
+          : "unauthorized"
+        : status === 403
+          ? "forbidden"
+          : "conflict";
     yield* wipeSlotCredentials(slot, { phase: "refused", status, reason });
   });
 

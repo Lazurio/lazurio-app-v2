@@ -30,7 +30,6 @@ export const bubbleOf = (senderId: number): Strip | undefined => strips.get(send
 export const roomView = (room: number): TabsView => ({
   hasPage: false,
   loading: false,
-  microphone: false,
   canGoBack: false,
   canGoForward: false,
   bubbleRoom: Math.max(0, Math.round(room)),

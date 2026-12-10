@@ -56,8 +56,11 @@ jobs:
             security create-keychain -p fixture "$keychain"
             security import "$out/developer-id.p12" -k "$keychain" \
               -P "$(cat "$out/developer-id.pass")" -T /usr/bin/codesign
-            security find-identity -p codesigning "$keychain" |
-              grep -q '"Developer ID Application: Fixture (ABCDE12345)"' ||
+            # Listed under the codesigning policy, as electron-builder looks one up. Self-signed, so not
+            # valid on this runner, which the check does not ask.
+            identities="$(security find-identity -p codesigning "$keychain")"
+            echo "$identities"
+            grep -q '"Developer ID Application: Fixture (ABCDE12345)"' <<<"$identities" ||
               { echo "::error::security imported the $format certificate without its identity"; exit 1; }
             echo "The $format certificate, sealed again, imports on macOS with its identity"
           done

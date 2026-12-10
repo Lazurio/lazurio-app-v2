@@ -23,6 +23,12 @@ serial = $dir/serial
 default_md = sha256
 policy = anything
 unique_subject = no
+# As Apple's: for signing code only, so macOS lists it under its codesigning policy.
+x509_extensions = codesigning
+[codesigning]
+basicConstraints = critical, CA:false
+keyUsage = critical, digitalSignature
+extendedKeyUsage = critical, codeSigning
 [anything]
 commonName = supplied
 organizationalUnitName = optional
@@ -33,7 +39,7 @@ EOF
 certificate() {
   local name=$1 common=$2 team=$3
   shift 3
-  "$openssl" req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+  "$openssl" req -new -newkey rsa:2048 -nodes \
     -keyout "$name.key" -out "$name.csr" -subj "/CN=$common/OU=$team/O=Fixture" 2>/dev/null
   "$openssl" ca -batch -selfsign -config ca.cnf -keyfile "$name.key" -in "$name.csr" \
     -out "$name.crt" "$@" 2>/dev/null

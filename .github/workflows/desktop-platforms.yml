@@ -1,6 +1,8 @@
 # macOS and Windows: build, end-to-end and the Electron Fuses of the built app. Runs when a pull
 # request changes the app, the helpers, the protocol or their tools, on demand, and from a release
-# workflow before every release (docs/adr/0001).
+# workflow before every release (docs/adr/0001). After a merge to main the same job runs once more on
+# macOS 26, the system people run (#4): not on pull requests and not required, because the macOS 26
+# runners are often busy and must not hold up a merge. A failure there is fixed by the next PR.
 name: Desktop on macOS and Windows
 
 on:
@@ -15,7 +17,23 @@ on:
       - pnpm-lock.yaml
       - pnpm-workspace.yaml
       - .github/workflows/desktop-platforms.yml
+  push:
+    branches: [main]
+    paths:
+      - apps/desktop/**
+      - helpers/**
+      - packages/**
+      - proto/**
+      - scripts/**
+      - pnpm-lock.yaml
+      - pnpm-workspace.yaml
+      - .github/workflows/desktop-platforms.yml
   workflow_dispatch:
+    inputs:
+      macos_26:
+        description: Run on macOS 26 only, as after a merge to main
+        type: boolean
+        default: false
   workflow_call:
 
 permissions:
@@ -56,7 +74,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, windows-2025]
+        # macOS 15 keeps the oldest supported system honest on every pull request; macOS 26 is
+        # checked after the merge to main (#4).
+        os: >-
+          ${{ fromJSON((github.event_name == 'push' || inputs.macos_26) && '["macos-26"]'
+          || '["macos-15", "windows-2025"]') }}
     runs-on: ${{ matrix.os }}
     env:
       # Unsigned until the signing identities exist; electron-builder must not pick a random one.

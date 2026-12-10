@@ -12,6 +12,8 @@ export interface PanelRequests {
   readonly fail: (id: number) => void;
   // The window closed: nothing waits any more.
   readonly reset: () => void;
+  // Whether a request waits for its page.
+  readonly waiting: () => boolean;
 }
 
 export const makePanelRequests = (): PanelRequests => {
@@ -38,5 +40,6 @@ export const makePanelRequests = (): PanelRequests => {
     reset: () => {
       waiting = undefined;
     },
+    waiting: () => waiting !== undefined,
   };
 };

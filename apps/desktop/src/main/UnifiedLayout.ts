@@ -24,15 +24,19 @@ export const NARROW_BREAKPOINT = 780;
 const NARROW_PANEL = 380;
 const NARROW_SHARE = 0.88;
 
+// `bubble` is the height the top bar's status bubble takes over Chat while it is open: the bar's
+// view grows by it, over Chat and the panel, and they keep their place.
 export const unifiedLayout = (
   window: { readonly width: number; readonly height: number },
   panelOpen: boolean,
+  bubble = 0,
 ): UnifiedLayout => {
   const width = Math.max(0, Math.round(window.width));
   const height = Math.max(0, Math.round(window.height));
   const top = Math.min(TOPBAR_HEIGHT, height);
   const below = height - top;
-  const topbar = { x: 0, y: 0, width, height: top };
+  const grown = Math.min(height, top + Math.max(0, Math.round(bubble)));
+  const topbar = { x: 0, y: 0, width, height: grown };
   if (!panelOpen) return { topbar, chat: { x: 0, y: top, width, height: below }, panel: undefined };
   if (width <= NARROW_BREAKPOINT) {
     const panelWidth = Math.min(NARROW_PANEL, Math.floor(width * NARROW_SHARE));

@@ -1683,6 +1683,23 @@ const program = Effect.gen(function* () {
           ),
       }),
     );
+    // Another Environment chosen: the right panel follows it, shown or opening, never the earlier.
+    if (Option.isSome(environmentSwitcher)) {
+      const switcher = environmentSwitcher.value;
+      let chosen = Option.none<string>();
+      const followChoice = () =>
+        Effect.runForkWith(panelServices)(
+          Effect.map(switcher.state, (state) => {
+            if (Option.getOrNull(state.current) === Option.getOrNull(chosen)) return;
+            chosen = state.current;
+            Option.map(nativeChatPanel, (panel) => panel.environmentChanged());
+          }),
+        );
+      yield* Effect.acquireRelease(
+        Effect.sync(() => switcher.onChange(followChoice)),
+        (stop) => Effect.sync(stop),
+      );
+    }
   }
   // The app ends only when it quits: Quit in the tray, Cmd+Q on a Mac, a session that ends, or
   // opening the window failing. Closing the window hides it (Lifecycle.closeStep), so the app and

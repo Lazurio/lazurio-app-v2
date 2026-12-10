@@ -153,6 +153,20 @@ describe("NativeChatCatalog", () => {
     );
   });
 
+  it.each([
+    ["retired", { ...TEAM, state: "retired" }],
+    ["prepared", { ...TEAM, state: "prepared" }],
+    ["marked invalid by Auth", { id: TEAM.id, state: "invalid" }],
+    ["without t3code", { ...TEAM, apps: ["launchpad"] }],
+  ] as const)(
+    "lists no Environment whose id comes again in a record %s, which is no target itself",
+    (_case, duplicate) => {
+      const catalog = makeCatalog([TEAM, duplicate]);
+      assert.deepStrictEqual(catalog.listAvailable(), []);
+      assert.isTrue(Option.isNone(catalog.resolveTarget(TEAM.id)));
+    },
+  );
+
   it("knows no Environment while Auth has no read for the app", () => {
     const catalog = makeCatalog(noEnvironments.views());
     assert.deepStrictEqual(catalog.listAvailable(), []);

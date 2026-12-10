@@ -104,24 +104,31 @@ const labelFor = (
     : { name: resolved.name, organization: resolved.organization };
 };
 
-// The catalog of the source's records. An `id` that comes twice is no Environment the app may
-// trust, as Auth answers such a read with an error, so neither is listed.
+// The ids of all the source's views, valid or not: an `id` that comes twice in any form is no
+// Environment the app may trust, as Auth answers such a read with an error, so none of it lists.
+const IdOnlySchema = Schema.Struct({ id: Schema.String });
+const decodeIdOnly = Schema.decodeUnknownOption(IdOnlySchema);
+
+// The catalog of the source's records.
 export const makeCatalog = (
   views: ReadonlyArray<unknown>,
   namesOf: (launchpadOrigin: string) => EnvironmentNames | undefined = () => undefined,
 ): NativeChatCatalog => {
-  const targets = views.flatMap((view) => Option.toArray(chatTargetOf(view)));
   const counts = new Map<string, number>();
-  for (const { environmentId } of targets) {
-    counts.set(environmentId, (counts.get(environmentId) ?? 0) + 1);
+  for (const view of views) {
+    for (const { id } of Option.toArray(decodeIdOnly(view))) {
+      counts.set(id, (counts.get(id) ?? 0) + 1);
+    }
   }
   const entries = new Map<string, CatalogEntry>();
-  for (const target of targets) {
-    if (counts.get(target.environmentId) !== 1) continue;
-    entries.set(target.environmentId, {
-      ...target,
-      ...labelFor(target.launchpadOrigin, namesOf(target.launchpadOrigin)),
-    });
+  for (const view of views) {
+    for (const target of Option.toArray(chatTargetOf(view))) {
+      if (counts.get(target.environmentId) !== 1) continue;
+      entries.set(target.environmentId, {
+        ...target,
+        ...labelFor(target.launchpadOrigin, namesOf(target.launchpadOrigin)),
+      });
+    }
   }
   const byLaunchpad = (launchpadOrigin: string) =>
     [...entries.values()].find((entry) => entry.launchpadOrigin === launchpadOrigin);

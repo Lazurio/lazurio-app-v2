@@ -45,6 +45,8 @@ describe("NativeChatCatalog", () => {
       Option.some("team"),
     );
     assert.deepStrictEqual(catalog.kindOf("00000000-0000-4000-8000-0000000e0999"), Option.none());
+    const personal = Option.getOrThrow(chatTargetOf(PERSONAL)).environmentId;
+    assert.deepStrictEqual(catalog.kindOf(personal), Option.some("personal"));
   });
 
   it.each([

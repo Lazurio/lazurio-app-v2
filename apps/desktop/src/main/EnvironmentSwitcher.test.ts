@@ -84,6 +84,14 @@ describe("the Environment switcher's model", () => {
     assert.strictEqual(Switcher.typed(Switcher.initial, "x"), Switcher.initial);
   });
 
+  it("starts the cursor on the first match again when the search changes", () => {
+    let state = open();
+    for (let step = 0; step < 4; step += 1) state = Switcher.moved(ALL, state, 1);
+    state = Switcher.typed(state, "prostredi");
+    assert.deepStrictEqual(state.dialog, { _tag: "Open", query: "prostredi", cursor: 0 });
+    assert.deepStrictEqual(Switcher.chosen(ALL, state).environmentId, Option.some("b"));
+  });
+
   it("moves the cursor down and up, and stops at the ends", () => {
     let state = open();
     state = Switcher.moved(ALL, state, -1);

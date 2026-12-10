@@ -237,4 +237,22 @@ describe("NativeChatCatalog", () => {
     );
     assert.deepStrictEqual(catalog.labelOf("unknown"), { name: "unknown" });
   });
+
+  it("tells its listeners when a Launchpad named an Environment, and only then", () => {
+    const catalog = makeCatalog([TEAM]);
+    let told = 0;
+    const stop = catalog.onNamesChanged(() => {
+      told += 1;
+    });
+    catalog.updateNames("https://launchpad.elsewhere.example.lazurio.io", { name: "Jinde" });
+    assert.strictEqual(told, 0);
+    catalog.updateNames("https://launchpad.team-01.example.lazurio.io", {
+      name: "Týmové Prostředí",
+      organization: "Ukázková Organizace",
+    });
+    assert.strictEqual(told, 1);
+    stop();
+    catalog.updateNames("https://launchpad.team-01.example.lazurio.io", { name: "Znovu" });
+    assert.strictEqual(told, 1);
+  });
 });

@@ -120,6 +120,8 @@ export interface NativeChatCatalog {
   // The Launchpad origin of a known Environment, whose human names the app may read.
   readonly knowsLaunchpad: (launchpadOrigin: string) => boolean;
   readonly updateNames: (launchpadOrigin: string, names: EnvironmentNames) => void;
+  // Calls the listener after names changed (updateNames); the result stops it.
+  readonly onNamesChanged: (listener: () => void) => () => void;
 }
 
 const labelFor = (
@@ -149,6 +151,7 @@ export const makeCatalog = (
     }
   }
   const entries = new Map<string, CatalogEntry>();
+  const namesListeners = new Set<() => void>();
   for (const view of views) {
     for (const target of Option.toArray(chatTargetOf(view))) {
       if (counts.get(target.environmentId) !== 1) continue;
@@ -199,6 +202,13 @@ export const makeCatalog = (
       const entry = byLaunchpad(launchpadOrigin);
       if (entry === undefined) return;
       entries.set(entry.environmentId, { ...entry, ...labelFor(launchpadOrigin, names) });
+      for (const listener of namesListeners) listener();
+    },
+    onNamesChanged: (listener) => {
+      namesListeners.add(listener);
+      return () => {
+        namesListeners.delete(listener);
+      };
     },
   };
 };

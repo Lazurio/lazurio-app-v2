@@ -1723,6 +1723,17 @@ const program = Effect.gen(function* () {
         Effect.sync(() => switcher.onChange(follow)),
         (stop) => Effect.sync(stop),
       );
+      // A Launchpad's names arriving rename the Environment shown: its frame's label and the top
+      // bar's switcher say them at once.
+      yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          catalog.onNamesChanged(() => {
+            follow();
+            Option.map(shellBridge, (bridge) => bridge.changed());
+          }),
+        ),
+        (stop) => Effect.sync(stop),
+      );
     }
   }
   // The app ends only when it quits: Quit in the tray, Cmd+Q on a Mac, a session that ends, or

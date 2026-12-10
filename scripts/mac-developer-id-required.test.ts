@@ -57,12 +57,34 @@ describe("a Mac release without the whole Developer ID", () => {
       case: "of a channel whose name only starts the variable's",
       env: { MAC_NAMES: PARTIAL, SIGNED_CHANNELS: "nightly-test stable", CHANNEL: "nightly" },
     },
+    {
+      // The job's Environment is then lazurio-app-unsigned, as contains finds no " nightly ".
+      case: "of channels written with a comma",
+      env: { MAC_NAMES: PARTIAL, SIGNED_CHANNELS: "nightly,stable", CHANNEL: "nightly" },
+    },
   ])("builds ad hoc as before, $case", ({ env }) =>
     Effect.gen(function* () {
       const result = yield* required(env);
       assert.strictEqual(result.exitCode, 0, result.stdout);
       assert.notInclude(result.stdout, "::error::");
     }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect.each([
+    { case: "in capitals", channels: "NIGHTLY" },
+    { case: "capitalized among others", channels: "Stable Nightly" },
+  ])(
+    "stops a channel the variable names $case, as GitHub's contains ignores case",
+    ({ channels }) =>
+      Effect.gen(function* () {
+        const result = yield* required({
+          MAC_NAMES: PARTIAL,
+          SIGNED_CHANNELS: channels,
+          CHANNEL: "nightly",
+        });
+        assert.strictEqual(result.exitCode, 1, result.stdout);
+        assert.include(result.stdout, "::error::");
+      }).pipe(Effect.provide(NodeServices.layer)),
   );
 
   it.effect("stops a channel the variable names, and says what is missing", () =>

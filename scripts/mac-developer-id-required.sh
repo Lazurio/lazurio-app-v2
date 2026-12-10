@@ -9,11 +9,10 @@
 # lists them), SIGNED_CHANNELS (the variable's value, empty when unset) and CHANNEL (the build's).
 set -euo pipefail
 
-signs=false
-for each in ${SIGNED_CHANNELS:-}; do
-  [[ "$each" == "$CHANNEL" ]] && signs=true
-done
-[[ "$signs" == "true" ]] || exit 0
+# As the job picks its Environment, `contains(format(' {0} ', channels), format(' {0} ', channel))`:
+# GitHub's contains ignores case, so `Nightly` signs `nightly` there and here alike.
+lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+[[ " $(lower "${SIGNED_CHANNELS:-}") " == *" $(lower "$CHANNEL") "* ]] || exit 0
 missing=""
 for pair in $MAC_NAMES; do
   [[ "${pair#*=}" == "true" ]] || missing+=" ${pair%%=*}"

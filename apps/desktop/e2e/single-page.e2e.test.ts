@@ -67,12 +67,18 @@ const serve = (request: NodeHttp.IncomingMessage, response: NodeHttp.ServerRespo
 <a id="same" href="${LAUNCHPAD}files/same.md">same.md</a>
 <a id="long" target="_blank" rel="noopener noreferrer" href="${LAUNCHPAD}files/${LONG}">long</a>
 <script>
-  // Launchpad's app start flow: opens about:blank synchronously on click, then navigates it.
-  window.startThenOpen = (address) => {
+  // Launchpad's app start flow: opens about:blank on click, then navigates it asynchronously.
+  window.startThenOpen = (address, delayMs = 0) => {
     const tab = window.open("about:blank", "_blank");
     if (tab === null) return "null";
     tab.opener = null;
-    tab.location.href = address;
+    if (delayMs > 0) {
+      setTimeout(() => {
+        tab.location.href = address;
+      }, delayMs);
+    } else {
+      tab.location.href = address;
+    }
     return "opened";
   };
   window.openBlankAndClose = () => {
@@ -251,9 +257,12 @@ describe("Lazurio App single-page remote view", () => {
         return (await view?.webContents.executeJavaScript(expr, true)) as string;
       }, code);
 
-    // 1. Lazurio target via about:blank -> navigates the single remote view with session cookie,
-    //    preserves Back history, and disposes the temporary blank WebContents.
-    const openedStaging = await runOnLaunchpad(`window.startThenOpen(${JSON.stringify(STAGING)})`);
+    // 1. Lazurio target via about:blank (async, matching Launchpad's start-then-open flow) ->
+    //    navigates the single remote view with session cookie, preserves Back history, and
+    //    disposes the temporary blank WebContents.
+    const openedStaging = await runOnLaunchpad(
+      `window.startThenOpen(${JSON.stringify(STAGING)}, 50)`,
+    );
     assert.strictEqual(openedStaging, "opened");
     await waitForUrl(STAGING);
     assert.include(requests, `notes.env.example.lazurio.io/ ${COOKIE}`);
@@ -261,11 +270,11 @@ describe("Lazurio App single-page remote view", () => {
     await strip.locator('[data-action="tab-back"]').click();
     await waitForUrl(LAUNCHPAD);
 
-    // 2. Foreign target via about:blank -> opens in system browser once, keeps Launchpad in the
-    //    single remote view, and disposes the temporary blank WebContents.
+    // 2. Foreign target via about:blank (async) -> opens in system browser once, keeps Launchpad
+    //    in the single remote view, and disposes the temporary blank WebContents.
     const beforeForeign = output.join("").length;
     const openedForeign = await runOnLaunchpad(
-      `window.startThenOpen(${JSON.stringify("https://example.com/from-blank")})`,
+      `window.startThenOpen(${JSON.stringify("https://example.com/from-blank")}, 50)`,
     );
     assert.strictEqual(openedForeign, "opened");
     await expect

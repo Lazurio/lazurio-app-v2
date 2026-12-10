@@ -81,12 +81,9 @@ const refusalListeners = new WeakMap<Electron.WebContents, (refusal: MainFrameRe
 // spawning a second tab or popup window.
 const sameViewOpeners = new WeakMap<Electron.WebContents, (address: string) => void>();
 
-// Launchpad starts apps and hands off to Chat / Integrations via `window.open("about:blank")`
-// followed by setting `location.href` once the target is ready. Keep the empty popup hidden and
-// unattached until its first real navigation arrives, then route that target under the same
-// hardening rules (Lazurio -> same remote view, foreign -> system browser, otherwise refused) and
-// dispose the temporary WebContents immediately. Unnavigated handoffs time out or close with the
-// opener so no state or WebContents ever lingers.
+// Hidden `about:blank` popups (Launchpad's app start / Chat handoff) stay unattached until their
+// first navigation, which routes through `routeWindowOpen` and disposes the blank view; unnavigated
+// popups close with the opener or after BLANK_HANDOFF_TTL_MS so no state lingers.
 interface BlankHandoff {
   readonly source: Electron.WebContents;
   readonly opener: (address: string) => void;

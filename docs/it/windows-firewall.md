@@ -25,7 +25,7 @@ So people without administrator rights can choose Cancel. The exact wording of t
 
 An inbound rule that allows UDP for the helper removes the prompt. Windows creates the same rule when an administrator chooses Allow.
 
-- **Per user:** the app installs per user, so the helper's path holds the user's profile. Windows Firewall does not expand `%LOCALAPPDATA%` for each user, so the rule needs the full path, for each user, for example from a logon script with administrator rights or from Intune:
+- **Per user:** the app installs per user, so the helper's path holds the user's profile. Windows Firewall does not expand `%LOCALAPPDATA%` for each user, so the rule needs the full path for each user's profile, for example from a computer startup script or an Intune script that runs as SYSTEM:
 
   ```powershell
   New-NetFirewallRule -DisplayName "Lazurio App network helper" -Direction Inbound -Action Allow -Protocol UDP `
@@ -33,4 +33,4 @@ An inbound rule that allows UDP for the helper removes the prompt. Windows creat
   ```
 
 - **Not needed for the network to work:** the rule only lets direct paths form when a peer sends first.
-- **A fixed port** for such a rule is not offered. The helper picks a random one.
+- **A fixed port** for such a rule is not offered today: the helper leaves tsnet's `Port` unset, so tsnet picks a random one. Setting a fixed port would be a later change of the helper.

@@ -51,9 +51,9 @@ export interface WindowControls {
   // Opens again, in the system's browser, the sign-in of the tailnet, if it waits for one.
   readonly openSignIn: (tailnet: string) => Effect.Effect<void>;
   // Loads the Environment's page again, until the attempt has shown or failed.
-  readonly retryPage: Effect.Effect<void>;
+  readonly retryPage: (senderId: number) => Effect.Effect<void>;
   // Loads the window's first page instead, until the attempt has shown or failed.
-  readonly firstPage: Effect.Effect<void>;
+  readonly firstPage: (senderId: number) => Effect.Effect<void>;
   // Says in a dialog of the system what a person without the Organization's network does.
   readonly networkHelp: Effect.Effect<void>;
   // Ends the strip's label that says an update waits, for this run.
@@ -64,12 +64,17 @@ export interface WindowControls {
 export const serve = Effect.fn("WindowIpc.serve")(function* (controls: WindowControls) {
   const services = yield* Effect.context<never>();
   const run = <A, E>(effect: Effect.Effect<A, E>) => Effect.runPromiseWith(services)(effect);
-  const handle = <E>(channel: string, answer: (argument: unknown) => Effect.Effect<void, E>) =>
+  const handle = <E>(
+    channel: string,
+    answer: (argument: unknown, senderId: number) => Effect.Effect<void, E>,
+  ) =>
     Effect.acquireRelease(
       Effect.sync(() =>
         Electron.ipcMain.handle(channel, (event, argument: unknown) =>
           run<void, E | WindowIpcRefused>(
-            isLocalSender(event) ? answer(argument) : Effect.fail(new WindowIpcRefused()),
+            isLocalSender(event)
+              ? answer(argument, event.sender.id)
+              : Effect.fail(new WindowIpcRefused()),
           ),
         ),
       ),
@@ -96,8 +101,8 @@ export const serve = Effect.fn("WindowIpc.serve")(function* (controls: WindowCon
   yield* handle(OPEN_TAILNET_SIGN_IN_CHANNEL, (argument) =>
     decodeTailnet(argument).pipe(Effect.flatMap(controls.openSignIn)),
   );
-  yield* handle(RETRY_PAGE_CHANNEL, () => controls.retryPage);
-  yield* handle(FIRST_PAGE_CHANNEL, () => controls.firstPage);
+  yield* handle(RETRY_PAGE_CHANNEL, (_argument, senderId) => controls.retryPage(senderId));
+  yield* handle(FIRST_PAGE_CHANNEL, (_argument, senderId) => controls.firstPage(senderId));
   yield* handle(NETWORK_HELP_CHANNEL, () => controls.networkHelp);
   yield* handle(DISMISS_UPDATE_WAITS_CHANNEL, () => controls.dismissUpdateWaits);
   yield* handle(UPDATE_WAITS_SHOWN_CHANNEL, () => controls.updateWaitsShown);

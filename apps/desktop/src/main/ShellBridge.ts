@@ -50,6 +50,7 @@ const ShellCommandSchema = Schema.Union([
   Schema.TaggedStruct("SwitcherMove", { by: Schema.Literals([1, -1]) }),
   Schema.TaggedStruct("SwitcherChoose", {}),
   Schema.TaggedStruct("PanelToggle", {}),
+  Schema.TaggedStruct("Bubble", { height: Schema.Number }),
 ]);
 export const decodeShellCommand = Schema.decodeUnknownOption(ShellCommandSchema);
 
@@ -59,6 +60,9 @@ export interface ShellBridgeOptions {
   readonly frame: Effect.Effect<ShellView["frame"]>;
   readonly panelOpen: () => boolean;
   readonly togglePanel: () => void;
+  // The height below a registered top bar where its status bubble may expand.
+  readonly bubbleRoom?: (senderId: number) => number | undefined;
+  readonly onBubble?: (senderId: number, height: number) => void;
 }
 
 interface ShellBridge {
@@ -71,19 +75,28 @@ interface ShellBridge {
 export const serve = Effect.fn("ShellBridge.serve")(function* (options: ShellBridgeOptions) {
   const run = Effect.runPromiseWith(yield* Effect.context<never>());
   const topbars = new Set<number>();
-  const view = Effect.map(
-    Effect.all([options.switcher.view, options.frame]),
-    ([switcher, frame]): ShellView => ({ switcher, panel: { open: options.panelOpen() }, frame }),
-  );
+  const viewFor = (senderId: number) =>
+    Effect.map(
+      Effect.all([options.switcher.view, options.frame]),
+      ([switcher, frame]): ShellView => {
+        const room = options.bubbleRoom?.(senderId);
+        return {
+          switcher,
+          panel: { open: options.panelOpen() },
+          frame,
+          ...(room === undefined ? {} : { bubbleRoom: Math.max(0, Math.round(room)) }),
+        };
+      },
+    );
   const changed = () => {
-    void run(view).then((state) => {
-      for (const id of topbars) {
+    for (const id of topbars) {
+      void run(viewFor(id)).then((state) => {
         const contents = Electron.webContents.fromId(id);
         if (contents !== undefined && !contents.isDestroyed()) {
           contents.send(SHELL_STATE_CHANGED_CHANNEL, state);
         }
-      }
-    });
+      });
+    }
   };
   const refuse = () => {
     throw new Error("refused: not the unified window's top bar");
@@ -92,7 +105,7 @@ export const serve = Effect.fn("ShellBridge.serve")(function* (options: ShellBri
     Effect.sync(() => {
       const stopListening = options.switcher.onChange(changed);
       Electron.ipcMain.handle(SHELL_STATE_CHANNEL, (event) =>
-        mayAskShell(topbars, event) ? run(view) : refuse(),
+        mayAskShell(topbars, event) ? run(viewFor(event.sender.id)) : refuse(),
       );
       Electron.ipcMain.handle(SHELL_COMMAND_CHANNEL, (event, argument: unknown) => {
         if (!mayAskShell(topbars, event)) return refuse();
@@ -111,6 +124,9 @@ export const serve = Effect.fn("ShellBridge.serve")(function* (options: ShellBri
             return run(Effect.asVoid(options.switcher.choose));
           case "PanelToggle":
             options.togglePanel();
+            return undefined;
+          case "Bubble":
+            options.onBubble?.(event.sender.id, command.value.height);
             return undefined;
         }
       });

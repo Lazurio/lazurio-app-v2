@@ -1,25 +1,33 @@
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
+import * as Scope from "effect/Scope";
 
 import * as Electron from "electron";
 
-import { TABS_CHANGED_CHANNEL } from "../shared/bridge.ts";
+import type { PageOutcome } from "../shared/bridge.ts";
 
-import { registerIsolatedLocalView, registerView } from "./Hardening.ts";
+import { onOpenInView, registerIsolatedLocalView, registerView } from "./Hardening.ts";
 import { LOCAL_ENTRY } from "./LocalScheme.ts";
 import { localViewOptions } from "./MainWindow.ts";
 import { FRAME_COLOR, FRAME_WIDTH } from "./EnvironmentFrame.ts";
 import type { NativeChatRelay } from "./NativeChatRelay.ts";
 import { chatViewOptions } from "./NativeChatView.ts";
 import { makePanelOpenings } from "./PanelRequests.ts";
-import { roomView, takeBubble } from "./StripBubbles.ts";
 import { panelViewOptions } from "./PanelSessions.ts";
+import {
+  liveContents,
+  loadRemote,
+  STALLED_NAVIGATION_AFTER,
+  watchPage,
+  type PageWatch,
+} from "./RemotePageWatch.ts";
 import { TOPBAR_HEIGHT, unifiedLayout } from "./UnifiedLayout.ts";
 
-// The unified window of Native Chat's flag (round 6, docs/prototype/unified-window): the top bar, a
-// local page with the app's bridge; Chat, pinned to `persist:lazurio-chat` with `chat-preload`; and
-// the right panel the person opens, in its Environment's panel session (PanelSessions.ts) without a
-// preload.
+// The unified window (round 6 + round 7.2): the top bar (`ShellBridge`), optional Chat in
+// `persist:lazurio-chat` with `chat-preload`, and the right panel with `watchPage`/`loadRemote`,
+// `Waiting` tailnet cover, `Hardening.onOpenInView` (including `about:blank`), and `pageShown`.
 
 const NATIVE_CHAT_PAGE = LOCAL_ENTRY;
 const TOPBAR_PAGE = `${LOCAL_ENTRY}?view=unified-topbar`;
@@ -28,7 +36,7 @@ const HEIGHT = 820;
 const MIN_WIDTH = 390;
 const MIN_HEIGHT = 420;
 const BACKGROUND = "#111318";
-// The most the top bar's bubble takes over Chat, as the main window's strip (MainWindow.ts).
+// The most the top bar's bubble takes over Chat/panel, matching MainWindow.
 const BUBBLE_MAX = 480;
 
 // What the right panel shows: the page and the session it gets.
@@ -37,21 +45,44 @@ interface PanelPage {
   readonly address: string;
 }
 
+interface ActiveRightPanel {
+  readonly view: Electron.WebContentsView;
+  readonly session: Electron.Session;
+  readonly scope: Scope.Closeable;
+  watch: PageWatch | undefined;
+  cover: string | undefined;
+  waiting: Electron.WebContentsView | undefined;
+  coverLoaded: string | undefined;
+  coverLoading: string | undefined;
+}
+
 export interface NativeChatPanelOptions {
   readonly preloadPath: string;
-  // The app's own preload, for the top bar.
+  // The app's own preload, for the top bar and the panel's Waiting cover.
   readonly shellPreloadPath: string;
   readonly title: string;
+  // When false, Chat is omitted and the right panel fills the full window width on Overview.
+  readonly chatEnabled?: boolean;
+  // Fallback Overview address used by the Waiting cover's "First page" button.
+  readonly firstAddress?: string;
   readonly parent: () => Option.Option<Electron.BaseWindow>;
   readonly relay: Pick<NativeChatRelay, "registerChatView" | "unregisterChatView">;
-  // The page of the Environment the panel opens on, none without one the person may open.
+  // The page of the Environment the panel opens on, or Overview fallback when catalog is empty.
   readonly panelPage: () => Promise<Option.Option<PanelPage>>;
   // The panel's page could not be had: the panel stays closed, and the app logs why.
   readonly panelFailed: (cause: unknown) => void;
-  // The top bar's page, which alone may ask the shell's bridge (ShellBridge.ts), and the panel
-  // having opened or closed.
+  // The top bar's page, which alone may ask ShellBridge, and state changes for ShellBridge.
   readonly topbarCreated: (contents: Electron.WebContents) => void;
   readonly panelChanged: () => void;
+  // Remote-page lifecycle hooks shared with the main window.
+  readonly whenReachable: (url: string) => Effect.Effect<void>;
+  readonly servedByTailnet: (address: string) => boolean;
+  readonly servingTailnet: (address: string) => string | undefined;
+  readonly networkMissing: () => boolean;
+  readonly navigationStallAfter?: Duration.Duration;
+  readonly pageShown: (url: string, session: Electron.Session) => void;
+  readonly pageOutcome: (outcome: PageOutcome) => void;
+  readonly historyChanged: () => void;
 }
 
 export interface NativeChatPanel {
@@ -59,45 +90,132 @@ export interface NativeChatPanel {
   readonly panelOpen: () => boolean;
   readonly removeMenu: () => void;
   readonly visible: () => boolean;
-  // Opens the right panel beside Chat, or closes it; opens the window first.
+  readonly focused: () => boolean;
+  // Opens the right panel beside Chat (or full width without Chat), or closes it; opens window first.
   readonly togglePanel: () => void;
   // The 0248 frame around the window (EnvironmentFrame.ts), none around the person's own.
   readonly setFrame: (tone: "blue" | "red" | null) => void;
   // The person chose another Environment: a panel shown or opening closes, and opens again on it.
   readonly environmentChanged: () => void;
+  // Height under the unified top bar for its status bubble (served by ShellBridge).
+  readonly bubbleRoom: (senderId: number) => number | undefined;
+  readonly setBubble: (senderId: number, height: number) => void;
+  // Whether `senderId` is this window's active Waiting cover (for WindowIpc retry/first routing).
+  readonly ownsWaitingSender: (senderId: number) => boolean;
+  readonly retryPage: () => Promise<void>;
+  readonly firstPage: () => Promise<void>;
+  readonly history: () => { readonly canGoBack: boolean; readonly canGoForward: boolean };
+  readonly goBack: () => void;
+  readonly goForward: () => void;
+  readonly reloadPage: () => void;
 }
 
 export const make = Effect.fn("NativeChatPanel.make")(function* (options: NativeChatPanelOptions) {
+  const managerScope = yield* Scope.Scope;
+  const services = yield* Effect.context<never>();
+  const runSync = Effect.runSyncWith(services);
+  const runFork = Effect.runForkWith(services);
+  const chatShown = options.chatEnabled ?? true;
+
   let current = Option.none<{
     readonly window: Electron.BaseWindow;
+    readonly topbarId: number;
+    readonly room: () => number;
+    readonly setBubble: (height: number) => void;
     readonly layout: () => void;
     // Keeps the top bar over Chat and the panel, where its bubble opens.
     readonly raiseTopbar: () => void;
-    readonly webContentsId: number;
+    readonly webContentsId: number | undefined;
   }>();
-  // The right panel's view while it shows, and its openings whose page is being had.
-  let panel = Option.none<Electron.WebContentsView>();
+  // The right panel's view, its cover watch, and any active Waiting cover.
+  let panel = Option.none<ActiveRightPanel>();
   // The frame's tone: the window's background shows it around the views, inset by FRAME_WIDTH.
   let frame: "blue" | "red" | null = null;
   // The open window's top bar learns its room again when the frame comes or goes.
   let frameChanged = () => {};
   const frameColor = () => (frame === null ? BACKGROUND : FRAME_COLOR[frame]);
+
+  const removeWaitingView = (active: ActiveRightPanel) => {
+    const waiting = active.waiting;
+    if (waiting === undefined) return;
+    active.waiting = undefined;
+    active.coverLoaded = undefined;
+    active.coverLoading = undefined;
+    if (Option.isSome(current) && !current.value.window.isDestroyed()) {
+      if (current.value.window.contentView.children.includes(waiting)) {
+        current.value.window.contentView.removeChildView(waiting);
+      }
+    }
+    liveContents(waiting)?.close();
+  };
+
+  const syncPanelCover = (active: ActiveRightPanel) => {
+    if (Option.isNone(current) || current.value.window.isDestroyed()) return;
+    if (Option.isNone(panel) || panel.value !== active) return;
+    const { window, layout, raiseTopbar } = current.value;
+    const want = active.cover;
+    if (want === undefined) {
+      removeWaitingView(active);
+      active.view.setVisible(true);
+      return;
+    }
+    if (active.waiting === undefined) {
+      const waiting = new Electron.WebContentsView(localViewOptions(options.shellPreloadPath));
+      waiting.setBackgroundColor(BACKGROUND);
+      registerView(waiting.webContents, "Local");
+      waiting.setVisible(false);
+      active.waiting = waiting;
+      window.contentView.addChildView(waiting);
+      raiseTopbar();
+    }
+    const waiting = active.waiting;
+    if (active.coverLoaded === want) {
+      if (!window.contentView.children.includes(waiting)) {
+        window.contentView.addChildView(waiting);
+      }
+      // Show before applying panel bounds so Chromium syncs a non-zero viewport on Linux/Aura.
+      waiting.setVisible(true);
+      active.view.setVisible(false);
+      raiseTopbar();
+      layout();
+      return;
+    }
+    if (active.coverLoading === want) return;
+    active.coverLoading = want;
+    const contents = liveContents(waiting);
+    if (contents === undefined) return;
+    const loaded = () => {
+      if (Option.isNone(panel) || panel.value !== active || active.coverLoading !== want) return;
+      active.coverLoading = undefined;
+      active.coverLoaded = want;
+      syncPanelCover(active);
+    };
+    if (contents.getURL() === want) loaded();
+    else void contents.loadURL(want).then(loaded, loaded);
+  };
   const closePanel = () => {
     if (Option.isNone(panel)) return;
-    const view = panel.value;
+    const active = panel.value;
     panel = Option.none();
+    runFork(Scope.close(active.scope, Exit.void));
+    removeWaitingView(active);
     if (Option.isSome(current) && !current.value.window.isDestroyed()) {
-      current.value.window.contentView.removeChildView(view);
+      if (current.value.window.contentView.children.includes(active.view)) {
+        current.value.window.contentView.removeChildView(active.view);
+      }
       current.value.layout();
     }
-    if (!view.webContents.isDestroyed()) view.webContents.close();
+    liveContents(active.view)?.close();
     options.panelChanged();
+    options.historyChanged();
   };
 
   const close = () => {
     closePanel();
     if (Option.isSome(current)) {
-      options.relay.unregisterChatView(current.value.webContentsId);
+      if (current.value.webContentsId !== undefined) {
+        options.relay.unregisterChatView(current.value.webContentsId);
+      }
       if (!current.value.window.isDestroyed()) current.value.window.destroy();
     }
     current = Option.none();
@@ -124,41 +242,49 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
       backgroundColor: frameColor(),
     });
     window.removeMenu();
-    const view = new Electron.WebContentsView(chatViewOptions(options.preloadPath));
-    view.setBackgroundColor(BACKGROUND);
-    registerIsolatedLocalView(view.webContents);
-    const webContentsId = view.webContents.id;
-    options.relay.registerChatView(view.webContents);
 
+    let chatView: Electron.WebContentsView | undefined;
+    let webContentsId: number | undefined;
     const unregister = () => {
-      options.relay.unregisterChatView(webContentsId);
+      if (webContentsId !== undefined) options.relay.unregisterChatView(webContentsId);
     };
-    view.webContents.once("destroyed", unregister);
+    if (chatShown) {
+      chatView = new Electron.WebContentsView(chatViewOptions(options.preloadPath));
+      chatView.setBackgroundColor(BACKGROUND);
+      registerIsolatedLocalView(chatView.webContents);
+      webContentsId = chatView.webContents.id;
+      options.relay.registerChatView(chatView.webContents);
+      chatView.webContents.once("destroyed", unregister);
+      window.contentView.addChildView(chatView);
+    }
 
-    // Transparent, so that below its bar Chat shows until the strip label's bubble opens there.
+    // Transparent, so below its bar Chat/panel shows until the strip label's bubble opens there.
     const topbar = new Electron.WebContentsView(localViewOptions(options.shellPreloadPath));
     topbar.setBackgroundColor("#00000000");
     registerView(topbar.webContents, "Local");
+    const topbarId = topbar.webContents.id;
     options.topbarCreated(topbar.webContents);
-    window.contentView.addChildView(view);
     window.contentView.addChildView(topbar);
     const raiseTopbar = () => window.contentView.addChildView(topbar);
     let bubble = 0;
     const layout = () => {
+      if (window.isDestroyed()) return;
       const bounds = unifiedLayout(
         window.contentView.getBounds(),
         Option.isSome(panel),
         frame === null ? 0 : FRAME_WIDTH,
         bubble,
+        chatShown,
       );
       topbar.setBounds(bounds.topbar);
-      view.setBounds(bounds.chat);
-      if (Option.isSome(panel) && bounds.panel !== undefined) panel.value.setBounds(bounds.panel);
+      chatView?.setBounds(bounds.chat);
+      if (Option.isSome(panel) && bounds.panel !== undefined) {
+        panel.value.view.setBounds(bounds.panel);
+        if (panel.value.waiting?.getVisible() === true) {
+          panel.value.waiting.setBounds(bounds.panel);
+        }
+      }
     };
-    layout();
-    window.contentView.on("bounds-changed", layout);
-    // The strip label's bubble asks for its height and learns its room (StripBubbles.ts): the bar
-    // grows over Chat, never past the window, and the bubble scrolls within its room.
     // Inside the 0248 frame the views stand FRAME_WIDTH from each edge.
     const room = () =>
       Math.max(
@@ -167,44 +293,66 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
           TOPBAR_HEIGHT -
           (frame === null ? 0 : 2 * FRAME_WIDTH),
       );
-    let roomSaid = -1;
+    const setBubble = (height: number) => {
+      bubble = Number.isFinite(height) ? Math.max(0, Math.min(BUBBLE_MAX, Math.round(height))) : 0;
+      raiseTopbar();
+      layout();
+    };
+    layout();
+    let roomSaid = room();
     const sayRoom = () => {
       const now = room();
-      if (now === roomSaid || topbar.webContents.isDestroyed()) return;
-      roomSaid = now;
-      topbar.webContents.send(TABS_CHANGED_CHANNEL, roomView(now));
+      if (now !== roomSaid && !topbar.webContents.isDestroyed()) {
+        roomSaid = now;
+        options.panelChanged();
+      }
     };
-    takeBubble(topbar.webContents, {
-      resize: (height) => {
-        bubble = Number.isFinite(height)
-          ? Math.max(0, Math.min(BUBBLE_MAX, Math.round(height)))
-          : 0;
-        raiseTopbar();
-        layout();
-      },
-      room,
+    window.contentView.on("bounds-changed", () => {
+      layout();
+      sayRoom();
     });
-    window.contentView.on("bounds-changed", sayRoom);
     frameChanged = sayRoom;
     window.on("closed", () => {
+      frameChanged = () => {};
       unregister();
-      // The panel's page goes with the window, as Chat and the top bar do.
-      const shown = Option.toArray(panel);
+      const active = Option.getOrUndefined(panel);
       panel = Option.none();
       openings.reset();
-      for (const each of [view, topbar, ...shown]) {
-        if (!each.webContents.isDestroyed()) each.webContents.close();
+      if (active !== undefined) {
+        runFork(Scope.close(active.scope, Exit.void));
+        liveContents(active.waiting)?.close();
+        liveContents(active.view)?.close();
+      }
+      for (const each of [chatView, topbar]) {
+        liveContents(each)?.close();
       }
       current = Option.none();
+      options.panelChanged();
+      options.historyChanged();
     });
-    current = Option.some({ window, layout, raiseTopbar, webContentsId });
-    void topbar.webContents.loadURL(TOPBAR_PAGE);
-    view.webContents.once("did-finish-load", () => {
+    window.on("focus", () => options.historyChanged());
+    window.on("blur", () => options.historyChanged());
+    current = Option.some({
+      window,
+      topbarId,
+      room,
+      setBubble,
+      layout,
+      raiseTopbar,
+      webContentsId,
+    });
+    const showWhenReady = chatView ?? topbar;
+    showWhenReady.webContents.once("did-finish-load", () => {
       if (window.isDestroyed()) return;
       window.show();
       window.focus();
     });
-    void view.webContents.loadURL(NATIVE_CHAT_PAGE);
+    void topbar.webContents.loadURL(TOPBAR_PAGE);
+    if (chatView !== undefined) {
+      void chatView.webContents.loadURL(NATIVE_CHAT_PAGE);
+    } else {
+      openings.toggle();
+    }
   };
 
   const removeMenu = () => {
@@ -219,23 +367,84 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
     current.value.window.isVisible() &&
     !current.value.window.isMinimized();
 
-  // A page of Lazurio in the panel session of its Environment, over Chat's right side when the
-  // window is narrow (UnifiedLayout.ts); a second toggle closes it (PanelRequests.ts).
+  const focused = () =>
+    Option.isSome(current) &&
+    !current.value.window.isDestroyed() &&
+    current.value.window.isFocused();
+
+  // Right panel host: loads a page of Lazurio with tailnet Waiting cover, same-view `window.open`
+  // (including Launchpad's `about:blank`), and `pageShown` hooks; a second toggle closes it.
   const openings = makePanelOpenings({
     shown: () => Option.isSome(panel),
     page: options.panelPage,
     starting: () => open(),
     show: (page) => {
       if (Option.isNone(current) || current.value.window.isDestroyed()) return;
+      const { window, layout, raiseTopbar } = current.value;
+      const panelScope = runSync(Scope.fork(managerScope, "sequential"));
       const view = new Electron.WebContentsView(panelViewOptions(page.session));
       view.setBackgroundColor(BACKGROUND);
-      registerView(view.webContents, "Lazurio");
-      panel = Option.some(view);
-      current.value.window.contentView.addChildView(view);
-      current.value.raiseTopbar();
-      current.value.layout();
+      const contents = view.webContents;
+      registerView(contents, "Lazurio");
+      onOpenInView(contents, (address) => {
+        if (!contents.isDestroyed()) void contents.loadURL(address).catch(() => {});
+      });
+      const active: ActiveRightPanel = {
+        view,
+        session: page.session,
+        scope: panelScope,
+        watch: undefined,
+        cover: undefined,
+        waiting: undefined,
+        coverLoaded: undefined,
+        coverLoading: undefined,
+      };
+      const watch = runSync(
+        Scope.provide(panelScope)(
+          watchPage({
+            remote: view,
+            startAddress: page.address,
+            firstAddress: options.firstAddress ?? page.address,
+            servedByTailnet: options.servedByTailnet,
+            servingTailnet: options.servingTailnet,
+            networkMissing: options.networkMissing,
+            outcome: options.pageOutcome,
+            coverChanged: (address) => {
+              active.cover = address;
+              syncPanelCover(active);
+            },
+            historyCleared: () => options.historyChanged(),
+            stallAfter: options.navigationStallAfter ?? STALLED_NAVIGATION_AFTER,
+          }),
+        ),
+      );
+      active.watch = watch;
+      contents.on("did-navigate", (_event, address, responseCode) => {
+        if (responseCode > 0) options.pageShown(address, page.session);
+        options.historyChanged();
+      });
+      contents.on("did-navigate-in-page", () => {
+        options.historyChanged();
+      });
+      contents.on("before-input-event", (event, input) => {
+        if (input.type !== "keyDown" || input.key !== "F5") return;
+        if (input.control || input.alt || input.meta || input.shift) return;
+        event.preventDefault();
+        active.watch?.reload();
+      });
+      panel = Option.some(active);
+      window.contentView.addChildView(view);
+      raiseTopbar();
+      layout();
       options.panelChanged();
-      void view.webContents.loadURL(page.address);
+      options.historyChanged();
+      runFork(
+        Scope.provide(panelScope)(
+          loadRemote(window, view, page.address, options.whenReachable, (url) =>
+            active.watch?.waitsForNetwork(url),
+          ),
+        ),
+      );
     },
     close: () => closePanel(),
     failed: options.panelFailed,
@@ -252,13 +461,69 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
     frameChanged();
   };
 
+  const bubbleRoom = (senderId: number): number | undefined =>
+    Option.isSome(current) && current.value.topbarId === senderId
+      ? current.value.room()
+      : undefined;
+
+  const setBubble = (senderId: number, height: number): void => {
+    if (Option.isSome(current) && current.value.topbarId === senderId) {
+      current.value.setBubble(height);
+    }
+  };
+
+  const ownsWaitingSender = (senderId: number): boolean =>
+    Option.isSome(panel) && liveContents(panel.value.waiting)?.id === senderId;
+
+  const retryPage = (): Promise<void> =>
+    Option.isSome(panel) && panel.value.watch !== undefined
+      ? panel.value.watch.retry()
+      : Promise.resolve();
+
+  const firstPage = (): Promise<void> =>
+    Option.isSome(panel) && panel.value.watch !== undefined
+      ? panel.value.watch.first()
+      : Promise.resolve();
+
+  const history = () => {
+    const contents = Option.isSome(panel) ? liveContents(panel.value.view) : undefined;
+    return {
+      canGoBack: contents?.navigationHistory.canGoBack() ?? false,
+      canGoForward: contents?.navigationHistory.canGoForward() ?? false,
+    };
+  };
+
+  const goBack = () => {
+    const contents = Option.isSome(panel) ? liveContents(panel.value.view) : undefined;
+    if (contents?.navigationHistory.canGoBack() === true) contents.navigationHistory.goBack();
+  };
+
+  const goForward = () => {
+    const contents = Option.isSome(panel) ? liveContents(panel.value.view) : undefined;
+    if (contents?.navigationHistory.canGoForward() === true) contents.navigationHistory.goForward();
+  };
+
+  const reloadPage = () => {
+    if (Option.isSome(panel)) panel.value.watch?.reload();
+  };
+
   return {
     open,
     panelOpen,
     removeMenu,
     visible,
+    focused,
     togglePanel: openings.toggle,
     setFrame,
     environmentChanged: openings.environmentChanged,
+    bubbleRoom,
+    setBubble,
+    ownsWaitingSender,
+    retryPage,
+    firstPage,
+    history,
+    goBack,
+    goForward,
+    reloadPage,
   } satisfies NativeChatPanel;
 });

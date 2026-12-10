@@ -69,9 +69,11 @@ const networkState = (step: NetworkBarStep, failed: boolean, text: Text): string
 export function StripLabel({
   text,
   room,
+  onBubble,
 }: {
   readonly text: Text;
   readonly room?: number | undefined;
+  readonly onBubble?: ((height: number) => void) | undefined;
 }) {
   const [device, setDevice] = useState<DeviceStatus | null>(null);
   const network = useNetworkSignIn();
@@ -192,6 +194,7 @@ export function StripLabel({
           place={{ end: true }}
           toggle="status-bubble"
           name="status"
+          onBubble={onBubble}
           onClose={close}
         >
           {bubbleItems()}

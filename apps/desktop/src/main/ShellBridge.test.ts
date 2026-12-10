@@ -64,6 +64,8 @@ describe("the shell's bridge", () => {
     { _tag: "SwitcherMove", by: -1 },
     { _tag: "SwitcherChoose" },
     { _tag: "PanelToggle" },
+    { _tag: "Bubble", height: 240 },
+    { _tag: "Bubble", height: 0 },
   ])("takes the command $_tag", (command) => {
     assert.isTrue(Option.isSome(decodeShellCommand(command)));
   });
@@ -78,6 +80,7 @@ describe("the shell's bridge", () => {
       case: "a search longer than a name",
       command: { _tag: "SwitcherType", query: "x".repeat(201) },
     },
+    { case: "a Bubble without a numeric height", command: { _tag: "Bubble", height: "tall" } },
     { case: "no command", command: "SwitcherToggle" },
   ])("refuses $case", ({ command }) => {
     assert.isTrue(Option.isNone(decodeShellCommand(command)));

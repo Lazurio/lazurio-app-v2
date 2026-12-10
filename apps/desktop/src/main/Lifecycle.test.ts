@@ -103,6 +103,21 @@ describe("Lifecycle", () => {
       }).pipe(Effect.provide(NodeServices.layer)),
   );
 
+  // Tray.ts and Tray.serveMenuBar load these from resources/icons in a packaged app: a missing file
+  // gives an empty image, and the icon would vanish without an error.
+  it.effect("packs the tray's icon and the Mac's menu-bar template under resources/icons", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const desktop = path.resolve(import.meta.dirname, "..", "..");
+      const builder = yield* fileSystem.readFileString(path.join(desktop, "electron-builder.yml"));
+      for (const file of ["icon.png", "trayTemplate.png", "trayTemplate@2x.png"]) {
+        assert.include(builder, `  - from: build/${file}\n    to: icons/${file}\n`);
+        assert.isTrue(yield* fileSystem.exists(path.join(desktop, "build", file)), file);
+      }
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it("offers Open, the app's status, Agent Desktop and Quit in the tray's menu, in either language", () => {
     const calls: Array<string> = [];
     const actions = {

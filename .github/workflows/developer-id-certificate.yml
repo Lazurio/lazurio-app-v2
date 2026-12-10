@@ -1,0 +1,62 @@
+# The release's step "Developer ID certificate" on a Mac (scripts/developer-id-certificate.sh): the
+# certificate it seals again for macOS is one that `security import` takes. Linux's test proves the
+# script's every case with OpenSSL; only macOS proves its own import. Self-signed certificates made
+# on the runner (developer-id-certificate.fixtures.sh), in a keychain of their own that goes with
+# the run; no real identity.
+name: Developer ID certificate
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/developer-id-certificate.yml
+      - .github/workflows/release.yml
+      - scripts/developer-id-certificate.sh
+      - scripts/developer-id-certificate.fixtures.sh
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: developer-id-certificate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Both export formats, sealed again by the script, imported by `security` into a keychain of
+      # this run, where the identity then stands under its name.
+      - name: Sealed for macOS, imported by security
+        shell: bash
+        run: |
+          set -euo pipefail
+          openssl="$(brew --prefix openssl@3)/bin/openssl"
+          work="$(mktemp -d)"
+          keychains=()
+          cleanup() {
+            for keychain in ${keychains[@]+"${keychains[@]}"}; do
+              security delete-keychain "$keychain" 2>/dev/null || true
+            done
+            rm -rf "$work"
+          }
+          trap cleanup EXIT
+          mkdir "$work/fixtures"
+          scripts/developer-id-certificate.fixtures.sh "$openssl" "$work/fixtures"
+          for format in modern legacy; do
+            out="$work/$format"
+            mkdir "$out"
+            CSC_LINK="$(base64 -i "$work/fixtures/$format.p12" | tr -d '\n')" \
+              CSC_KEY_PASSWORD="fixture pass" APPLE_TEAM_ID=ABCDE12345 \
+              scripts/developer-id-certificate.sh "$openssl" "$out"
+            keychain="$work/$format.keychain-db"
+            keychains+=("$keychain")
+            security create-keychain -p fixture "$keychain"
+            security import "$out/developer-id.p12" -k "$keychain" \
+              -P "$(cat "$out/developer-id.pass")" -T /usr/bin/codesign
+            security find-identity -p codesigning "$keychain" |
+              grep -q '"Developer ID Application: Fixture (ABCDE12345)"' ||
+              { echo "::error::security imported the $format certificate without its identity"; exit 1; }
+            echo "The $format certificate, sealed again, imports on macOS with its identity"
+          done

@@ -10,8 +10,14 @@ They are to live in the GitHub Environment **`lazurio-app-signing`** of `Lazurio
 
 **Which channels sign** is set by the repository variable `LAZURIO_APP_SIGNED_CHANNELS`. A build of a channel not in it takes the Environment `lazurio-app-unsigned`, which holds no identity, and builds as before.
 
-- **`nightly stable`** (the default, also when the variable is unset): every nightly is signed. Whatever review lets into `main` comes out signed. `lazurio-app-signing` has no required reviewer, and Publication stays at the gate `lazurio-app-stable`.
+- **`nightly stable`:** every nightly is signed. Whatever review lets into `main` comes out signed. `lazurio-app-signing` has no required reviewer, and Publication stays at the gate `lazurio-app-stable`.
 - **`stable`:** only a stable build signs. Stable builds run from a nightly's tag. Give `lazurio-app-signing` a required reviewer, so that no build reaches the identities before someone approves it.
+- **Unset**, as before the identities exist: both channels take `lazurio-app-signing`, as with `nightly stable`.
+  - A build signs once that Environment holds a system's complete set.
+  - Otherwise it builds as before, the Mac ad hoc. A partial set gives the step Signing identities' warning, and no name at all gives none.
+  - Nothing fails on a missing identity.
+
+  **The Owner sets the variable together with the identities**, for example to `nightly stable`. From then on a Mac build of a channel it names stops without the whole Developer ID (below).
 
 **Create the Environment with these rules before adding a secret.** A workflow run creates it by itself, but without any rules.
 
@@ -30,9 +36,9 @@ They are to live in the GitHub Environment **`lazurio-app-signing`** of `Lazurio
 | `AZURE_SIGNING_PROFILE`   | variable | the certificate profile (Public Trust)                                                |
 | `AZURE_SIGNING_PUBLISHER` | variable | the publisher exactly as in the certificate's subject; updates are checked against it |
 
-- **A system signs only with its complete set:** a Mac with all five Apple secrets and `APPLE_TEAM_ID`, Windows with all six `AZURE_*` variables. With a partial set, as while someone enters them one by one, the build stays as before. The step Signing identities names what is missing in a warning.
+- **A system signs only with its complete set:** a Mac with all five Apple secrets and `APPLE_TEAM_ID`, Windows with all six `AZURE_*` variables. With a partial set, as while someone enters them one by one, the build stays as before, and the step Signing identities names what is missing in a warning. With none of a system's names it says nothing.
 - **On a Mac, a channel that signs fails without the whole Developer ID** (`scripts/mac-developer-id-required.sh`). When `LAZURIO_APP_SIGNED_CHANNELS` is set and names the build's channel, and a part is missing, the step Signing identities names it in an error and stops the run, so that no release of a signing channel goes out ad hoc. A channel the variable leaves out builds the Mac ad hoc as before.
-- **Without the variable, nothing fails on it:** while `LAZURIO_APP_SIGNED_CHANNELS` is unset, a build is as before, the Mac ad hoc with the step's warning, although the job takes the Environment `lazurio-app-signing` for both channels by the default above. **The Owner sets the variable together with the identities** (for example `nightly stable`), so that from then on a missing part of the Developer ID stops the run.
+- **Without the variable, nothing fails on it.** A missing or partial Developer ID builds the Mac ad hoc, as under Unset above.
 - **Before a Mac build signs, the step Developer ID certificate opens the certificate with OpenSSL 3** (`scripts/developer-id-certificate.sh`). It stops the run with the reason:
   - when `CSC_LINK`, `CSC_KEY_PASSWORD` or `APPLE_TEAM_ID` is empty;
   - when `CSC_KEY_PASSWORD` does not open the certificate in `CSC_LINK`;

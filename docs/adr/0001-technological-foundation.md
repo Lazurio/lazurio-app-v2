@@ -1,6 +1,8 @@
-# 0001 — The technological foundation of Lazurio App GEN4
+# 0001 — The technological foundation of Lazurio App
 
-- **Status:** accepted
+> **2026-12-10 Repository & Naming Update (decisions `0241` and `0248`):** This ADR was originally authored on 2026-11-14 under the historical "Lazurio App GEN4 / GEN5" two-generation framing. That naming is superseded: **`Lazurio/lazurio-app-v2`** is now the active repository for unified **Lazurio App** (consuming `Lazurio/t3code` → `Lazurio/lazurio-chat`), **`Lazurio/lazurio-app`** stays frozen strictly for legacy **Lazurio App (Alpha)** critical pilot maintenance, and **`GEN5`** is reserved strictly for the future system architecture generation. The three-language, Effect/TypeScript, Go (`helpers/tailnet`), Rust (`helpers/device`), and Protocol Buffers foundation below carries forward unchanged for unified **Lazurio App**; see [docs/architecture/v2-boundary.md](../architecture/v2-boundary.md) for the current shell and right-panel boundary.
+
+- **Status:** accepted (foundation carried forward; GEN4/GEN5 naming superseded on 2026-12-05, 2026-12-06, and 2026-12-10)
 - **Decided:** 2026-11-14 by Matěj Suchánek
 - **Related:** decisions 0240, 0241 and 0248 of the [Lazurio decision register](https://github.com/Lazurio/LazurioPlatform/blob/main/docs/decision-register.md)
 

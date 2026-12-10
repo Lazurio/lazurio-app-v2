@@ -8,7 +8,7 @@ Snímky jsou stavy prototypu `../index.html` (`?state=fr-…`). Schválené sní
 
 | Snímek | Stav | Co ukazuje |
 |---|---|---|
-| `P1-prihlaseni.png` | `fr-signin` | Krok 1 ze 3. Jedno přihlášení do Lazuria a předem celá cesta: účet, schválení počítače, Prostředí. |
+| `P1-prihlaseni.png` | `fr-signin` | Krok 1 ze 3. Jedno přihlášení do Lazuria ve vašem prohlížeči (aplikace přihlašuje nativně, RFC 8252) a předem celá cesta: účet, schválení počítače, Prostředí. Odkaz pro jiný prohlížeč jako na snímku 10. |
 | `P2-schvaleni-pocitace.png` | `fr-device` | Krok 2 ze 3. Čeká se na Admina Organizace, okno se ptá samo a člověk nic nehledá. |
 | `P3-vic-prostredi.png` | `fr-choose` | Krok 3 ze 3 při víc Prostředích. Jedna volba místo Přehledu Organizace, doporučené Prostředí je vyznačené. |
 | `P4-pruvodce-prostredi.png` | `fr-guide` | Prostředí se otevře rovnou v průvodci jako první vlákno Chatu. Buddy se ukáže až teď a řekne jednu větu. |
@@ -24,7 +24,7 @@ Snímky jsou stavy prototypu `../index.html` (`?state=fr-…`). Schválené sní
 | Čekání na něco mimo okno | Bez vysvětlení | Jedna věta, kdo to udělá a že okno pokračuje samo (P2, P5) |
 | Účet AI | Další přihlášení, které vypadá jako přihlášení do Lazuria | Krok průvodce „Připojte svůj účet AI“, okno předem řekne, že se otevře stránka poskytovatele AI |
 
-Kliknutí na stránkách přihlášení (e-mail, GitHub, dvoufázové ověření) se nepočítají, ty jsou stejné všude.
+Kliknutí na stránkách přihlášení samotných (například dvoufázové ověření) se nepočítají, ty jsou stejné všude.
 
 ## Kde se dá zabloudit a co s tím návrh dělá
 
@@ -39,6 +39,7 @@ Kliknutí na stránkách přihlášení (e-mail, GitHub, dvoufázové ověření
 - **Seznam Prostředí z Auth** (`HumanAndMachine-ai/Auth#291`): podle něj okno pozná, že je Prostředí právě jedno, a otevře ho samo. Doporučené Prostředí v P3 je jen návrh: zatím není rozhodnuté, podle čeho ho Auth určí.
 - **Stav schválení počítače bez ručního obnovení:** P2 a P5 počítají s tím, že okno se samo ptá (v návrhu každých 15 s). Odkud ten stav okno čte, je otevřené.
 - **Průvodce jako první vlákno Chatu:** dnes je průvodce stránka v Prostředí. Jestli ho Prostředí umí poslat jako první zprávu, nebo zůstane stránkou v pravém panelu, rozhodne kolo s Chatem.
+- **Krok „Připojte svůj účet AI“ (P4)** platí jen tam, kde si člověk AI připojuje sám. V Organizaci, která AI zajišťuje sama, krok odpadá a průvodce místo něj ukáže „AI zajišťuje vaše Organizace“.
 - **„Zkopírovat zprávu pro Admina“** je nové tlačítko. Kdo je Admin Organizace a kam mu zprávu poslat, dnes okno neví.
 - **Buddyho věta v úzkém okně:** v okně širokém 680 px zakryje bublina pravou část pole pro zprávu, stejně jako sám Buddy na snímku 05. Návrh: věta zmizí po prvním kliknutí nebo psaní. Kam ho přesunout, je otázka vzhledu Buddyho, ne prvního spuštění.
 

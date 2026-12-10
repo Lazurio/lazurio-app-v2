@@ -1638,10 +1638,13 @@ const program = Effect.gen(function* () {
       storageDir: path.join(Electron.app.getPath("userData"), "native-chat"),
       allowWithoutKeystore: !Electron.app.isPackaged,
     });
+    const nativeChatText = messages[localeOf(Electron.app.getLocale())].nativeChat;
     const relay = yield* NativeChatRelay.serveNativeChatRelay({
       catalog,
       session: chatManager,
       transport: chatTransport,
+      clockSkewMessage: nativeChatText.clockSkew,
+      retryLabel: nativeChatText.retry,
       openExternal: (url) =>
         Electron.shell.openExternal(url).then(
           () => true,
@@ -1676,7 +1679,7 @@ const program = Effect.gen(function* () {
       yield* NativeChatPanel.make({
         preloadPath: path.join(appPath, "dist-electron", "chat-preload.cjs"),
         shellPreloadPath: path.join(appPath, "dist-electron", "preload.cjs"),
-        title: messages[localeOf(Electron.app.getLocale())].nativeChat.title,
+        title: nativeChatText.title,
         parent: () => mainWindow,
         relay,
         // The Launchpad of the Environment the switcher picked, else of the catalog's first.

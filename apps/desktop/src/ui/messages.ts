@@ -271,6 +271,8 @@ export interface TabsText {
 
 interface NativeChatText {
   readonly title: string;
+  readonly clockSkew: string;
+  readonly retry: string;
 }
 
 export interface MenuText {
@@ -1005,6 +1007,9 @@ const cs: Text = {
   },
   nativeChat: {
     title: "Chat",
+    clockSkew:
+      "Chat se nepřipojil, protože hodiny tohoto počítače jdou o víc než minutu jinak. Zapněte v nastavení systému automatické nastavení data a času a zkuste to znovu.",
+    retry: "Zkusit znovu",
   },
 };
 
@@ -1501,6 +1506,9 @@ const en: Text = {
   },
   nativeChat: {
     title: "Chat",
+    clockSkew:
+      "Chat couldn't connect because this computer's clock is off by more than a minute. Turn on automatic date and time in your system settings, then try again.",
+    retry: "Try again",
   },
 };
 

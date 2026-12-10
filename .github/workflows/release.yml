@@ -195,15 +195,13 @@ jobs:
       - run: pnpm --filter @lazurio/app-desktop build
       # Signs only with a complete set of a system's names; a partial set, as while someone enters
       # them one by one, builds as before and says what is missing. On a Mac of a channel that
-      # LAZURIO_APP_SIGNED_CHANNELS names itself, a missing part of the Developer ID fails the run;
-      # while the variable is unset, before the identities exist, the Mac builds ad hoc as before.
+      # LAZURIO_APP_SIGNED_CHANNELS names itself, a missing part of the Developer ID fails the run
+      # (scripts/mac-developer-id-required.sh); while the variable is unset, the Mac builds ad hoc.
       - name: Signing identities
         id: identities
         shell: bash
         env:
-          SIGNED_CHANNEL: >-
-            ${{ contains(format(' {0} ', vars.LAZURIO_APP_SIGNED_CHANNELS),
-            format(' {0} ', needs.plan.outputs.channel)) }}
+          SIGNED_CHANNELS: ${{ vars.LAZURIO_APP_SIGNED_CHANNELS }}
           MAC_NAMES: >-
             CSC_LINK=${{ secrets.CSC_LINK != '' }}
             CSC_KEY_PASSWORD=${{ secrets.CSC_KEY_PASSWORD != '' }}
@@ -238,14 +236,7 @@ jobs:
             macOS)
               complete mac "$MAC_NAMES"
               echo "windows=false" >> "$GITHUB_OUTPUT"
-              missing=""
-              for pair in $MAC_NAMES; do
-                [[ "${pair#*=}" == "true" ]] || missing+=" ${pair%%=*}"
-              done
-              if [[ "$SIGNED_CHANNEL" == "true" && -n "$missing" ]]; then
-                echo "::error::this channel signs, and the Environment lacks$missing of the Developer ID"
-                exit 1
-              fi
+              scripts/mac-developer-id-required.sh
               ;;
             Windows) complete windows "$WINDOWS_NAMES"; echo "mac=false" >> "$GITHUB_OUTPUT" ;;
             *) printf 'mac=false\nwindows=false\n' >> "$GITHUB_OUTPUT" ;;

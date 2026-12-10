@@ -7,6 +7,7 @@ import * as Scope from "effect/Scope";
 import * as Electron from "electron";
 
 import type { PageOutcome } from "../shared/bridge.ts";
+import type { FirstPageTarget } from "../shared/pageProblem.ts";
 
 import { onOpenInView, registerIsolatedLocalView, registerView } from "./Hardening.ts";
 import { LOCAL_ENTRY } from "./LocalScheme.ts";
@@ -39,10 +40,11 @@ const BACKGROUND = "#111318";
 // The most the top bar's bubble takes over Chat/panel, matching MainWindow.
 const BUBBLE_MAX = 480;
 
-// What the right panel shows: the page and the session it gets.
+// What the right panel shows: the page, its session, and what its Waiting "First page" button targets.
 interface PanelPage {
   readonly session: Electron.Session;
   readonly address: string;
+  readonly firstTarget?: FirstPageTarget;
 }
 
 interface ActiveRightPanel {
@@ -63,8 +65,6 @@ export interface NativeChatPanelOptions {
   readonly title: string;
   // When false, Chat is omitted and the right panel fills the full window width on Overview.
   readonly chatEnabled?: boolean;
-  // Fallback Overview address used by the Waiting cover's "First page" button.
-  readonly firstAddress?: string;
   readonly parent: () => Option.Option<Electron.BaseWindow>;
   readonly relay: Pick<NativeChatRelay, "registerChatView" | "unregisterChatView">;
   // The page of the Environment the panel opens on, or Overview fallback when catalog is empty.
@@ -100,6 +100,8 @@ export interface NativeChatPanel {
   // Height under the unified top bar for its status bubble (served by ShellBridge).
   readonly bubbleRoom: (senderId: number) => number | undefined;
   readonly setBubble: (senderId: number, height: number) => void;
+  // Whether `senderId` is a local view of this window (top bar or Waiting cover, for status/Copy).
+  readonly ownsLocalSender: (senderId: number) => boolean;
   // Whether `senderId` is this window's active Waiting cover (for WindowIpc retry/first routing).
   readonly ownsWaitingSender: (senderId: number) => boolean;
   readonly retryPage: () => Promise<void>;
@@ -206,6 +208,7 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
       current.value.layout();
     }
     liveContents(active.view)?.close();
+    options.pageOutcome({ outcome: "none" });
     options.panelChanged();
     options.historyChanged();
   };
@@ -325,6 +328,7 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
         liveContents(each)?.close();
       }
       current = Option.none();
+      options.pageOutcome({ outcome: "none" });
       options.panelChanged();
       options.historyChanged();
     });
@@ -402,7 +406,9 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
           watchPage({
             remote: view,
             startAddress: page.address,
-            firstAddress: options.firstAddress ?? page.address,
+            // Return to this panel's own starting page so an Environment session never loads Overview.
+            firstAddress: page.address,
+            firstTarget: page.firstTarget ?? "environment",
             servedByTailnet: options.servedByTailnet,
             servingTailnet: options.servingTailnet,
             networkMissing: options.networkMissing,
@@ -473,6 +479,9 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
   const ownsWaitingSender = (senderId: number): boolean =>
     Option.isSome(panel) && liveContents(panel.value.waiting)?.id === senderId;
 
+  const ownsLocalSender = (senderId: number): boolean =>
+    (Option.isSome(current) && current.value.topbarId === senderId) || ownsWaitingSender(senderId);
+
   const retryPage = (): Promise<void> =>
     Option.isSome(panel) && panel.value.watch !== undefined
       ? panel.value.watch.retry()
@@ -516,6 +525,7 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
     environmentChanged: openings.environmentChanged,
     bubbleRoom,
     setBubble,
+    ownsLocalSender,
     ownsWaitingSender,
     retryPage,
     firstPage,

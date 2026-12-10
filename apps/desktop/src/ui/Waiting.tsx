@@ -3,6 +3,7 @@ import { useState } from "react";
 import type { AppStatus } from "../shared/bridge.ts";
 import { offersSignIn, type NetworkBarStep } from "../shared/networkBar.ts";
 import {
+  firstTargetOf,
   pageKindOf,
   problemOf,
   reasonOf,
@@ -23,6 +24,8 @@ export function Waiting() {
   const text = messages[localeOf(navigator.language)];
   const problem = problemOf(location.search);
   const served = servingTailnetOf(location.search);
+  const backLabel =
+    firstTargetOf(location.search) === "environment" ? text.page.backToEnvironment : text.page.back;
   const [retrying, setRetrying] = useState(false);
   const network = useNetworkSignIn();
   // Unknown until the app answers: a page that waits for a tailnet says nothing until then, so it
@@ -85,7 +88,7 @@ export function Waiting() {
             disabled={retrying}
             onClick={back}
           >
-            {text.page.back}
+            {backLabel}
           </button>
         </div>
       ) : (
@@ -139,7 +142,7 @@ export function Waiting() {
             disabled={retrying}
             onClick={back}
           >
-            {text.page.back}
+            {backLabel}
           </button>
           <button
             type="button"

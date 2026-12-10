@@ -9,7 +9,13 @@ import * as Scope from "effect/Scope";
 import * as Electron from "electron";
 
 import type { PageOutcome } from "../shared/bridge.ts";
-import { problemQuery, waitingQuery, type PageProblem } from "../shared/pageProblem.ts";
+import {
+  problemQuery,
+  waitingQuery,
+  withFirstTarget,
+  type FirstPageTarget,
+  type PageProblem,
+} from "../shared/pageProblem.ts";
 
 import { hostOf, isSigningIn, onMainFrameRefused } from "./Hardening.ts";
 import { LOCAL_ENTRY } from "./LocalScheme.ts";
@@ -117,8 +123,9 @@ export const watchPage = Effect.fn("RemotePageWatch.watchPage")(function* (optio
   readonly remote: Electron.WebContentsView;
   // Where Retry goes while the view has shown no page yet.
   readonly startAddress: string;
-  // The window's first page, the Overview.
+  // The window's first page (Overview, or the Environment's own Launchpad in an Environment panel).
   readonly firstAddress: string;
+  readonly firstTarget?: FirstPageTarget;
   readonly servedByTailnet: (address: string) => boolean;
   readonly servingTailnet: (address: string) => string | undefined;
   readonly networkMissing: () => boolean;
@@ -188,6 +195,9 @@ export const watchPage = Effect.fn("RemotePageWatch.watchPage")(function* (optio
     covered = undefined;
     options.coverChanged(undefined);
   };
+  const firstTarget: FirstPageTarget = options.firstTarget ?? "overview";
+  const coverUrl = (query: string) =>
+    `${LOCAL_ENTRY}${withFirstTarget(query, firstTarget)}#waiting`;
   const showCover = (address: string) => {
     slowCovered = false;
     covered = address;
@@ -200,7 +210,7 @@ export const watchPage = Effect.fn("RemotePageWatch.watchPage")(function* (optio
       ((problem.kind === "sign-in-provider" || problem.kind === "sign-in-required") &&
         lastShown !== undefined) ||
       (problem.kind === "sign-in-external" && problem.canReturn && lastShown !== undefined);
-    showCover(`${LOCAL_ENTRY}${problemQuery(problem)}#waiting`);
+    showCover(coverUrl(problemQuery(problem)));
     slowCovered = problem.kind === "slow";
     options.outcome(outcome);
   };
@@ -370,9 +380,7 @@ export const watchPage = Effect.fn("RemotePageWatch.watchPage")(function* (optio
       uncoverOnRetry = false;
       const tailnet = options.servingTailnet(address);
       const problem = { kind: "waiting" as const, code, host };
-      showCover(
-        `${LOCAL_ENTRY}${problemQuery(tailnet === undefined ? problem : { ...problem, tailnet })}#waiting`,
-      );
+      showCover(coverUrl(problemQuery(tailnet === undefined ? problem : { ...problem, tailnet })));
       options.outcome({ outcome: "waiting", code });
       return;
     }
@@ -466,7 +474,7 @@ export const watchPage = Effect.fn("RemotePageWatch.watchPage")(function* (optio
     },
     waitsForNetwork: (address) => {
       if (covered !== undefined || lastShown !== undefined) return;
-      showCover(`${LOCAL_ENTRY}${waitingQuery(options.servingTailnet(address))}#waiting`);
+      showCover(coverUrl(waitingQuery(options.servingTailnet(address))));
     },
     downloadStarted: () => {
       finishNavigation("download");

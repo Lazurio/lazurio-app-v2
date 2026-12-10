@@ -300,7 +300,7 @@ describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252
     "enforces forbidden-path 403 with zero upstream calls, MIME/header hardening, binary /ws/voice relay, 0252 teardown, and sender authorization",
     () =>
       Effect.gen(function* () {
-        const dpopKeyPair = yield* generateDpopKeyPair;
+        const dpopKeyPair = yield* generateDpopKeyPair();
         const catalog = makeCatalog(
           [
             {
@@ -449,7 +449,10 @@ describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252
             assert.strictEqual(okRes.status, 200);
             assert.strictEqual(okRes.headers.get("content-security-policy"), "sandbox");
             assert.strictEqual(okRes.headers.get("x-content-type-options"), "nosniff");
-            assert.strictEqual(okRes.headers.get("access-control-allow-origin"), "lazurio-app://shell");
+            assert.strictEqual(
+              okRes.headers.get("access-control-allow-origin"),
+              "lazurio-app://shell",
+            );
             assert.isNull(okRes.headers.get("set-cookie"));
             assert.strictEqual(httpCalls.length, 1);
             assert.isUndefined(httpCalls[0]?.headers?.["authorization"]);
@@ -545,7 +548,10 @@ describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252
               },
             ]);
             const unauthErr = yield* Effect.flip(
-              Effect.tryPromise(() => envHandler(unauthorizedEvent, undefined)),
+              Effect.tryPromise({
+                try: () => envHandler(unauthorizedEvent, undefined).then(() => "ok"),
+                catch: (cause) => String(cause),
+              }),
             );
             assert.isDefined(unauthErr);
 

@@ -881,7 +881,7 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
     environmentId: string,
     reason: CredentialInvalidationEvent["reason"],
   ) => {
-    for (const listener of [...invalidationListeners]) {
+    for (const listener of Array.from(invalidationListeners)) {
       try {
         listener({ environmentId, reason });
       } catch {

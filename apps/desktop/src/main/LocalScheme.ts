@@ -30,11 +30,9 @@ const CONTENT_SECURITY_POLICY = [
   "object-src 'none'",
 ].join("; ");
 
-// Dedicated CSP strictly for the isolated Lazurio Chat bundle inside `persist:lazurio-chat`:
-// allows only the exact pinned inline script SHA-256 hashes (no `'unsafe-inline'` for scripts)
-// plus `'wasm-unsafe-eval'` (required at boot by bundled WASM modules, verified in E2E). Proxy
-// fetch/media/image access is scoped to `lazurio-app:` (`lazurio-app://<envId>.env/`), while
-// `script-src` remains strictly `'self'` so proxied responses can never execute as scripts.
+// Dedicated CSP for the isolated Lazurio Chat bundle inside `persist:lazurio-chat`: pinned
+// inline script hashes plus `'wasm-unsafe-eval'` (verified in E2E). Proxy fetch/media/image
+// access allows `lazurio-app:`, while `script-src` stays strictly `'self'`.
 export const chatBundleContentSecurityPolicy = (
   inlineScriptHashes: ReadonlyArray<string>,
 ): string => {

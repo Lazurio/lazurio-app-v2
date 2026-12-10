@@ -16,11 +16,7 @@ import {
   type NativeChatWebSocket,
   type WebSocketTicketUse,
 } from "./NativeChatTransport.ts";
-import {
-  authorizeChatSender,
-  NativeChatIpcRefused,
-  type ChatIpcEvent,
-} from "./NativeChatView.ts";
+import { authorizeChatSender, NativeChatIpcRefused, type ChatIpcEvent } from "./NativeChatView.ts";
 import { LOCAL_ORIGIN } from "./Navigation.ts";
 
 // Token-free main-process HTTP proxy (`lazurio-app://<envId>.env/`), MessagePort WebSocket relay
@@ -58,7 +54,7 @@ const LONG_VOICE_TIMEOUT_MS = 30 * 60 * 1000;
 const RPC_MAX_CLIENT_FRAME_BYTES = 1024 * 1024;
 export const VOICE_WS_MAX_TEXT_FRAME_BYTES = 300_000;
 export const VOICE_WS_MAX_BINARY_FRAME_BYTES = 64_000;
-export const VOICE_WS_MAX_DURATION_MS = 10 * 60 * 1000;
+const VOICE_WS_MAX_DURATION_MS = 10 * 60 * 1000;
 
 const HOSTED_ENV_LABEL_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u;
 const SAFE_SEGMENT_PATTERN = /^[A-Za-z0-9._:-]+$/u;
@@ -121,7 +117,7 @@ export interface HostedEnvironmentSummary {
   readonly organization?: string;
 }
 
-export interface ProxyHttpRoutePolicy {
+interface ProxyHttpRoutePolicy {
   readonly method: "GET" | "POST" | "PUT" | "DELETE";
   readonly normalizedPath: string;
   readonly maxRequestBytes: number;
@@ -136,7 +132,7 @@ export type ProxyHttpRouteDecision =
       readonly reason: "invalid-path" | "forbidden-path" | "method-not-allowed" | "not-allowlisted";
     };
 
-export interface AllowedSocketRoute {
+interface AllowedSocketRoute {
   readonly path: typeof WS_PATH | typeof WS_VOICE_PATH;
   readonly use: WebSocketTicketUse;
   readonly extraQuery: ReadonlyArray<readonly [string, string]>;
@@ -147,7 +143,10 @@ export interface AllowedSocketRoute {
 
 export type SocketRouteDecision =
   | { readonly allowed: true; readonly route: AllowedSocketRoute }
-  | { readonly allowed: false; readonly reason: "invalid-path" | "forbidden-path" | "not-allowlisted" };
+  | {
+      readonly allowed: false;
+      readonly reason: "invalid-path" | "forbidden-path" | "not-allowlisted";
+    };
 
 // Normalizes a URL pathname and rejects dot-segments, backslashes, double slashes, NULs, and
 // percent-encoded traversal tricks so deny-before-allow checks cannot be bypassed.
@@ -659,14 +658,18 @@ export const serveNativeChatRelay = Effect.fn("NativeChatRelay.serve")(function*
   const run = <A, E>(effect: Effect.Effect<A, E>) => Effect.runPromiseWith(services)(effect);
 
   const listHostedEnvironments = (): ReadonlyArray<HostedEnvironmentSummary> =>
-    options.catalog.listAvailable().map((entry) => ({
-      environmentId: entry.environmentId,
-      label: entry.name,
-      ...(entry.organization === undefined ? {} : { organization: entry.organization }),
-    }));
+    options.catalog.listAvailable().map((entry): HostedEnvironmentSummary =>
+      entry.organization === undefined
+        ? { environmentId: entry.environmentId, label: entry.name }
+        : {
+            environmentId: entry.environmentId,
+            label: entry.name,
+            organization: entry.organization,
+          },
+    );
 
   const closePortsForEnvironment = (environmentId: string, code: number, reason: string) => {
-    for (const active of [...activePorts]) {
+    for (const active of Array.from(activePorts)) {
       if (active.environmentId === environmentId) {
         active.close(code, reason);
       }
@@ -674,7 +677,7 @@ export const serveNativeChatRelay = Effect.fn("NativeChatRelay.serve")(function*
   };
 
   const closeAllPorts = (code: number, reason: string) => {
-    for (const active of [...activePorts]) {
+    for (const active of Array.from(activePorts)) {
       active.close(code, reason);
     }
   };
@@ -855,11 +858,18 @@ export const serveNativeChatRelay = Effect.fn("NativeChatRelay.serve")(function*
     let portClosed = false;
     let upstreamWs: NativeChatWebSocket | undefined;
     let readerFiber: Fiber.Fiber<unknown, unknown> | undefined;
-    let durationTimer: ReturnType<typeof setTimeout> | undefined;
+    let durationFiber: Fiber.Fiber<unknown, unknown> | undefined;
 
     const tracked: ActiveRelayedPort = {
       environmentId,
       close: (code, reason) => {
+        if (!portClosed && code !== 1000) {
+          try {
+            port.postMessage({ type: "error", message: reason || "Environment socket closed" });
+          } catch {
+            // Port may already be closed by the renderer.
+          }
+        }
         teardown(code, reason, code === 1000);
       },
     };
@@ -869,10 +879,8 @@ export const serveNativeChatRelay = Effect.fn("NativeChatRelay.serve")(function*
       if (portClosed) return;
       portClosed = true;
       activePorts.delete(tracked);
-      if (durationTimer !== undefined) {
-        clearTimeout(durationTimer);
-        durationTimer = undefined;
-      }
+      const timerFiber = durationFiber;
+      durationFiber = undefined;
       const ws = upstreamWs;
       upstreamWs = undefined;
       const fiber = readerFiber;
@@ -886,6 +894,9 @@ export const serveNativeChatRelay = Effect.fn("NativeChatRelay.serve")(function*
         port.close();
       } catch {
         // Ignore close errors.
+      }
+      if (timerFiber !== undefined) {
+        void run(Fiber.interrupt(timerFiber));
       }
       if (fiber !== undefined) {
         void run(Fiber.interrupt(fiber));
@@ -991,15 +1002,10 @@ export const serveNativeChatRelay = Effect.fn("NativeChatRelay.serve")(function*
         if (portClosed) return;
 
         const wsResult = yield* options.transport
-          .connectWebSocketPath(
-            grant.value.target,
-            ticketResult.success,
-            grant.value.dpopKeyPair,
-            {
-              path: route.path,
-              extraQuery: route.extraQuery,
-            },
-          )
+          .connectWebSocketPath(grant.value.target, ticketResult.success, grant.value.dpopKeyPair, {
+            path: route.path,
+            extraQuery: route.extraQuery,
+          })
           .pipe(Effect.result);
         if (wsResult._tag === "Failure") {
           const status = wsResult.failure.status;
@@ -1022,10 +1028,14 @@ export const serveNativeChatRelay = Effect.fn("NativeChatRelay.serve")(function*
         }
         upstreamWs = ws;
         if (route.maxDurationMs !== undefined) {
-          // @effect-diagnostics-next-line globalTimers:off - imperatively enforces max voice WS duration.
-          durationTimer = setTimeout(() => {
-            teardown(1000, "voice stream duration limit", true);
-          }, route.maxDurationMs);
+          durationFiber = yield* Effect.sleep(Duration.millis(route.maxDurationMs)).pipe(
+            Effect.andThen(
+              Effect.sync(() => {
+                teardown(1000, "voice stream duration limit", true);
+              }),
+            ),
+            Effect.forkDetach,
+          );
         }
         port.postMessage({ type: "open" });
         for (const queued of pendingOutbound.splice(0)) {
@@ -1134,7 +1144,7 @@ export const serveNativeChatRelay = Effect.fn("NativeChatRelay.serve")(function*
   const notifyEnvironmentsChanged = () => {
     if (closed) return;
     const current = listHostedEnvironments();
-    for (const [id, view] of [...viewsById.entries()]) {
+    for (const [id, view] of Array.from(viewsById.entries())) {
       if (view.isDestroyed()) {
         viewsById.delete(id);
         registeredIds.delete(id);

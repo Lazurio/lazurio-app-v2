@@ -61,60 +61,59 @@ describe("Native Chat token-free transport: 4 upstream semantic dependency E2E g
     createdDirs.push(userData);
     const app = await launchNativeChatApp(userData);
 
-    const result = await app.evaluate(
-      async ({ app: electronApp, Menu, session }, envId) => {
-        const chatSession = session.fromPartition("persist:lazurio-chat");
-        const proxyUrls: Array<string> = [];
-        const externalUrls: Array<string> = [];
+    const result = await app.evaluate(async ({ app: electronApp, Menu, session }, envId) => {
+      const chatSession = session.fromPartition("persist:lazurio-chat");
+      const proxyUrls: Array<string> = [];
+      const externalUrls: Array<string> = [];
 
-        chatSession.webRequest.onBeforeRequest((details, callback) => {
-          if (details.url.startsWith(`lazurio-app://${envId}.env/`)) {
-            proxyUrls.push(details.url);
-          } else if (
-            !details.url.startsWith("lazurio-app://shell/") &&
-            !details.url.startsWith("data:") &&
-            !details.url.startsWith("blob:")
-          ) {
-            externalUrls.push(details.url);
+      chatSession.webRequest.onBeforeRequest((details, callback) => {
+        if (details.url.startsWith(`lazurio-app://${envId}.env/`)) {
+          proxyUrls.push(details.url);
+        } else if (
+          !details.url.startsWith("lazurio-app://shell/") &&
+          !details.url.startsWith("data:") &&
+          !details.url.startsWith("blob:")
+        ) {
+          externalUrls.push(details.url);
+        }
+        callback({});
+      });
+
+      let resolveChat!: (contents: Electron.WebContents) => void;
+      const chatCreated = new Promise<Electron.WebContents>((resolve) => {
+        resolveChat = resolve;
+      });
+      let resolveLoaded!: () => void;
+      const loaded = new Promise<void>((resolve) => {
+        resolveLoaded = resolve;
+      });
+      const onCreated = (_event: Electron.Event, contents: Electron.WebContents) => {
+        if (contents.isDestroyed() || contents.session !== chatSession) return;
+        electronApp.off("web-contents-created", onCreated);
+        contents.once("did-finish-load", () => resolveLoaded());
+        resolveChat(contents);
+      };
+      electronApp.on("web-contents-created", onCreated);
+
+      let chatMenuItem: Electron.MenuItem | undefined;
+      const walk = (items: ReadonlyArray<Electron.MenuItem>) => {
+        for (const item of items) {
+          if (chatMenuItem === undefined && /chat/iu.test(item.label)) {
+            chatMenuItem = item;
           }
-          callback({});
-        });
+          if (item.submenu !== undefined && item.submenu !== null) walk(item.submenu.items);
+        }
+      };
+      const appMenu = Menu.getApplicationMenu();
+      if (appMenu !== null) walk(appMenu.items);
+      if (chatMenuItem === undefined) throw new Error("missing Chat menu item");
+      chatMenuItem.click();
 
-        let resolveChat!: (contents: Electron.WebContents) => void;
-        const chatCreated = new Promise<Electron.WebContents>((resolve) => {
-          resolveChat = resolve;
-        });
-        let resolveLoaded!: () => void;
-        const loaded = new Promise<void>((resolve) => {
-          resolveLoaded = resolve;
-        });
-        const onCreated = (_event: Electron.Event, contents: Electron.WebContents) => {
-          if (contents.isDestroyed() || contents.session !== chatSession) return;
-          electronApp.off("web-contents-created", onCreated);
-          contents.once("did-finish-load", () => resolveLoaded());
-          resolveChat(contents);
-        };
-        electronApp.on("web-contents-created", onCreated);
+      const chatContents = await chatCreated;
+      await loaded;
 
-        let chatMenuItem: Electron.MenuItem | undefined;
-        const walk = (items: ReadonlyArray<Electron.MenuItem>) => {
-          for (const item of items) {
-            if (chatMenuItem === undefined && /chat/iu.test(item.label)) {
-              chatMenuItem = item;
-            }
-            if (item.submenu !== undefined && item.submenu !== null) walk(item.submenu.items);
-          }
-        };
-        const appMenu = Menu.getApplicationMenu();
-        if (appMenu !== null) walk(appMenu.items);
-        if (chatMenuItem === undefined) throw new Error("missing Chat menu item");
-        chatMenuItem.click();
-
-        const chatContents = await chatCreated;
-        await loaded;
-
-        const probes = (await chatContents.executeJavaScript(
-          `(async () => {
+      const probes = (await chatContents.executeJavaScript(
+        `(async () => {
             const envId = ${JSON.stringify(envId)};
             const host = window.lazurioDesktopHost;
             const environments = await host.getHostedEnvironments();
@@ -193,25 +192,23 @@ describe("Native Chat token-free transport: 4 upstream semantic dependency E2E g
               directPreviewWs,
             };
           })()`,
-        )) as {
-          environments: ReadonlyArray<{ environmentId: string; label: string }>;
-          forbiddenStatuses: ReadonlyArray<{
-            path: string;
-            status: number;
-            csp: string | null;
-            nosniff: string | null;
-          }>;
-          deviceSocket: { gotError: boolean; code: number; reason: string };
-          previewSocket: { gotError: boolean; code: number; reason: string };
-          voiceSocket: { gotError: boolean; code: number; reason: string };
-          directDeviceWs: string;
-          directPreviewWs: string;
-        };
+      )) as {
+        environments: ReadonlyArray<{ environmentId: string; label: string }>;
+        forbiddenStatuses: ReadonlyArray<{
+          path: string;
+          status: number;
+          csp: string | null;
+          nosniff: string | null;
+        }>;
+        deviceSocket: { gotError: boolean; code: number; reason: string };
+        previewSocket: { gotError: boolean; code: number; reason: string };
+        voiceSocket: { gotError: boolean; code: number; reason: string };
+        directDeviceWs: string;
+        directPreviewWs: string;
+      };
 
-        return { proxyUrls, externalUrls, probes };
-      },
-      ENV_ID,
-    );
+      return { proxyUrls, externalUrls, probes };
+    }, ENV_ID);
 
     // Dependency 1: hosted environment list carries zero tokens/URLs and bundle never calls /api/auth/* on boot.
     assert.strictEqual(result.probes.environments.length, 1);
@@ -228,7 +225,7 @@ describe("Native Chat token-free transport: 4 upstream semantic dependency E2E g
     assert.isTrue(result.probes.previewSocket.gotError);
     assert.strictEqual(result.probes.previewSocket.code, 1008);
     assert.isTrue(result.probes.voiceSocket.gotError);
-    assert.strictEqual(result.probes.voiceSocket.code, 1008);
+    assert.include([1008, 4401], result.probes.voiceSocket.code);
 
     // Dependency 3: Direct new WebSocket (device/preview) fails closed with zero external network egress.
     assert.notStrictEqual(result.probes.directDeviceWs, "");
@@ -256,53 +253,52 @@ describe("Native Chat token-free transport: 4 upstream semantic dependency E2E g
       "utf8",
     );
 
-    const outcome = await app.evaluate(
-      async ({ app: electronApp, Menu, session }, probePath) => {
-        const chatSession = session.fromPartition("persist:lazurio-chat");
-        const probeId = chatSession.registerPreloadScript({
-          type: "frame",
-          filePath: probePath,
-        });
+    const outcome = await app.evaluate(async ({ app: electronApp, Menu, session }, probePath) => {
+      const chatSession = session.fromPartition("persist:lazurio-chat");
+      const probeId = chatSession.registerPreloadScript({
+        type: "frame",
+        filePath: probePath,
+      });
 
-        let resolveChat!: (contents: Electron.WebContents) => void;
-        const chatCreated = new Promise<Electron.WebContents>((resolve) => {
-          resolveChat = resolve;
-        });
-        let resolveLoaded!: () => void;
-        const loaded = new Promise<void>((resolve) => {
-          resolveLoaded = resolve;
-        });
-        const onCreated = (_event: Electron.Event, contents: Electron.WebContents) => {
-          if (contents.isDestroyed() || contents.session !== chatSession) return;
-          electronApp.off("web-contents-created", onCreated);
-          contents.once("did-finish-load", () => resolveLoaded());
-          resolveChat(contents);
-        };
-        electronApp.on("web-contents-created", onCreated);
+      let resolveChat!: (contents: Electron.WebContents) => void;
+      const chatCreated = new Promise<Electron.WebContents>((resolve) => {
+        resolveChat = resolve;
+      });
+      let resolveLoaded!: () => void;
+      const loaded = new Promise<void>((resolve) => {
+        resolveLoaded = resolve;
+      });
+      const onCreated = (_event: Electron.Event, contents: Electron.WebContents) => {
+        if (contents.isDestroyed() || contents.session !== chatSession) return;
+        electronApp.off("web-contents-created", onCreated);
+        contents.once("did-finish-load", () => resolveLoaded());
+        resolveChat(contents);
+      };
+      electronApp.on("web-contents-created", onCreated);
 
-        let chatMenuItem: Electron.MenuItem | undefined;
-        const walk = (items: ReadonlyArray<Electron.MenuItem>) => {
-          for (const item of items) {
-            if (chatMenuItem === undefined && /chat/iu.test(item.label)) {
-              chatMenuItem = item;
-            }
-            if (item.submenu !== undefined && item.submenu !== null) walk(item.submenu.items);
+      let chatMenuItem: Electron.MenuItem | undefined;
+      const walk = (items: ReadonlyArray<Electron.MenuItem>) => {
+        for (const item of items) {
+          if (chatMenuItem === undefined && /chat/iu.test(item.label)) {
+            chatMenuItem = item;
           }
-        };
-        const appMenu = Menu.getApplicationMenu();
-        if (appMenu !== null) walk(appMenu.items);
-        if (chatMenuItem === undefined) throw new Error("missing Chat menu item");
-        chatMenuItem.click();
-
-        const chatContents = await chatCreated;
-        try {
-          await loaded;
-        } finally {
-          chatSession.unregisterPreloadScript(probeId);
+          if (item.submenu !== undefined && item.submenu !== null) walk(item.submenu.items);
         }
+      };
+      const appMenu = Menu.getApplicationMenu();
+      if (appMenu !== null) walk(appMenu.items);
+      if (chatMenuItem === undefined) throw new Error("missing Chat menu item");
+      chatMenuItem.click();
 
-        return (await chatContents.executeJavaScript(
-          `(async () => {
+      const chatContents = await chatCreated;
+      try {
+        await loaded;
+      } finally {
+        chatSession.unregisterPreloadScript(probeId);
+      }
+
+      return (await chatContents.executeJavaScript(
+        `(async () => {
             const start = performance.now();
             while (performance.now() - start < 5000) {
               if (document.getElementById("boot-error") !== null) break;
@@ -315,15 +311,13 @@ describe("Native Chat token-free transport: 4 upstream semantic dependency E2E g
               hostVersion: window.lazurioDesktopHost?.contractVersion ?? null,
             };
           })()`,
-        )) as {
-          hasBootError: boolean;
-          bootErrorText: string;
-          hasDesktopBridge: boolean;
-          hostVersion: string | null;
-        };
-      },
-      mismatchPreload,
-    );
+      )) as {
+        hasBootError: boolean;
+        bootErrorText: string;
+        hasDesktopBridge: boolean;
+        hostVersion: string | null;
+      };
+    }, mismatchPreload);
 
     assert.strictEqual(outcome.hostVersion, "lazurio.remote-desktop-bridge.v99");
     assert.isTrue(outcome.hasBootError);

@@ -77,6 +77,8 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
   const requests = makePanelRequests();
   // The frame's tone: the window's background shows it around the views, inset by FRAME_WIDTH.
   let frame: "blue" | "red" | null = null;
+  // The open window's top bar learns its room again when the frame comes or goes.
+  let frameChanged = () => {};
   const frameColor = () => (frame === null ? BACKGROUND : FRAME_COLOR[frame]);
   const closePanel = () => {
     if (Option.isNone(panel)) return;
@@ -147,7 +149,14 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
     window.contentView.on("bounds-changed", layout);
     // The strip label's bubble asks for its height and learns its room (StripBubbles.ts): the bar
     // grows over Chat, never past the window, and the bubble scrolls within its room.
-    const room = () => Math.max(0, window.contentView.getBounds().height - TOPBAR_HEIGHT);
+    // Inside the 0248 frame the views stand FRAME_WIDTH from each edge.
+    const room = () =>
+      Math.max(
+        0,
+        window.contentView.getBounds().height -
+          TOPBAR_HEIGHT -
+          (frame === null ? 0 : 2 * FRAME_WIDTH),
+      );
     let roomSaid = -1;
     const sayRoom = () => {
       const now = room();
@@ -166,6 +175,7 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
       room,
     });
     window.contentView.on("bounds-changed", sayRoom);
+    frameChanged = sayRoom;
     window.on("closed", () => {
       // The panel's page goes with the window, as Chat and the top bar do.
       const shown = Option.toArray(panel);
@@ -237,6 +247,7 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
     if (Option.isNone(current) || current.value.window.isDestroyed()) return;
     current.value.window.setBackgroundColor(frameColor());
     current.value.layout();
+    frameChanged();
   };
 
   const environmentChanged: NativeChatPanel["environmentChanged"] = () => {

@@ -41,6 +41,7 @@ import {
   makeTransport,
   matchLocalThreadTitles,
   MAX_CHAT_SESSION_TTL_MS,
+  NATIVE_LEASE_HEADER,
   NativeChatTransport,
   NativeChatTransportError,
   ORCHESTRATION_PROTOCOL_HEADER,
@@ -54,6 +55,7 @@ import {
   PersistedDpopJwkSchema,
   redactUrl,
   SHELL_SNAPSHOT_PATH,
+  SUPPORTED_GATEWAY_VERSION,
   TOKEN_EXCHANGE_GRANT_TYPE,
   WS_RPC_GET_OLDER_SETTLED_THREADS,
   WS_RPC_GET_THREAD_FAMILY,
@@ -144,6 +146,8 @@ interface RecordedRequest {
   readonly authorization: string | undefined;
   readonly contentType: string | undefined;
   readonly dpop: string | undefined;
+  readonly nativeLease: string | undefined;
+  readonly gatewayDpop: string | undefined;
   readonly orchestrationProtocol: string | undefined;
   readonly cookie: string | undefined;
   readonly origin: string | undefined;
@@ -168,6 +172,9 @@ interface UpstreamHarness {
     redirectPath: string | undefined;
     statusByPath: Record<string, number>;
     overridePairingSessionTtlMs: number | undefined;
+    overridePairingGateway: unknown;
+    useOverridePairingGateway: boolean;
+    gatewayLeaseValue: string;
     overrideTokenType: "DPoP" | "Bearer";
     overrideShellBody: string | undefined;
     overrideCompactShellBody: string | undefined;
@@ -201,6 +208,9 @@ const startUpstreamTlsServer = (sanNames: ReadonlyArray<string>) =>
             redirectPath: undefined,
             statusByPath: {},
             overridePairingSessionTtlMs: undefined,
+            overridePairingGateway: undefined,
+            useOverridePairingGateway: false,
+            gatewayLeaseValue: "lease-00000000-0000-4000-8000-000000000001",
             overrideTokenType: "DPoP",
             overrideShellBody: undefined,
             overrideCompactShellBody: undefined,
@@ -223,6 +233,14 @@ const startUpstreamTlsServer = (sanNames: ReadonlyArray<string>) =>
                   authorization: request.headers.authorization,
                   contentType: request.headers["content-type"],
                   dpop: typeof request.headers.dpop === "string" ? request.headers.dpop : undefined,
+                  nativeLease:
+                    typeof request.headers[NATIVE_LEASE_HEADER.toLowerCase()] === "string"
+                      ? (request.headers[NATIVE_LEASE_HEADER.toLowerCase()] as string)
+                      : undefined,
+                  gatewayDpop:
+                    typeof request.headers["lazurio-gateway-dpop"] === "string"
+                      ? request.headers["lazurio-gateway-dpop"]
+                      : undefined,
                   orchestrationProtocol:
                     typeof request.headers[ORCHESTRATION_PROTOCOL_HEADER] === "string"
                       ? request.headers[ORCHESTRATION_PROTOCOL_HEADER]
@@ -257,6 +275,9 @@ const startUpstreamTlsServer = (sanNames: ReadonlyArray<string>) =>
                   const sessionTtl =
                     settings.overridePairingSessionTtlMs ?? MAX_CHAT_SESSION_TTL_MS;
                   response.writeHead(200, headers);
+                  const gatewayPayload = settings.useOverridePairingGateway
+                    ? settings.overridePairingGateway
+                    : { version: SUPPORTED_GATEWAY_VERSION, lease: settings.gatewayLeaseValue };
                   response.end(
                     JSON.stringify({
                       kind: "native-chat-pairing",
@@ -264,6 +285,7 @@ const startUpstreamTlsServer = (sanNames: ReadonlyArray<string>) =>
                       expiresAt: isoUtc(FIXED_NOW_MS + 60_000),
                       leaseExpiresAt: isoUtc(FIXED_NOW_MS + 240_000),
                       sessionExpiresAt: isoUtc(FIXED_NOW_MS + sessionTtl),
+                      ...(gatewayPayload === undefined ? {} : { gateway: gatewayPayload }),
                     }),
                   );
                   return;
@@ -447,6 +469,14 @@ const startUpstreamTlsServer = (sanNames: ReadonlyArray<string>) =>
               authorization: request.headers.authorization,
               contentType: request.headers["content-type"],
               dpop: typeof request.headers.dpop === "string" ? request.headers.dpop : undefined,
+              nativeLease:
+                typeof request.headers[NATIVE_LEASE_HEADER.toLowerCase()] === "string"
+                  ? (request.headers[NATIVE_LEASE_HEADER.toLowerCase()] as string)
+                  : undefined,
+              gatewayDpop:
+                typeof request.headers["lazurio-gateway-dpop"] === "string"
+                  ? request.headers["lazurio-gateway-dpop"]
+                  : undefined,
               orchestrationProtocol:
                 typeof request.headers[ORCHESTRATION_PROTOCOL_HEADER] === "string"
                   ? request.headers[ORCHESTRATION_PROTOCOL_HEADER]
@@ -755,14 +785,19 @@ describe("NativeChatTransport", () => {
             const reimported: DpopKeyPair = yield* importDpopKeyPair(exported);
             assert.strictEqual(reimported.thumbprint, dpopKey.thumbprint);
 
-            // Hop 1: POST /.lazurio/native/chat/pairing on chatOrigin (merged gateway contract)
+            // Hop 1: POST /.lazurio/native/chat/pairing on chatOrigin (gateway v1 DPoP + lease)
             const pairing: PairingCredential = yield* transport.pair(
               TARGET,
               Redacted.make("pairing-token-secret-42", { label: "pairingToken" }),
+              reimported,
             );
             assert.strictEqual(pairing.environmentId, TARGET.environmentId);
             assert.strictEqual(pairing.chatOrigin, TARGET.chatOrigin);
             assert.strictEqual(Redacted.value(pairing.credential), "bootstrap-one-time-secret-01");
+            assert.strictEqual(
+              Redacted.value(pairing.gatewayLeaseId),
+              upstream.settings.gatewayLeaseValue,
+            );
             assert.strictEqual(pairing.sessionExpiresAtMs, FIXED_NOW_MS + MAX_CHAT_SESSION_TTL_MS);
 
             // Hop 2: POST /oauth/token form-urlencoded bootstrap -> DPoP access token
@@ -786,6 +821,7 @@ describe("NativeChatTransport", () => {
               TARGET,
               grant.accessToken,
               reimported,
+              pairing.gatewayLeaseId,
             );
             assert.strictEqual(Redacted.value(ticket.ticket), upstream.settings.wsTicketValue);
 
@@ -794,6 +830,7 @@ describe("NativeChatTransport", () => {
               TARGET,
               ticket,
               reimported,
+              pairing.gatewayLeaseId,
             );
             assert.strictEqual(ws.redactedUrl, `wss://${CHAT_HOST}${WS_PATH}`);
             assert.notInclude(ws.redactedUrl, upstream.settings.wsTicketValue);
@@ -821,6 +858,7 @@ describe("NativeChatTransport", () => {
               TARGET,
               grant.accessToken,
               reimported,
+              pairing.gatewayLeaseId,
             );
             assert.deepStrictEqual(listedThreads, {
               threads: [
@@ -877,7 +915,12 @@ describe("NativeChatTransport", () => {
               archivedThreads: [],
               projects: [],
             });
-            const manyThreads = yield* transport.listThreads(TARGET, grant.accessToken, reimported);
+            const manyThreads = yield* transport.listThreads(
+              TARGET,
+              grant.accessToken,
+              reimported,
+              pairing.gatewayLeaseId,
+            );
             assert.strictEqual(manyThreads.threads.length, 125);
             assert.deepStrictEqual(manyThreads.threads[0], {
               threadId: "thread-125",
@@ -936,6 +979,7 @@ describe("NativeChatTransport", () => {
               TARGET,
               grant.accessToken,
               reimported,
+              pairing.gatewayLeaseId,
             );
             assert.deepStrictEqual(recoveredThreads, {
               threads: [
@@ -981,6 +1025,7 @@ describe("NativeChatTransport", () => {
               TARGET,
               grant.accessToken,
               reimported,
+              pairing.gatewayLeaseId,
             );
             assert.deepStrictEqual(truncatedResult, {
               threads: [],
@@ -1372,6 +1417,7 @@ describe("NativeChatTransport", () => {
               "superseded-session-1",
               reimported,
               grant.accessToken,
+              pairing.gatewayLeaseId,
             );
             assert.isTrue(revoked);
 
@@ -1382,6 +1428,7 @@ describe("NativeChatTransport", () => {
               "already-gone",
               reimported,
               grant.accessToken,
+              pairing.gatewayLeaseId,
             );
             assert.isFalse(revokedMissing);
 
@@ -1394,21 +1441,42 @@ describe("NativeChatTransport", () => {
             assert.strictEqual(afterDestroy.reason, "key-destroyed");
             dpopKey.destroy();
 
-            // Verify every hop went strictly through CONNECT proxy with zero cookies & zero Origin
+            // Verify every hop went strictly through CONNECT proxy with zero cookies, zero Origin,
+            // zero Lazurio-Gateway-DPoP, and Lazurio-Native-Lease on every post-pairing request.
             assert.strictEqual(proxy.connectTargets.length, 12);
             assert.isTrue(proxy.connectTargets.every((target) => target === `${CHAT_HOST}:443`));
-            for (const req of upstream.requests) {
+            for (const [index, req] of upstream.requests.entries()) {
               assert.isUndefined(req.cookie, `unexpected Cookie on ${req.url}`);
               assert.isUndefined(req.origin, `unexpected Origin on ${req.url}`);
+              assert.isUndefined(req.gatewayDpop, `unexpected Lazurio-Gateway-DPoP on ${req.url}`);
+              assert.isDefined(req.dpop, `missing DPoP on ${req.url}`);
+              if (index === 0) {
+                assert.isUndefined(req.nativeLease, "pairing must not send Lazurio-Native-Lease");
+              } else {
+                assert.strictEqual(
+                  req.nativeLease,
+                  upstream.settings.gatewayLeaseValue,
+                  `missing Lazurio-Native-Lease on ${req.url}`,
+                );
+              }
             }
 
-            // Verify Hop 1 pairing request
+            // Verify Hop 1 pairing request carries DPoP proof signed by the same key with ath=sha256(pairingToken)
             const pairReq = upstream.requests[0];
             assert.strictEqual(pairReq?.method, "POST");
             assert.strictEqual(pairReq?.url, PAIRING_PATH);
             assert.strictEqual(pairReq?.authorization, "Bearer pairing-token-secret-42");
+            const pairDpop = decodeJwtParts(pairReq?.dpop ?? "");
+            assert.strictEqual(pairDpop.header["typ"], "dpop+jwt");
+            assert.strictEqual(pairDpop.header["alg"], "ES256");
+            assert.strictEqual(pairDpop.payload["htm"], "POST");
+            assert.strictEqual(pairDpop.payload["htu"], `${TARGET.chatOrigin}${PAIRING_PATH}`);
+            const expectedPairingAth = NodeCrypto.createHash("sha256")
+              .update("pairing-token-secret-42")
+              .digest("base64url");
+            assert.strictEqual(pairDpop.payload["ath"], expectedPairingAth);
 
-            // Verify Hop 2 form-urlencoded OAuth token exchange + ES256 DPoP proof
+            // Verify Hop 2 form-urlencoded OAuth token exchange + same-key ES256 DPoP proof + lease
             const tokenReq = upstream.requests[1];
             assert.strictEqual(tokenReq?.method, "POST");
             assert.strictEqual(tokenReq?.url, TOKEN_EXCHANGE_PATH);
@@ -1424,11 +1492,13 @@ describe("NativeChatTransport", () => {
             const tokenDpop = decodeJwtParts(tokenReq?.dpop ?? "");
             assert.strictEqual(tokenDpop.header["typ"], "dpop+jwt");
             assert.strictEqual(tokenDpop.header["alg"], "ES256");
+            assert.deepStrictEqual(tokenDpop.header["jwk"], pairDpop.header["jwk"]);
             assert.strictEqual(tokenDpop.payload["htm"], "POST");
             assert.strictEqual(
               tokenDpop.payload["htu"],
               `${TARGET.chatOrigin}${TOKEN_EXCHANGE_PATH}`,
             );
+            assert.isUndefined(tokenDpop.payload["ath"]);
 
             // Verify Hop 3 WS ticket RPC carries ath=sha256(accessToken)
             const ticketReq = upstream.requests[2];
@@ -1475,6 +1545,8 @@ describe("NativeChatTransport", () => {
             allowedHosts: new Set([CHAT_HOST]),
           });
 
+          const dpopKey = yield* generateDpopKeyPair();
+
           // 1. Missing tailnet proxy
           const noProxyTransport = makeTransport({
             proxyFor: () => Option.none(),
@@ -1482,7 +1554,7 @@ describe("NativeChatTransport", () => {
             nowMs: Effect.succeed(FIXED_NOW_MS),
           });
           const noProxyErr = yield* Effect.flip(
-            noProxyTransport.pair(TARGET, Redacted.make("tok")),
+            noProxyTransport.pair(TARGET, Redacted.make("tok"), dpopKey),
           );
           assert.isTrue(isTransportError(noProxyErr));
           assert.strictEqual(noProxyErr.reason, "no-tailnet-proxy");
@@ -1500,7 +1572,7 @@ describe("NativeChatTransport", () => {
             nowMs: Effect.succeed(FIXED_NOW_MS),
           });
           const nonLoopbackErr = yield* Effect.flip(
-            nonLoopbackTransport.pair(TARGET, Redacted.make("tok")),
+            nonLoopbackTransport.pair(TARGET, Redacted.make("tok"), dpopKey),
           );
           assert.strictEqual(nonLoopbackErr.reason, "proxy-unavailable");
 
@@ -1516,7 +1588,9 @@ describe("NativeChatTransport", () => {
             tlsCa: upstream.ca,
             nowMs: Effect.succeed(FIXED_NOW_MS),
           });
-          const authErr = yield* Effect.flip(badAuthTransport.pair(TARGET, Redacted.make("tok")));
+          const authErr = yield* Effect.flip(
+            badAuthTransport.pair(TARGET, Redacted.make("tok"), dpopKey),
+          );
           assert.strictEqual(authErr.reason, "proxy-auth-failed");
           assert.strictEqual(authErr.status, 407);
           assert.strictEqual(proxy.authFailures.length, 1);
@@ -1529,9 +1603,12 @@ describe("NativeChatTransport", () => {
             requestTimeout: Duration.seconds(2),
             nowMs: Effect.succeed(FIXED_NOW_MS),
           });
-          const downErr = yield* Effect.flip(downTransport.pair(TARGET, Redacted.make("tok")));
+          const downErr = yield* Effect.flip(
+            downTransport.pair(TARGET, Redacted.make("tok"), dpopKey),
+          );
           assert.strictEqual(downErr.reason, "proxy-unavailable");
           assert.strictEqual(upstream.requests.length, 0);
+          dpopKey.destroy();
         }),
       ),
   );
@@ -1556,10 +1633,13 @@ describe("NativeChatTransport", () => {
             tlsCa: wrongCertUpstream.ca,
             nowMs: Effect.succeed(FIXED_NOW_MS),
           });
-          const tlsErr = yield* Effect.flip(wrongCertTransport.pair(TARGET, Redacted.make("tok")));
+          const dpopKey = yield* generateDpopKeyPair();
+          const tlsErr = yield* Effect.flip(
+            wrongCertTransport.pair(TARGET, Redacted.make("tok"), dpopKey),
+          );
           assert.strictEqual(tlsErr.reason, "tls-failed");
 
-          // 2. Valid cert upstream for redirect / downgrade / unbounded expiry checks
+          // 2. Valid cert upstream for redirect / downgrade / unbounded expiry / unsupported gateway checks
           const upstream = yield* startUpstreamTlsServer([CHAT_HOST]);
           const proxy = yield* startConnectProxy({
             username: "u",
@@ -1572,23 +1652,50 @@ describe("NativeChatTransport", () => {
             tlsCa: upstream.ca,
             nowMs: Effect.succeed(FIXED_NOW_MS),
           });
-          const dpopKey = yield* generateDpopKeyPair();
+
+          // Older gateway without `gateway: { version: 1, lease }` -> unsupported-gateway (zero fallback)
+          upstream.settings.useOverridePairingGateway = true;
+          upstream.settings.overridePairingGateway = undefined;
+          const missingGatewayErr = yield* Effect.flip(
+            transport.pair(TARGET, Redacted.make("tok"), dpopKey),
+          );
+          assert.strictEqual(missingGatewayErr.reason, "unsupported-gateway");
+
+          // Newer/mismatched gateway version -> unsupported-gateway
+          upstream.settings.overridePairingGateway = { version: 2, lease: "lease-v2" };
+          const wrongGatewayVersionErr = yield* Effect.flip(
+            transport.pair(TARGET, Redacted.make("tok"), dpopKey),
+          );
+          assert.strictEqual(wrongGatewayVersionErr.reason, "unsupported-gateway");
+
+          // Empty or malformed gateway.lease -> invalid-response
+          upstream.settings.overridePairingGateway = { version: 1, lease: "bad\r\nlease" };
+          const badLeaseErr = yield* Effect.flip(
+            transport.pair(TARGET, Redacted.make("tok"), dpopKey),
+          );
+          assert.strictEqual(badLeaseErr.reason, "invalid-response");
+          upstream.settings.useOverridePairingGateway = false;
+          upstream.settings.overridePairingGateway = undefined;
 
           // Redirect on pairing
           upstream.settings.redirectPath = PAIRING_PATH;
-          const pairRedirectErr = yield* Effect.flip(transport.pair(TARGET, Redacted.make("tok")));
+          const pairRedirectErr = yield* Effect.flip(
+            transport.pair(TARGET, Redacted.make("tok"), dpopKey),
+          );
           assert.strictEqual(pairRedirectErr.reason, "redirect-refused");
           assert.strictEqual(pairRedirectErr.status, 302);
           upstream.settings.redirectPath = undefined;
 
           // Unbounded >8h sessionExpiresAt on pairing
           upstream.settings.overridePairingSessionTtlMs = MAX_CHAT_SESSION_TTL_MS + 10 * 60 * 1000;
-          const unboundedErr = yield* Effect.flip(transport.pair(TARGET, Redacted.make("tok")));
+          const unboundedErr = yield* Effect.flip(
+            transport.pair(TARGET, Redacted.make("tok"), dpopKey),
+          );
           assert.strictEqual(unboundedErr.reason, "invalid-response");
           upstream.settings.overridePairingSessionTtlMs = undefined;
 
           // Bearer downgrade on /oauth/token
-          const pairing = yield* transport.pair(TARGET, Redacted.make("tok"));
+          const pairing = yield* transport.pair(TARGET, Redacted.make("tok"), dpopKey);
           upstream.settings.overrideTokenType = "Bearer";
           const bearerErr = yield* Effect.flip(
             transport.exchangeBootstrap(TARGET, pairing, dpopKey),
@@ -1608,10 +1715,15 @@ describe("NativeChatTransport", () => {
 
           // Redirect on WebSocket upgrade
           const grant = yield* transport.exchangeBootstrap(TARGET, pairing, dpopKey);
-          const ticket = yield* transport.issueWebSocketTicket(TARGET, grant.accessToken, dpopKey);
+          const ticket = yield* transport.issueWebSocketTicket(
+            TARGET,
+            grant.accessToken,
+            dpopKey,
+            pairing.gatewayLeaseId,
+          );
           upstream.settings.redirectPath = WS_PATH;
           const wsRedirectErr = yield* Effect.flip(
-            transport.connectWebSocket(TARGET, ticket, dpopKey),
+            transport.connectWebSocket(TARGET, ticket, dpopKey, pairing.gatewayLeaseId),
           );
           assert.strictEqual(wsRedirectErr.reason, "redirect-refused");
           assert.strictEqual(wsRedirectErr.status, 302);
@@ -1620,7 +1732,7 @@ describe("NativeChatTransport", () => {
           // Incompatible orchestration protocol version -> HTTP 426 websocket-upgrade-refused
           upstream.settings.expectedOrchestrationProtocol = "99";
           const protocolErr = yield* Effect.flip(
-            transport.connectWebSocket(TARGET, ticket, dpopKey),
+            transport.connectWebSocket(TARGET, ticket, dpopKey, pairing.gatewayLeaseId),
           );
           assert.strictEqual(protocolErr.reason, "websocket-upgrade-refused");
           assert.strictEqual(protocolErr.status, 426);
@@ -1665,6 +1777,7 @@ describe("NativeChatTransport", () => {
             nowMs: Effect.succeed(FIXED_NOW_MS),
           });
           const dpopKey = yield* generateDpopKeyPair();
+          const leaseId = Redacted.make(upstream.settings.gatewayLeaseValue);
           const ticket = {
             ticket: Redacted.make(upstream.settings.wsTicketValue),
             expiresAtMs: FIXED_NOW_MS + 30_000,
@@ -1672,7 +1785,7 @@ describe("NativeChatTransport", () => {
 
           // Valid fragmented message
           upstream.settings.wsMode = "fragmented";
-          const fragWs = yield* transport.connectWebSocket(TARGET, ticket, dpopKey);
+          const fragWs = yield* transport.connectWebSocket(TARGET, ticket, dpopKey, leaseId);
           const msg = yield* Stream.runHead(fragWs.messages);
           assert.isTrue(Option.isSome(msg));
           if (Option.isSome(msg)) assert.strictEqual(msg.value, "hello tailnet");
@@ -1681,28 +1794,28 @@ describe("NativeChatTransport", () => {
 
           // Masked server frame -> protocol error 1002
           upstream.settings.wsMode = "masked-frame";
-          const maskedWs = yield* transport.connectWebSocket(TARGET, ticket, dpopKey);
+          const maskedWs = yield* transport.connectWebSocket(TARGET, ticket, dpopKey, leaseId);
           const maskedClose = yield* maskedWs.awaitClose;
           assert.strictEqual(maskedClose.code, 1002);
           assert.strictEqual((yield* Queue.take(upstream.wsClientCloseFrames)).code, 1002);
 
           // Orphan continuation frame -> protocol error 1002
           upstream.settings.wsMode = "orphan-continuation";
-          const orphanWs = yield* transport.connectWebSocket(TARGET, ticket, dpopKey);
+          const orphanWs = yield* transport.connectWebSocket(TARGET, ticket, dpopKey, leaseId);
           const orphanClose = yield* orphanWs.awaitClose;
           assert.strictEqual(orphanClose.code, 1002);
           assert.strictEqual((yield* Queue.take(upstream.wsClientCloseFrames)).code, 1002);
 
           // Oversized fragmented message (>1 MiB) -> 1009 frame too large
           upstream.settings.wsMode = "oversized-fragment";
-          const hugeWs = yield* transport.connectWebSocket(TARGET, ticket, dpopKey);
+          const hugeWs = yield* transport.connectWebSocket(TARGET, ticket, dpopKey, leaseId);
           const hugeClose = yield* hugeWs.awaitClose;
           assert.strictEqual(hugeClose.code, 1009);
           assert.strictEqual((yield* Queue.take(upstream.wsClientCloseFrames)).code, 1009);
 
           // Empty peer close frame: locally reports 1005, never sends reserved 1005 on the wire
           upstream.settings.wsMode = "empty-close";
-          const emptyCloseWs = yield* transport.connectWebSocket(TARGET, ticket, dpopKey);
+          const emptyCloseWs = yield* transport.connectWebSocket(TARGET, ticket, dpopKey, leaseId);
           const emptyClose = yield* emptyCloseWs.awaitClose;
           assert.strictEqual(emptyClose.code, 1005);
           assert.strictEqual(emptyClose.reason, "");
@@ -1712,7 +1825,7 @@ describe("NativeChatTransport", () => {
 
           // Peer close with status code and reason: propagates both and replies with valid wire code
           upstream.settings.wsMode = "peer-close-4403";
-          const revokedWs = yield* transport.connectWebSocket(TARGET, ticket, dpopKey);
+          const revokedWs = yield* transport.connectWebSocket(TARGET, ticket, dpopKey, leaseId);
           const revokedClose = yield* revokedWs.awaitClose;
           assert.strictEqual(revokedClose.code, 4403);
           assert.strictEqual(revokedClose.reason, "lease revoked");
@@ -1742,17 +1855,24 @@ describe("NativeChatTransport", () => {
           });
           const dpopKey = yield* generateDpopKeyPair();
           const accessToken = Redacted.make("dpop-access-secret-1");
+          const leaseId = Redacted.make(upstream.settings.gatewayLeaseValue);
 
-          // 1. Authenticated binary HTTP over CONNECT+TLS with DPoP proof and Set-Cookie stripped
+          // 1. Authenticated binary HTTP over CONNECT+TLS with DPoP proof, Lazurio-Native-Lease,
+          //    Set-Cookie stripped, and spoofed lease/gateway headers rejected.
           const payload = new Uint8Array([0x01, 0x02, 0x03, 0xfe, 0xff]);
           const httpResponse = yield* transport.requestAuthenticatedHttp(
             TARGET,
             accessToken,
             dpopKey,
+            leaseId,
             {
               method: "POST",
               pathWithQuery: "/api/voice/transcribe?lang=cs",
-              headers: { "content-type": "application/octet-stream" },
+              headers: {
+                "content-type": "application/octet-stream",
+                "Lazurio-Native-Lease": "spoofed-lease",
+                "Lazurio-Gateway-DPoP": "spoofed-gateway-dpop",
+              },
               body: payload,
               maxResponseBytes: 1024,
               timeout: Duration.seconds(5),
@@ -1769,12 +1889,14 @@ describe("NativeChatTransport", () => {
           assert.isDefined(recordedHttp);
           assert.strictEqual(recordedHttp?.url, "/api/voice/transcribe?lang=cs");
           assert.strictEqual(recordedHttp?.authorization, "DPoP dpop-access-secret-1");
+          assert.strictEqual(recordedHttp?.nativeLease, upstream.settings.gatewayLeaseValue);
+          assert.isUndefined(recordedHttp?.gatewayDpop);
           assert.isDefined(recordedHttp?.dpop);
           assert.isUndefined(recordedHttp?.cookie);
 
           // 2. AbortSignal cancels requestAuthenticatedHttp promptly
           const aborted = yield* Effect.flip(
-            transport.requestAuthenticatedHttp(TARGET, accessToken, dpopKey, {
+            transport.requestAuthenticatedHttp(TARGET, accessToken, dpopKey, leaseId, {
               method: "POST",
               pathWithQuery: "/api/voice/transcribe",
               body: payload,
@@ -1786,11 +1908,12 @@ describe("NativeChatTransport", () => {
           assert.strictEqual(aborted.reason, "timeout");
           assert.include(aborted.message, "aborted");
 
-          // 3. Media WS ticket hits WS_TICKET_MEDIA_PATH and binary 0x2 frames round-trip on /ws/voice
+          // 3. Media WS ticket hits WS_TICKET_MEDIA_PATH with Lazurio-Native-Lease and binary 0x2 frames round-trip on /ws/voice
           const mediaTicket = yield* transport.issueWebSocketTicketFor(
             TARGET,
             accessToken,
             dpopKey,
+            leaseId,
             "media",
           );
           assert.strictEqual(
@@ -1799,10 +1922,22 @@ describe("NativeChatTransport", () => {
           );
           const ticketReq = upstream.requests.at(-1);
           assert.strictEqual(ticketReq?.url, WS_TICKET_MEDIA_PATH);
+          assert.strictEqual(ticketReq?.nativeLease, upstream.settings.gatewayLeaseValue);
+          assert.isUndefined(ticketReq?.gatewayDpop);
 
-          const voiceWs = yield* transport.connectWebSocketPath(TARGET, mediaTicket, dpopKey, {
-            path: WS_VOICE_PATH,
-          });
+          const voiceWs = yield* transport.connectWebSocketPath(
+            TARGET,
+            mediaTicket,
+            dpopKey,
+            leaseId,
+            {
+              path: WS_VOICE_PATH,
+            },
+          );
+          const voiceUpgradeReq = upstream.requests.at(-1);
+          assert.strictEqual(voiceUpgradeReq?.nativeLease, upstream.settings.gatewayLeaseValue);
+          assert.isDefined(voiceUpgradeReq?.dpop);
+          assert.isUndefined(voiceUpgradeReq?.gatewayDpop);
           const audioChunk = new Uint8Array([0x10, 0x20, 0x30, 0x40]);
           yield* voiceWs.send(audioChunk);
           const receivedFrame = yield* Stream.runHead(voiceWs.frames);
@@ -1848,6 +1983,7 @@ describe("NativeChatTransport", () => {
             nowMs: Effect.succeed(FIXED_NOW_MS),
           });
           const dpopKey = yield* generateDpopKeyPair();
+          const leaseId = Redacted.make(upstream.settings.gatewayLeaseValue);
           const ticket: WebSocketTicket = {
             ticket: Redacted.make(upstream.settings.wsTicketValue),
             expiresAtMs: FIXED_NOW_MS + 30_000,
@@ -1855,7 +1991,7 @@ describe("NativeChatTransport", () => {
 
           // 1. Session call path (connectWebSocket consuming only `messages`):
           //    after draining 200 text frames, `frames` must have 0 retained items.
-          const sessionWs = yield* transport.connectWebSocket(TARGET, ticket, dpopKey);
+          const sessionWs = yield* transport.connectWebSocket(TARGET, ticket, dpopKey, leaseId);
           const sessionCount = 200;
           const sessionReadFiber = yield* sessionWs.messages.pipe(
             Stream.take(sessionCount),
@@ -1876,7 +2012,7 @@ describe("NativeChatTransport", () => {
 
           // 2. Relay call path (connectWebSocketPath consuming only `frames` with text + binary):
           //    after draining 200 mixed frames, `messages` must have 0 retained items.
-          const relayWs = yield* transport.connectWebSocketPath(TARGET, ticket, dpopKey, {
+          const relayWs = yield* transport.connectWebSocketPath(TARGET, ticket, dpopKey, leaseId, {
             path: WS_VOICE_PATH,
           });
           const relayCount = 200;

@@ -26,7 +26,11 @@ import {
   type ChatRelayIpcHost,
   type ChatRelayMessagePort,
 } from "./NativeChatRelay.ts";
-import type { ActiveChatGrant, CredentialInvalidationEvent } from "./NativeChatSession.ts";
+import {
+  NativeChatSessionError,
+  type ActiveChatGrant,
+  type CredentialInvalidationEvent,
+} from "./NativeChatSession.ts";
 import {
   generateDpopKeyPair,
   type AuthenticatedHttpRequest,
@@ -315,6 +319,7 @@ describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252
         );
 
         const httpCalls: Array<AuthenticatedHttpRequest> = [];
+        const relayLeases: Array<string> = [];
         const ticketCalls: Array<WebSocketTicketUse> = [];
         const refusals: Array<{ envId: string; generation: number; status: 401 | 403 | 409 }> = [];
         const invalidationListeners = new Set<(event: CredentialInvalidationEvent) => void>();
@@ -361,6 +366,7 @@ describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252
             chatOrigin: "https://t3code.env-01.example.lazurio.io",
           },
           accessToken: Redacted.make("real-dpop-access-secret"),
+          gatewayLeaseId: Redacted.make("relay-gateway-lease-77"),
           dpopKeyPair,
           generation: 3,
         };
@@ -387,24 +393,26 @@ describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252
                 },
               },
               transport: {
-                requestAuthenticatedHttp: (_target, _token, _key, request) =>
+                requestAuthenticatedHttp: (_target, _token, _key, leaseId, request) =>
                   Effect.sync(() => {
+                    relayLeases.push(Redacted.value(leaseId));
                     httpCalls.push(request);
                     return nextHttpResponse;
                   }),
-                issueWebSocketTicketFor: (_target, _token, _key, use) =>
+                issueWebSocketTicketFor: (_target, _token, _key, leaseId, use) =>
                   Effect.sync(() => {
+                    relayLeases.push(Redacted.value(leaseId));
                     ticketCalls.push(use);
                     return {
                       ticket: Redacted.make(`ticket-${use}`),
                       expiresAtMs: 1_800_000_030_000,
                     };
                   }),
-                connectWebSocketPath: () =>
-                  Effect.succeed(fakeWs) as Effect.Effect<
-                    NativeChatWebSocket,
-                    NativeChatTransportError
-                  >,
+                connectWebSocketPath: (_target, _ticket, _key, leaseId) =>
+                  Effect.sync(() => {
+                    relayLeases.push(Redacted.value(leaseId));
+                    return fakeWs;
+                  }) as Effect.Effect<NativeChatWebSocket, NativeChatTransportError>,
               },
               openExternal: async (url) => {
                 externalOpened.push(url);
@@ -587,6 +595,9 @@ describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252
             );
             yield* Effect.promise(() => fakePort.openedPromise);
             assert.deepStrictEqual(ticketCalls, ["media"]);
+            assert.isAbove(relayLeases.length, 0);
+            assert.isTrue(relayLeases.every((lease) => lease === "relay-gateway-lease-77"));
+            assert.notInclude(JSON.stringify(envList), "relay-gateway-lease-77");
             assert.strictEqual(relay.activeSocketCount(ENV_ID), 1);
 
             const pcm = new Uint8Array([1, 2, 3, 4]);
@@ -603,6 +614,91 @@ describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252
             yield* Effect.promise(() => fakePort.closedPromise);
             assert.isTrue(fakePort.isClosed());
             assert.strictEqual(relay.activeSocketCount(ENV_ID), 0);
+          }),
+        );
+      }),
+  );
+
+  it.effect(
+    "surfaces unsupported-gateway on both HTTP proxy (502) and WebSocket relay (4426) with zero fallback",
+    () =>
+      Effect.gen(function* () {
+        const catalog = makeCatalog();
+        catalog.replace([
+          {
+            environmentId: ENV_ID,
+            name: "Alpha Workspace",
+            kind: "work",
+            chatOrigin: "https://t3code.env-01.example.lazurio.io",
+            organizationId: "org-alpha",
+            organizationName: "Alpha",
+          },
+        ]);
+        const { ipc, portHandlers } = makeFakeRelayIpc();
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const relay = yield* serveNativeChatRelay({
+              catalog,
+              session: {
+                connect: () =>
+                  Effect.fail(
+                    new NativeChatSessionError({
+                      reason: "refused",
+                      detail: "unsupported-gateway",
+                    }),
+                  ),
+                getActiveGrant: () => Effect.succeed(Option.none()),
+                reportUpstreamRefusal: () => Effect.void,
+                onCredentialsInvalidated: () => () => {},
+              },
+              transport: {
+                requestAuthenticatedHttp: () =>
+                  Effect.die(new Error("must not call HTTP upstream")),
+                issueWebSocketTicketFor: () => Effect.die(new Error("must not issue ticket")),
+                connectWebSocketPath: () => Effect.die(new Error("must not connect WS")),
+              },
+              openExternal: async () => false,
+              ipc,
+            });
+
+            relay.registerChatView({
+              id: 7,
+              isDestroyed: () => false,
+              send: () => {},
+            });
+
+            const res = yield* Effect.promise(() =>
+              relay.handleEnvironmentHttpRequest(
+                new Request(`${ENV_ORIGIN}/.well-known/t3/environment`),
+              ),
+            );
+            assert.strictEqual(res.status, 502);
+            const payload = yield* Effect.promise(() => res.text());
+            assert.include(payload, "unsupported-gateway");
+
+            const socketHandler = portHandlers.get(CHAT_SOCKET_OPEN_CHANNEL);
+            if (socketHandler === undefined) throw new Error("missing socketHandler");
+            const fakePort = makeFakePort();
+            socketHandler(
+              {
+                sender: { id: 7 },
+                senderFrame: makeMainFrame("lazurio-app://shell/index.html"),
+                ports: [fakePort.port],
+              },
+              { environmentId: ENV_ID, pathAndQuery: "/ws" },
+            );
+            yield* Effect.promise(() => fakePort.closedPromise);
+            assert.isTrue(
+              fakePort.outbound.some(
+                (msg) =>
+                  typeof msg === "object" &&
+                  msg !== null &&
+                  (msg as { type?: unknown; code?: unknown; reason?: unknown }).type === "close" &&
+                  (msg as { code?: unknown }).code === 4426 &&
+                  (msg as { reason?: unknown }).reason === "unsupported-gateway",
+              ),
+            );
           }),
         );
       }),

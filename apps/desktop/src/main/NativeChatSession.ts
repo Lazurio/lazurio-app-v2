@@ -61,7 +61,7 @@ import { NO_KEYSTORE, type Keystore } from "./NodeKeys.ts";
 // per-Environment Semaphore(1) serialization across renewal and <8h silent re-pair, atomic sealed
 // Keystore persistence, fail-closed refusal wipes (0252), and bounded outage backoff.
 
-const SESSION_SCHEMA = "lazurio.native-chat-session.v2";
+const SESSION_SCHEMA = "lazurio.native-chat-session.v3";
 
 // Silent re-pair begins 30 minutes before the 8-hour ceiling (strictly <8h).
 export const DEFAULT_REPAIR_LEAD_MS = 30 * 60 * 1000;
@@ -101,6 +101,7 @@ const PersistedChatSessionSchema = Schema.Struct({
   credentialGeneration: Schema.Number,
   sessionId: Schema.optional(Schema.String),
   accessToken: Schema.String,
+  gatewayLeaseId: Schema.String,
   accessTokenExpiresAtMs: Schema.Number,
   sessionExpiresAtMs: Schema.Number,
   dpopPrivateJwk: PersistedDpopJwkSchema,
@@ -206,7 +207,12 @@ export type NativeChatState =
   | {
       readonly phase: "refused";
       readonly status?: number;
-      readonly reason: "unauthorized" | "forbidden" | "conflict" | "lease-revoked";
+      readonly reason:
+        | "unauthorized"
+        | "forbidden"
+        | "conflict"
+        | "lease-revoked"
+        | "unsupported-gateway";
       readonly wipeFailed?: boolean;
     };
 
@@ -222,6 +228,7 @@ interface ActiveCredential {
   readonly authSessionId: string;
   readonly sessionId: string | undefined;
   readonly accessToken: Redacted.Redacted<string>;
+  readonly gatewayLeaseId: Redacted.Redacted<string>;
   readonly accessTokenExpiresAtMs: number;
   readonly sessionExpiresAtMs: number;
   readonly keyPair: DpopKeyPair;
@@ -317,6 +324,7 @@ export interface NativeChatSessionDiagnostics {
 export interface ActiveChatGrant {
   readonly target: EnvironmentChatTarget;
   readonly accessToken: Redacted.Redacted<string>;
+  readonly gatewayLeaseId: Redacted.Redacted<string>;
   readonly dpopKeyPair: DpopKeyPair;
   readonly generation: number;
 }
@@ -400,7 +408,7 @@ type FailureClassification =
   | {
       readonly kind: "hard-refusal";
       readonly status?: number;
-      readonly reason: "unauthorized" | "forbidden" | "conflict";
+      readonly reason: "unauthorized" | "forbidden" | "conflict" | "unsupported-gateway";
     }
   | { readonly kind: "retryable"; readonly detail: string };
 
@@ -431,6 +439,9 @@ const classifyAuthFailure = (error: PairingAuthFailure): FailureClassification =
 };
 
 const classifyTransportFailure = (error: NativeChatTransportError): FailureClassification => {
+  if (error.reason === "unsupported-gateway") {
+    return { kind: "hard-refusal", reason: "unsupported-gateway" };
+  }
   if (error.reason === "http-status" || error.reason === "websocket-upgrade-refused") {
     return error.status === undefined
       ? { kind: "retryable", detail: error.message }
@@ -625,6 +636,7 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
       credentialGeneration: credential.generation,
       ...(credential.sessionId === undefined ? {} : { sessionId: credential.sessionId }),
       accessToken: Redacted.value(credential.accessToken),
+      gatewayLeaseId: Redacted.value(credential.gatewayLeaseId),
       accessTokenExpiresAtMs: credential.accessTokenExpiresAtMs,
       sessionExpiresAtMs: credential.sessionExpiresAtMs,
       dpopPrivateJwk: privateJwk,
@@ -857,6 +869,7 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
       authSessionId: decoded.value.authSessionId,
       sessionId: decoded.value.sessionId,
       accessToken: Redacted.make(decoded.value.accessToken, { label: "chatAccessToken" }),
+      gatewayLeaseId: Redacted.make(decoded.value.gatewayLeaseId, { label: "gatewayLeaseId" }),
       accessTokenExpiresAtMs: decoded.value.accessTokenExpiresAtMs,
       sessionExpiresAtMs: decoded.value.sessionExpiresAtMs,
       keyPair: keyPair.value,
@@ -1058,7 +1071,13 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
     }
     let revoked = false;
     yield* options.transport
-      .revokeClientSession(slot.target, sessionId, authenticator.keyPair, authenticator.accessToken)
+      .revokeClientSession(
+        slot.target,
+        sessionId,
+        authenticator.keyPair,
+        authenticator.accessToken,
+        authenticator.gatewayLeaseId,
+      )
       .pipe(
         Effect.tap((wasRevoked) =>
           Effect.sync(() => {
@@ -1483,7 +1502,12 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
           slot.activeCredential.value !== credential;
 
         const threadsResult = yield* options.transport
-          .listThreads(slot.target, credential.accessToken, credential.keyPair)
+          .listThreads(
+            slot.target,
+            credential.accessToken,
+            credential.keyPair,
+            credential.gatewayLeaseId,
+          )
           .pipe(Effect.result);
         if (isFenced()) return;
 
@@ -1678,7 +1702,12 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
       if (isFenced()) return yield* fencedError();
 
       const ticketResult = yield* options.transport
-        .issueWebSocketTicket(slot.target, credential.accessToken, credential.keyPair)
+        .issueWebSocketTicket(
+          slot.target,
+          credential.accessToken,
+          credential.keyPair,
+          credential.gatewayLeaseId,
+        )
         .pipe(Effect.result);
       if (isFenced()) return yield* fencedError();
       if (ticketResult._tag === "Failure") {
@@ -1698,6 +1727,7 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
                 slot.target,
                 ticketResult.success,
                 credential.keyPair,
+                credential.gatewayLeaseId,
               ),
             ).pipe(
               Effect.tap((opened) =>
@@ -1939,20 +1969,7 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
             );
           }
 
-          // Step 3: POST /.lazurio/native/chat/pairing over helper-backed tailnet transport.
-          const pairResult = yield* options.transport
-            .pair(slot.target, tokenResult.success)
-            .pipe(Effect.result);
-          if (pairResult._tag === "Failure") {
-            return yield* applyClassification(
-              slot,
-              classifyTransportFailure(pairResult.failure),
-              scheduleRetryOnOutage,
-              "swap",
-            );
-          }
-
-          // Step 4: Generate fresh ES256 DPoP keypair and exchange bootstrap credential.
+          // Step 3: Generate fresh ES256 DPoP keypair so pairing binds its thumbprint to the lease.
           const nextKeyPair = yield* generateDpopKeyPair().pipe(
             Effect.mapError(
               (error) =>
@@ -1967,6 +1984,19 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
           let keyCommitted = false;
           let supersededKeyToDestroy: DpopKeyPair | undefined;
           return yield* Effect.gen(function* () {
+            // Step 4: POST /.lazurio/native/chat/pairing with DPoP proof and exchange bootstrap.
+            const pairResult = yield* options.transport
+              .pair(slot.target, tokenResult.success, nextKeyPair)
+              .pipe(Effect.result);
+            if (pairResult._tag === "Failure") {
+              nextKeyPair.destroy();
+              return yield* applyClassification(
+                slot,
+                classifyTransportFailure(pairResult.failure),
+                scheduleRetryOnOutage,
+                "swap",
+              );
+            }
             const grantResult = yield* options.transport
               .exchangeBootstrap(slot.target, pairResult.success, nextKeyPair)
               .pipe(Effect.result);
@@ -2012,6 +2042,7 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
                     authSessionId: authSessionId.value,
                     sessionId: nextSessionId,
                     accessToken: grant.accessToken,
+                    gatewayLeaseId: pairResult.success.gatewayLeaseId,
                     accessTokenExpiresAtMs: Math.min(
                       grant.accessTokenExpiresAtMs,
                       boundedSessionExpiresAtMs,
@@ -2159,7 +2190,11 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
         const renewed = yield* restore(
           Effect.gen(function* () {
             const token = yield* options.auth.nativeChatPairingToken;
-            const pairing = yield* options.transport.pair(slot.target, token);
+            const pairing = yield* options.transport.pair(
+              slot.target,
+              token,
+              snapshot.credential.keyPair,
+            );
             const grant = yield* options.transport.exchangeBootstrap(
               slot.target,
               pairing,
@@ -2175,6 +2210,7 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
                   );
             return {
               grant,
+              gatewayLeaseId: pairing.gatewayLeaseId,
               sessionExpiresAtMs: pairing.sessionExpiresAtMs,
               sessionId: Option.getOrUndefined(resolvedSessionId) ?? snapshot.credential.sessionId,
             };
@@ -2235,6 +2271,7 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
               ...slot.activeCredential.value,
               sessionId: renewed.success.sessionId,
               accessToken: renewed.success.grant.accessToken,
+              gatewayLeaseId: renewed.success.gatewayLeaseId,
               accessTokenExpiresAtMs: Math.min(
                 renewed.success.grant.accessTokenExpiresAtMs,
                 boundedSessionExpiresAtMs,
@@ -3171,6 +3208,7 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
     return Option.some<ActiveChatGrant>({
       target: slot.target,
       accessToken: credential.accessToken,
+      gatewayLeaseId: credential.gatewayLeaseId,
       dpopKeyPair: credential.keyPair,
       generation: credential.generation,
     });

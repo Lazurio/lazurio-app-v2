@@ -409,6 +409,8 @@ export interface ShellView {
     readonly current: { readonly name: string; readonly organization?: string } | null;
   };
   readonly panel: { readonly open: boolean };
+  // The 0248 frame around the Environment shown (EnvironmentFrame.ts), none around one's own.
+  readonly frame: { readonly tone: "blue" | "red"; readonly environment: string } | null;
 }
 
 // What the top bar asks for; the main process decodes it (ShellCommandSchema in ShellBridge.ts).

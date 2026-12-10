@@ -24,12 +24,34 @@ export const NARROW_BREAKPOINT = 780;
 const NARROW_PANEL = 380;
 const NARROW_SHARE = 0.88;
 
+// `inset` leaves room around the views for the 0248 frame (EnvironmentFrame.ts), which the window's
+// own background draws.
 export const unifiedLayout = (
   window: { readonly width: number; readonly height: number },
   panelOpen: boolean,
+  inset = 0,
 ): UnifiedLayout => {
-  const width = Math.max(0, Math.round(window.width));
-  const height = Math.max(0, Math.round(window.height));
+  const edge = Math.max(0, Math.round(inset));
+  const inner = unifiedLayoutInside(
+    {
+      width: Math.max(0, Math.round(window.width) - 2 * edge),
+      height: Math.max(0, Math.round(window.height) - 2 * edge),
+    },
+    panelOpen,
+  );
+  const moved = (bounds: Bounds): Bounds => ({ ...bounds, x: bounds.x + edge, y: bounds.y + edge });
+  return {
+    topbar: moved(inner.topbar),
+    chat: moved(inner.chat),
+    panel: inner.panel === undefined ? undefined : moved(inner.panel),
+  };
+};
+
+const unifiedLayoutInside = (
+  window: { readonly width: number; readonly height: number },
+  panelOpen: boolean,
+): UnifiedLayout => {
+  const { width, height } = window;
   const top = Math.min(TOPBAR_HEIGHT, height);
   const below = height - top;
   const topbar = { x: 0, y: 0, width, height: top };

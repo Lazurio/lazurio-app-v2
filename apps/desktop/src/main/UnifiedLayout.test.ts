@@ -51,13 +51,34 @@ describe("the unified window's layout", () => {
     assert.strictEqual(layout.chat.width + (layout.panel?.width ?? 0), NARROW_BREAKPOINT + 1);
   });
 
+  it("leaves room for the 0248 frame around every view", () => {
+    const layout = unifiedLayout({ width: 1440, height: 900 }, true, 3);
+    assert.deepStrictEqual(layout.topbar, { x: 3, y: 3, width: 1434, height: TOPBAR_HEIGHT });
+    assert.deepStrictEqual(layout.chat, {
+      x: 3,
+      y: 3 + TOPBAR_HEIGHT,
+      width: 1434 - PANEL_WIDTH,
+      height: 894 - TOPBAR_HEIGHT,
+    });
+    assert.deepStrictEqual(layout.panel, {
+      x: 3 + 1434 - PANEL_WIDTH,
+      y: 3 + TOPBAR_HEIGHT,
+      width: PANEL_WIDTH,
+      height: 894 - TOPBAR_HEIGHT,
+    });
+  });
+
   it.each([
     { case: "lower than the top bar", window: { width: 800, height: 20 } },
     { case: "of no size", window: { width: 0, height: 0 } },
     { case: "of fractional pixels", window: { width: 1000.6, height: 700.4 } },
   ])("never gives a negative or fractional size in a window $case", ({ window }) => {
-    for (const open of [false, true]) {
-      const layout = unifiedLayout(window, open);
+    for (const [open, inset] of [
+      [false, 0],
+      [true, 0],
+      [true, 3],
+    ] as const) {
+      const layout = unifiedLayout(window, open, inset);
       for (const bounds of [layout.topbar, layout.chat, layout.panel]) {
         if (bounds === undefined) continue;
         for (const value of Object.values(bounds)) {

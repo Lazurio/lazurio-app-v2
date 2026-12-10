@@ -7,6 +7,7 @@ import { registerIsolatedLocalView, registerView } from "./Hardening.ts";
 import { LOCAL_ENTRY } from "./LocalScheme.ts";
 import { localViewOptions } from "./MainWindow.ts";
 import { chatViewOptions, type NativeChatBridge } from "./NativeChatView.ts";
+import { FRAME_COLOR, FRAME_WIDTH } from "./EnvironmentFrame.ts";
 import { makePanelRequests } from "./PanelRequests.ts";
 import { panelViewOptions } from "./PanelSessions.ts";
 import { unifiedLayout } from "./UnifiedLayout.ts";
@@ -54,6 +55,8 @@ export interface NativeChatPanel {
   readonly visible: () => boolean;
   // Opens the right panel beside Chat, or closes it; opens the window first.
   readonly togglePanel: () => void;
+  // The 0248 frame around the window (EnvironmentFrame.ts), none around the person's own.
+  readonly setFrame: (tone: "blue" | "red" | null) => void;
 }
 
 export const make = Effect.fn("NativeChatPanel.make")(function* (options: NativeChatPanelOptions) {
@@ -65,6 +68,9 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
   // The right panel's view while it shows, and its openings whose page is being had.
   let panel = Option.none<Electron.WebContentsView>();
   const requests = makePanelRequests();
+  // The frame's tone: the window's background shows it around the views, inset by FRAME_WIDTH.
+  let frame: "blue" | "red" | null = null;
+  const frameColor = () => (frame === null ? BACKGROUND : FRAME_COLOR[frame]);
   const closePanel = () => {
     if (Option.isNone(panel)) return;
     const view = panel.value;
@@ -104,7 +110,7 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
       ...(parent === undefined || parent.isDestroyed() ? {} : { parent }),
       show: false,
       title: options.title,
-      backgroundColor: BACKGROUND,
+      backgroundColor: frameColor(),
     });
     window.removeMenu();
     const view = new Electron.WebContentsView(chatViewOptions(options.preloadPath));
@@ -125,7 +131,11 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
     window.contentView.addChildView(topbar);
     window.contentView.addChildView(view);
     const layout = () => {
-      const bounds = unifiedLayout(window.contentView.getBounds(), Option.isSome(panel));
+      const bounds = unifiedLayout(
+        window.contentView.getBounds(),
+        Option.isSome(panel),
+        frame === null ? 0 : FRAME_WIDTH,
+      );
       topbar.setBounds(bounds.topbar);
       view.setBounds(bounds.chat);
       if (Option.isSome(panel) && bounds.panel !== undefined) panel.value.setBounds(bounds.panel);
@@ -197,5 +207,20 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
 
   const panelOpen = () => Option.isSome(panel);
 
-  return { open, panelOpen, removeMenu, visible, togglePanel } satisfies NativeChatPanel;
+  const setFrame: NativeChatPanel["setFrame"] = (tone) => {
+    if (tone === frame) return;
+    frame = tone;
+    if (Option.isNone(current) || current.value.window.isDestroyed()) return;
+    current.value.window.setBackgroundColor(frameColor());
+    current.value.layout();
+  };
+
+  return {
+    open,
+    panelOpen,
+    removeMenu,
+    visible,
+    togglePanel,
+    setFrame,
+  } satisfies NativeChatPanel;
 });

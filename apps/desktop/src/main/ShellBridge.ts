@@ -55,6 +55,8 @@ export const decodeShellCommand = Schema.decodeUnknownOption(ShellCommandSchema)
 
 export interface ShellBridgeOptions {
   readonly switcher: EnvironmentSwitcher;
+  // The 0248 frame around the Environment shown.
+  readonly frame: Effect.Effect<ShellView["frame"]>;
   readonly panelOpen: () => boolean;
   readonly togglePanel: () => void;
 }
@@ -69,10 +71,10 @@ interface ShellBridge {
 export const serve = Effect.fn("ShellBridge.serve")(function* (options: ShellBridgeOptions) {
   const run = Effect.runPromiseWith(yield* Effect.context<never>());
   const topbars = new Set<number>();
-  const view = Effect.map(options.switcher.view, (switcher): ShellView => ({
-    switcher,
-    panel: { open: options.panelOpen() },
-  }));
+  const view = Effect.map(
+    Effect.all([options.switcher.view, options.frame]),
+    ([switcher, frame]): ShellView => ({ switcher, panel: { open: options.panelOpen() }, frame }),
+  );
   const changed = () => {
     void run(view).then((state) => {
       for (const id of topbars) {

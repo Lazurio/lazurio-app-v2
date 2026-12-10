@@ -51,6 +51,7 @@ import * as DevicePanel from "./DevicePanel.ts";
 import * as DeviceService from "./DeviceService.ts";
 import * as DeviceSwitches from "./DeviceSwitches.ts";
 import * as ElectronUpdater from "./ElectronUpdater.ts";
+import * as EnvironmentFrame from "./EnvironmentFrame.ts";
 import * as EnvironmentShortcut from "./EnvironmentShortcut.ts";
 import * as EnvironmentSwitcher from "./EnvironmentSwitcher.ts";
 import * as Hardening from "./Hardening.ts";
@@ -911,22 +912,36 @@ const program = Effect.gen(function* () {
   // The jump to an Environment (EnvironmentShortcut.ts), with Native Chat: it picks Chat's
   // Environment from its catalog, and the unified window's top bar draws it (ShellBridge.ts).
   let environmentSwitcher = Option.none<EnvironmentSwitcher.EnvironmentSwitcher>();
-  if (nativeChatEnabled) {
-    const switcher = yield* EnvironmentSwitcher.make(() =>
-      Option.match(chatCatalog, {
-        onNone: () => [],
-        onSome: (catalog) =>
-          catalog.listAvailable().flatMap((choice) =>
-            Option.toArray(
-              Option.map(catalog.kindOf(choice.environmentId), (kind) => ({
-                ...choice,
-                kind,
-                access: "unknown" as const,
-              })),
-            ),
+  // The switcher's Environments, from Native Chat's catalog once it starts.
+  const switcherEnvironments = (): ReadonlyArray<EnvironmentSwitcher.SwitcherEnvironment> =>
+    Option.match(chatCatalog, {
+      onNone: () => [],
+      onSome: (catalog) =>
+        catalog.listAvailable().flatMap((choice) =>
+          Option.toArray(
+            Option.map(catalog.kindOf(choice.environmentId), (kind) => ({
+              ...choice,
+              kind,
+              access: Option.getOrElse(
+                catalog.accessOfEnvironment(choice.environmentId),
+                () => "service" as const,
+              ),
+            })),
           ),
-      }),
-    );
+        ),
+    });
+  // The 0248 frame around the Environment shown: the switcher's choice, else the catalog's first.
+  const shownFrame = (switcher: EnvironmentSwitcher.EnvironmentSwitcher) =>
+    Effect.map(switcher.state, (state) => {
+      const environments = switcherEnvironments();
+      const shown = Option.match(state.current, {
+        onNone: () => environments[0],
+        onSome: (id) => environments.find((each) => each.environmentId === id),
+      });
+      return EnvironmentFrame.frameOf(shown);
+    });
+  if (nativeChatEnabled) {
+    const switcher = yield* EnvironmentSwitcher.make(switcherEnvironments);
     environmentSwitcher = Option.some(switcher);
     const run = Effect.runForkWith(yield* Effect.context<never>());
     yield* EnvironmentShortcut.catchSwitcherShortcut(
@@ -1637,6 +1652,7 @@ const program = Effect.gen(function* () {
         Effect.asSome(
           ShellBridge.serve({
             switcher,
+            frame: shownFrame(switcher),
             panelOpen: () =>
               Option.match(nativeChatPanel, {
                 onNone: () => false,
@@ -1674,7 +1690,10 @@ const program = Effect.gen(function* () {
               if (Option.isNone(address)) return Option.none();
               const session = yield* panelSessions.value.sessionFor({
                 environmentId: environmentId.value,
-                access: "unknown",
+                access: Option.getOrElse(
+                  catalog.accessOfEnvironment(environmentId.value),
+                  () => "service" as const,
+                ),
               });
               return Option.some({ session, address: `${address.value}/` });
             }),
@@ -1688,6 +1707,21 @@ const program = Effect.gen(function* () {
           ),
       }),
     );
+    // The window's 0248 frame follows the Environment shown, from the start and at each change.
+    if (Option.isSome(environmentSwitcher)) {
+      const switcher = environmentSwitcher.value;
+      const showFrame = () =>
+        Effect.runForkWith(panelServices)(
+          Effect.map(shownFrame(switcher), (frame) =>
+            Option.map(nativeChatPanel, (panel) => panel.setFrame(frame?.tone ?? null)),
+          ),
+        );
+      showFrame();
+      yield* Effect.acquireRelease(
+        Effect.sync(() => switcher.onChange(showFrame)),
+        (stop) => Effect.sync(stop),
+      );
+    }
   }
   // The app ends only when it quits: Quit in the tray, Cmd+Q on a Mac, a session that ends, or
   // opening the window failing. Closing the window hides it (Lifecycle.closeStep), so the app and

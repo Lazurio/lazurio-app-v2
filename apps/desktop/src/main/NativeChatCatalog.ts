@@ -20,6 +20,7 @@ const EnvironmentViewSchema = Schema.Struct({
   state: Schema.Literals(["prepared", "active", "retired"]),
 });
 type EnvironmentView = typeof EnvironmentViewSchema.Type;
+export type EnvironmentKind = EnvironmentView["kind"];
 const decodeEnvironmentView = Schema.decodeUnknownOption(EnvironmentViewSchema);
 
 // Auth's forms: a lowercase UUID, a label, `<slug>.<zone>.lazurio.io` (a personal one in the zone
@@ -44,6 +45,7 @@ const isAppList = (apps: ReadonlyArray<string>): boolean =>
 
 interface CatalogEntry {
   readonly environmentId: string;
+  readonly kind: EnvironmentKind;
   readonly chatOrigin: string;
   // The Environment's Launchpad, only to read its human names (ShellNames); never a target.
   readonly launchpadOrigin: string;
@@ -57,6 +59,7 @@ export const chatTargetOf = (
   view: unknown,
 ): Option.Option<{
   readonly environmentId: string;
+  readonly kind: EnvironmentKind;
   readonly chatOrigin: string;
   readonly launchpadOrigin: string;
 }> =>
@@ -68,6 +71,7 @@ export const chatTargetOf = (
     record.apps.includes(CHAT_APP)
       ? Option.some({
           environmentId: record.id,
+          kind: record.kind,
           chatOrigin: `https://${CHAT_APP}.${record.baseHost}`,
           launchpadOrigin: `https://${NAMES_APP}.${record.baseHost}`,
         })
@@ -89,6 +93,8 @@ export interface NativeChatCatalog {
     readonly name: string;
     readonly organization?: string;
   };
+  // The kind of the record, for the Environment switcher (EnvironmentSwitcher.ts).
+  readonly kindOf: (environmentId: string) => Option.Option<EnvironmentKind>;
   // The Launchpad origin of a known Environment, whose human names the app may read.
   readonly knowsLaunchpad: (launchpadOrigin: string) => boolean;
   readonly updateNames: (launchpadOrigin: string, names: EnvironmentNames) => void;
@@ -157,6 +163,8 @@ export const makeCatalog = (
         ? { name: entry.name }
         : { name: entry.name, organization: entry.organization };
     },
+    kindOf: (environmentId) =>
+      Option.map(Option.fromUndefinedOr(entries.get(environmentId)), (entry) => entry.kind),
     knowsLaunchpad: (launchpadOrigin) => byLaunchpad(launchpadOrigin) !== undefined,
     updateNames: (launchpadOrigin, names) => {
       const entry = byLaunchpad(launchpadOrigin);

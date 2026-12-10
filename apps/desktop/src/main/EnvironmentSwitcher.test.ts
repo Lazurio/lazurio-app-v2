@@ -1,0 +1,157 @@
+import { assert, describe, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+
+import * as Switcher from "./EnvironmentSwitcher.ts";
+
+const environment = (
+  environmentId: string,
+  name: string,
+  kind: Switcher.SwitcherEnvironment["kind"],
+  access: Switcher.SwitcherEnvironment["access"],
+  organization?: string,
+): Switcher.SwitcherEnvironment =>
+  organization === undefined
+    ? { environmentId, name, kind, access }
+    : { environmentId, name, kind, access, organization };
+
+const MINE = environment("a", "Moje Osobní", "personal", "own");
+const WORK = environment("b", "Pracovní Prostředí", "work", "own", "Beta");
+const TEAM = environment("c", "Týmové Prostředí", "team", "own", "Beta");
+const HENRY = environment("d", "Henry", "automated", "own", "Beta");
+const SERVICED = environment("e", "Prostředí kolegy", "work", "service", "Beta");
+const UNKNOWN = environment("f", "Neznámé", "work", "unknown", "Alfa");
+const LOOSE = environment("g", "Bez Organizace", "team", "service");
+const ALL = [SERVICED, LOOSE, UNKNOWN, HENRY, TEAM, WORK, MINE];
+
+const open = (state: Switcher.SwitcherState = Switcher.initial) => Switcher.toggled(state);
+const titles = (sections: ReadonlyArray<Switcher.Section>) =>
+  sections.map((section) =>
+    section.title._tag === "Organization"
+      ? Option.getOrElse(section.title.name, () => "—")
+      : section.title._tag,
+  );
+const ids = (section: Switcher.Section | undefined) =>
+  (section?.environments ?? []).map((each) => each.environmentId);
+
+describe("the Environment switcher's model", () => {
+  it("lists Domů first, the person's own Personal, Work and Team, then each Organization's", () => {
+    const sections = Switcher.sectionsOf(ALL, open());
+    assert.deepStrictEqual(titles(sections), ["Home", "Alfa", "Beta", "—"]);
+    assert.deepStrictEqual(ids(sections[0]), ["a", "b", "c"]);
+    // An Environment whose access Auth does not say is never Domů.
+    assert.deepStrictEqual(ids(sections[1]), ["f"]);
+    // The person's own Henry is the Organization's, with someone else's they service.
+    assert.deepStrictEqual(ids(sections[2]), ["e", "d"]);
+    assert.deepStrictEqual(ids(sections[3]), ["g"]);
+  });
+
+  it("puts up to three recent ones first, never the current one, and none while searching", () => {
+    const state: Switcher.SwitcherState = {
+      ...Switcher.initial,
+      current: Option.some("e"),
+      recent: ["e", "d", "c", "b", "a"],
+    };
+    const sections = Switcher.sectionsOf(ALL, open(state));
+    assert.strictEqual(sections[0]?.title._tag, "Recent");
+    assert.deepStrictEqual(ids(sections[0]), ["d", "c", "b"]);
+    const searching = Switcher.typed(open(state), "Henry");
+    assert.deepStrictEqual(titles(Switcher.sectionsOf(ALL, searching)), ["Beta"]);
+  });
+
+  it.each([
+    { query: "prostredi", found: ["b", "c", "e"] },
+    { query: "  BETA ", found: ["b", "c", "e", "d"] },
+    { query: "nic takového", found: [] },
+  ])("finds '$query' by name and Organization, without case or diacritics", ({ query, found }) => {
+    const state = Switcher.typed(open(), query);
+    assert.deepStrictEqual(
+      Switcher.rowsOf(ALL, state).map((each) => each.environmentId),
+      found,
+    );
+  });
+
+  it("opens with an empty search, and the shortcut again closes it", () => {
+    const opened = Switcher.typed(open(), "x");
+    assert.deepStrictEqual(Switcher.toggled(opened).dialog, { _tag: "Closed" });
+    assert.deepStrictEqual(open(Switcher.toggled(opened)).dialog, {
+      _tag: "Open",
+      query: "",
+      cursor: 0,
+    });
+    assert.deepStrictEqual(Switcher.closed(opened).dialog, { _tag: "Closed" });
+    // A closed dialog takes no typing.
+    assert.strictEqual(Switcher.typed(Switcher.initial, "x"), Switcher.initial);
+  });
+
+  it("moves the cursor down and up, and stops at the ends", () => {
+    let state = open();
+    state = Switcher.moved(ALL, state, -1);
+    assert.deepStrictEqual(state.dialog, { _tag: "Open", query: "", cursor: 0 });
+    for (let step = 0; step < 10; step += 1) state = Switcher.moved(ALL, state, 1);
+    assert.deepStrictEqual(state.dialog, { _tag: "Open", query: "", cursor: ALL.length - 1 });
+  });
+
+  it("chooses the row under the cursor: current, the latest recent one, and the dialog closes", () => {
+    const state = Switcher.moved(ALL, open({ ...Switcher.initial, recent: ["e", "b"] }), 1);
+    // Recent: e, b; then Domů: a, b, c. The cursor is on b.
+    const choice = Switcher.chosen(ALL, state);
+    assert.deepStrictEqual(choice.environmentId, Option.some("b"));
+    assert.deepStrictEqual(choice.state, {
+      current: Option.some("b"),
+      recent: ["b", "e"],
+      dialog: { _tag: "Closed" },
+    });
+  });
+
+  it("keeps five recent ones at most", () => {
+    let state = Switcher.initial;
+    for (const id of ["a", "b", "c", "d", "e", "f"]) {
+      const target = Switcher.typed(
+        open(state),
+        ALL.find((each) => each.environmentId === id)?.name ?? "",
+      );
+      state = Switcher.chosen(ALL, target).state;
+    }
+    assert.deepStrictEqual(state.recent, ["f", "e", "d", "c", "b"]);
+  });
+
+  it("chooses nothing where no row is, or while the dialog is closed", () => {
+    const none = Switcher.typed(open(), "nic takového");
+    assert.deepStrictEqual(Switcher.chosen(ALL, none), {
+      state: none,
+      environmentId: Option.none(),
+    });
+    assert.deepStrictEqual(Switcher.chosen(ALL, Switcher.initial).environmentId, Option.none());
+  });
+
+  it("forgets an Environment that left the catalog, and keeps the cursor on a row", () => {
+    let state: Switcher.SwitcherState = {
+      current: Option.some("e"),
+      recent: ["e", "a"],
+      dialog: { _tag: "Open", query: "", cursor: 6 },
+    };
+    state = Switcher.withCatalog([MINE, WORK], state);
+    assert.deepStrictEqual(state, {
+      current: Option.none(),
+      recent: ["a"],
+      // Recent: a; Domů: a, b.
+      dialog: { _tag: "Open", query: "", cursor: 2 },
+    });
+  });
+
+  it.effect("opens and closes over the catalog as it is at each step", () =>
+    Effect.gen(function* () {
+      let catalog: ReadonlyArray<Switcher.SwitcherEnvironment> = [MINE];
+      const switcher = yield* Switcher.make(() => catalog);
+      assert.strictEqual(yield* switcher.toggle, "Open");
+      catalog = [];
+      assert.deepStrictEqual((yield* switcher.state).dialog, {
+        _tag: "Open",
+        query: "",
+        cursor: 0,
+      });
+      assert.strictEqual(yield* switcher.toggle, "Closed");
+    }),
+  );
+});

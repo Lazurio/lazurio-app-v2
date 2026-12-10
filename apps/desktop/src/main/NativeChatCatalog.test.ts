@@ -25,9 +25,10 @@ const PERSONAL = record(
 );
 
 describe("NativeChatCatalog", () => {
-  it("takes an active record that lists t3code: its id, and its Chat's origin by Auth's rule", () => {
+  it("takes an active record that lists t3code: its id, kind, and its Chat's origin by Auth's rule", () => {
     assert.deepStrictEqual(Option.getOrUndefined(chatTargetOf(TEAM)), {
       environmentId: "00000000-0000-4000-8000-0000000e0001",
+      kind: "team",
       chatOrigin: "https://t3code.team-01.example.lazurio.io",
       launchpadOrigin: "https://launchpad.team-01.example.lazurio.io",
     });
@@ -35,6 +36,15 @@ describe("NativeChatCatalog", () => {
       Option.getOrUndefined(chatTargetOf(PERSONAL))?.chatOrigin,
       "https://t3code.david.personal.lazurio.io",
     );
+  });
+
+  it("gives the kind of a listed Environment's record, and none of another", () => {
+    const catalog = makeCatalog([TEAM, PERSONAL]);
+    assert.deepStrictEqual(
+      catalog.kindOf("00000000-0000-4000-8000-0000000e0001"),
+      Option.some("team"),
+    );
+    assert.deepStrictEqual(catalog.kindOf("00000000-0000-4000-8000-0000000e0999"), Option.none());
   });
 
   it.each([

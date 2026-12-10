@@ -63,7 +63,9 @@ import {
   TOKEN_EXCHANGE_PATH,
   validateEnvironmentTarget,
   WS_PATH,
+  WS_TICKET_MEDIA_PATH,
   WS_TICKET_RPC_PATH,
+  WS_VOICE_PATH,
   type ClientExchangeMetadata,
   type DpopAccessGrant,
   type DpopKeyPair,
@@ -99,11 +101,11 @@ const TAILNETS: ReadonlyArray<TailnetConfig> = [
 const FIXED_NOW_MS = 1_760_000_000_000;
 const isoUtc = (epochMs: number): string => DateTime.formatIso(DateTime.makeUnsafe(epochMs));
 
-const readBody = (request: NodeHttp.IncomingMessage): Promise<string> =>
+const readBodyBytes = (request: NodeHttp.IncomingMessage): Promise<Buffer> =>
   new Promise((resolve, reject) => {
     const chunks: Array<Buffer> = [];
     request.on("data", (chunk: Buffer) => chunks.push(chunk));
-    request.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    request.on("end", () => resolve(Buffer.concat(chunks)));
     request.on("error", reject);
   });
 
@@ -160,6 +162,7 @@ interface UpstreamHarness {
   readonly requests: Array<RecordedRequest>;
   readonly wsUpgradeUrls: Array<string>;
   readonly wsReceivedMessages: Array<string>;
+  readonly wsReceivedBinary: Array<Uint8Array>;
   readonly wsClientCloseFrames: Queue.Queue<RecordedCloseFrame>;
   readonly settings: {
     redirectPath: string | undefined;
@@ -192,6 +195,7 @@ const startUpstreamTlsServer = (sanNames: ReadonlyArray<string>) =>
           const requests: Array<RecordedRequest> = [];
           const wsUpgradeUrls: Array<string> = [];
           const wsReceivedMessages: Array<string> = [];
+          const wsReceivedBinary: Array<Uint8Array> = [];
           const sockets = new Set<NodeNet.Socket>();
           const settings: UpstreamHarness["settings"] = {
             redirectPath: undefined,
@@ -208,7 +212,8 @@ const startUpstreamTlsServer = (sanNames: ReadonlyArray<string>) =>
           const server = NodeHttps.createServer(
             { key: certificate.key, cert: certificate.cert },
             (request, response) => {
-              void readBody(request).then((body) => {
+              void readBodyBytes(request).then((bodyBytes) => {
+                const body = bodyBytes.toString("utf8");
                 const rawUrl = request.url ?? "/";
                 const pathOnly = rawUrl.split("?")[0] ?? rawUrl;
                 requests.push({
@@ -278,14 +283,26 @@ const startUpstreamTlsServer = (sanNames: ReadonlyArray<string>) =>
                   return;
                 }
 
-                if (pathOnly === WS_TICKET_RPC_PATH) {
+                if (pathOnly === WS_TICKET_RPC_PATH || pathOnly === WS_TICKET_MEDIA_PATH) {
                   response.writeHead(200, headers);
                   response.end(
                     JSON.stringify({
-                      ticket: settings.wsTicketValue,
+                      ticket:
+                        pathOnly === WS_TICKET_MEDIA_PATH
+                          ? `media-${settings.wsTicketValue}`
+                          : settings.wsTicketValue,
                       expiresAt: isoUtc(FIXED_NOW_MS + 30_000),
                     }),
                   );
+                  return;
+                }
+
+                if (pathOnly === "/api/voice/transcribe") {
+                  response.writeHead(200, {
+                    "content-type": "application/octet-stream",
+                    "set-cookie": "lazurio_remote=must-not-be-stored; Path=/; HttpOnly",
+                  });
+                  response.end(Buffer.concat([Buffer.from([0xaa, 0xbb]), bodyBytes]));
                   return;
                 }
 
@@ -446,11 +463,12 @@ const startUpstreamTlsServer = (sanNames: ReadonlyArray<string>) =>
               return;
             }
 
-            // Mirror T3 server's protocol gate: missing or mismatched orchestrationProtocol -> 426.
+            // Mirror T3 server's protocol gate on /ws: missing or mismatched orchestrationProtocol -> 426.
             const parsedUpgradeUrl = new URL(`https://${CHAT_HOST}${rawUrl}`);
             if (
+              pathOnly === WS_PATH &&
               parsedUpgradeUrl.searchParams.get("orchestrationProtocol") !==
-              settings.expectedOrchestrationProtocol
+                settings.expectedOrchestrationProtocol
             ) {
               socket.end(
                 'HTTP/1.1 426 Upgrade Required\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{"code":"orchestration_protocol_incompatible"}',
@@ -520,6 +538,11 @@ const startUpstreamTlsServer = (sanNames: ReadonlyArray<string>) =>
                   wsReceivedMessages.push(text);
                   socket.write(encodeServerFrame(0x1, Buffer.from(`ack:${text}`, "utf8")));
                 }
+                if (opcode === 0x2) {
+                  const binaryCopy = new Uint8Array(raw);
+                  wsReceivedBinary.push(binaryCopy);
+                  socket.write(encodeServerFrame(0x2, Buffer.concat([Buffer.from([0x5a]), raw])));
+                }
               }
             });
 
@@ -571,6 +594,7 @@ const startUpstreamTlsServer = (sanNames: ReadonlyArray<string>) =>
                   requests,
                   wsUpgradeUrls,
                   wsReceivedMessages,
+                  wsReceivedBinary,
                   wsClientCloseFrames,
                   settings,
                 },
@@ -1694,6 +1718,189 @@ describe("NativeChatTransport", () => {
           assert.strictEqual(revokedClose.reason, "lease revoked");
           const revokedReply = yield* Queue.take(upstream.wsClientCloseFrames);
           assert.strictEqual(revokedReply.code, 4403);
+          dpopKey.destroy();
+        }),
+      ),
+  );
+
+  it.live(
+    "sends DPoP-authenticated binary HTTP requests, strips Set-Cookie, and relays binary /ws/voice frames with media tickets",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const upstream = yield* startUpstreamTlsServer([CHAT_HOST]);
+          const proxy = yield* startConnectProxy({
+            username: "u",
+            password: "p",
+            upstreamPort: upstream.port,
+            allowedHosts: new Set([CHAT_HOST]),
+          });
+          const transport = makeTransport({
+            proxyFor: () => Option.some(proxy.endpoint),
+            tlsCa: upstream.ca,
+            nowMs: Effect.succeed(FIXED_NOW_MS),
+          });
+          const dpopKey = yield* generateDpopKeyPair();
+          const accessToken = Redacted.make("dpop-access-secret-1");
+
+          // 1. Authenticated binary HTTP over CONNECT+TLS with DPoP proof and Set-Cookie stripped
+          const payload = new Uint8Array([0x01, 0x02, 0x03, 0xfe, 0xff]);
+          const httpResponse = yield* transport.requestAuthenticatedHttp(
+            TARGET,
+            accessToken,
+            dpopKey,
+            {
+              method: "POST",
+              pathWithQuery: "/api/voice/transcribe?lang=cs",
+              headers: { "content-type": "application/octet-stream" },
+              body: payload,
+              maxResponseBytes: 1024,
+              timeout: Duration.seconds(5),
+            },
+          );
+          assert.strictEqual(httpResponse.status, 200);
+          assert.strictEqual(httpResponse.headers["content-type"], "application/octet-stream");
+          assert.isUndefined(httpResponse.headers["set-cookie"]);
+          assert.deepStrictEqual(
+            Array.from(httpResponse.body),
+            [0xaa, 0xbb, 0x01, 0x02, 0x03, 0xfe, 0xff],
+          );
+          const recordedHttp = upstream.requests.at(-1);
+          assert.isDefined(recordedHttp);
+          assert.strictEqual(recordedHttp?.url, "/api/voice/transcribe?lang=cs");
+          assert.strictEqual(recordedHttp?.authorization, "DPoP dpop-access-secret-1");
+          assert.isDefined(recordedHttp?.dpop);
+          assert.isUndefined(recordedHttp?.cookie);
+
+          // 2. AbortSignal cancels requestAuthenticatedHttp promptly
+          const aborted = yield* Effect.flip(
+            transport.requestAuthenticatedHttp(TARGET, accessToken, dpopKey, {
+              method: "POST",
+              pathWithQuery: "/api/voice/transcribe",
+              body: payload,
+              maxResponseBytes: 1024,
+              timeout: Duration.seconds(5),
+              signal: AbortSignal.abort(),
+            }),
+          );
+          assert.strictEqual(aborted.reason, "timeout");
+          assert.include(aborted.message, "aborted");
+
+          // 3. Media WS ticket hits WS_TICKET_MEDIA_PATH and binary 0x2 frames round-trip on /ws/voice
+          const mediaTicket = yield* transport.issueWebSocketTicketFor(
+            TARGET,
+            accessToken,
+            dpopKey,
+            "media",
+          );
+          assert.strictEqual(
+            Redacted.value(mediaTicket.ticket),
+            `media-${upstream.settings.wsTicketValue}`,
+          );
+          const ticketReq = upstream.requests.at(-1);
+          assert.strictEqual(ticketReq?.url, WS_TICKET_MEDIA_PATH);
+
+          const voiceWs = yield* transport.connectWebSocketPath(TARGET, mediaTicket, dpopKey, {
+            path: WS_VOICE_PATH,
+          });
+          const audioChunk = new Uint8Array([0x10, 0x20, 0x30, 0x40]);
+          yield* voiceWs.send(audioChunk);
+          const receivedFrame = yield* Stream.runHead(voiceWs.frames);
+          assert.isTrue(Option.isSome(receivedFrame));
+          if (Option.isSome(receivedFrame)) {
+            assert.isTrue(receivedFrame.value instanceof Uint8Array);
+            if (receivedFrame.value instanceof Uint8Array) {
+              assert.deepStrictEqual(
+                Array.from(receivedFrame.value),
+                [0x5a, 0x10, 0x20, 0x30, 0x40],
+              );
+            }
+          }
+          assert.strictEqual(upstream.wsReceivedBinary.length, 1);
+          assert.deepStrictEqual(
+            Array.from(upstream.wsReceivedBinary[0] ?? []),
+            [0x10, 0x20, 0x30, 0x40],
+          );
+          assert.isTrue(
+            (upstream.wsUpgradeUrls.at(-1) ?? "").startsWith(`${WS_VOICE_PATH}?wsTicket=`),
+          );
+          yield* voiceWs.close();
+          dpopKey.destroy();
+        }),
+      ),
+  );
+
+  it.live(
+    "drains sustained WebSocket streams through a single shared queue without retaining frames for an absent consumer",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const upstream = yield* startUpstreamTlsServer([CHAT_HOST]);
+          const proxy = yield* startConnectProxy({
+            username: "u",
+            password: "p",
+            upstreamPort: upstream.port,
+            allowedHosts: new Set([CHAT_HOST]),
+          });
+          const transport = makeTransport({
+            proxyFor: () => Option.some(proxy.endpoint),
+            tlsCa: upstream.ca,
+            nowMs: Effect.succeed(FIXED_NOW_MS),
+          });
+          const dpopKey = yield* generateDpopKeyPair();
+          const ticket: WebSocketTicket = {
+            ticket: Redacted.make(upstream.settings.wsTicketValue),
+            expiresAtMs: FIXED_NOW_MS + 30_000,
+          };
+
+          // 1. Session call path (connectWebSocket consuming only `messages`):
+          //    after draining 200 text frames, `frames` must have 0 retained items.
+          const sessionWs = yield* transport.connectWebSocket(TARGET, ticket, dpopKey);
+          const sessionCount = 200;
+          const sessionReadFiber = yield* sessionWs.messages.pipe(
+            Stream.take(sessionCount),
+            Stream.runCollect,
+            Effect.forkChild,
+          );
+          for (let index = 0; index < sessionCount; index += 1) {
+            yield* sessionWs.send(`msg-${index}`);
+          }
+          const sessionReceived = yield* Fiber.join(sessionReadFiber);
+          assert.strictEqual(sessionReceived.length, sessionCount);
+          assert.strictEqual(sessionReceived[0], "ack:msg-0");
+          assert.strictEqual(sessionReceived[sessionCount - 1], `ack:msg-${sessionCount - 1}`);
+          yield* sessionWs.close();
+          yield* sessionWs.awaitClose;
+          const leftoverFrames = yield* Stream.runCollect(sessionWs.frames);
+          assert.strictEqual(leftoverFrames.length, 0);
+
+          // 2. Relay call path (connectWebSocketPath consuming only `frames` with text + binary):
+          //    after draining 200 mixed frames, `messages` must have 0 retained items.
+          const relayWs = yield* transport.connectWebSocketPath(TARGET, ticket, dpopKey, {
+            path: WS_VOICE_PATH,
+          });
+          const relayCount = 200;
+          const relayReadFiber = yield* relayWs.frames.pipe(
+            Stream.take(relayCount),
+            Stream.runCollect,
+            Effect.forkChild,
+          );
+          for (let index = 0; index < relayCount; index += 1) {
+            if (index % 2 === 0) {
+              yield* relayWs.send(`voice-ctrl-${index}`);
+            } else {
+              yield* relayWs.send(new Uint8Array([index & 0xff, 0x42]));
+            }
+          }
+          const relayReceived = yield* Fiber.join(relayReadFiber);
+          assert.strictEqual(relayReceived.length, relayCount);
+          assert.strictEqual(relayReceived[0], "ack:voice-ctrl-0");
+          assert.isTrue(relayReceived[1] instanceof Uint8Array);
+          yield* relayWs.close();
+          yield* relayWs.awaitClose;
+          const leftoverMessages = yield* Stream.runCollect(relayWs.messages);
+          assert.strictEqual(leftoverMessages.length, 0);
+
           dpopKey.destroy();
         }),
       ),

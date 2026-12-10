@@ -24,6 +24,24 @@ This document states the binding architectural boundary for **`Lazurio/lazurio-a
 - All four native chat hops — (1) `POST /.lazurio/native/chat/pairing`, (2) T3 bootstrap/DPoP exchange, (3) WS ticket issuance, and (4) Chat WebSocket upgrade — run exclusively through the helper-backed tailnet transport (`NativeChatTransport`), with TLS hostname verification ON, zero cookies, zero `Origin` on pairing, redirects rejected, URL query secrets redacted from logs (`LogFile`), and zero direct-network fallback.
 - Server-side revocation within `<= 300 s` (`0252`) is enforced by Lazurio Auth leases and target Environment revocation (`t3 auth session revoke`). Client-side `<8h` silent re-pairing (`NativeChatSession`) uses serialized, generation-checked credential swaps with explicit revocation of the superseded server session and hard fail-closed teardown on `401`/`403`/`409` or sign-out.
 
-## 4. Transitional Scaffolding Rule
+## 4. Token-Free Chat Transport & Upstream Semantic Dependencies (`Varianta C+`)
+
+- **Isolated `persist:lazurio-chat` IPC boundary (0 → 3 channels, all sender-authorized via `authorizeChatSender`):**
+  1. `lazurio:chat-environments` — lists and updates main-process-managed Environment descriptors (`environmentId`, `label`, optional `organization`); carries zero tokens, keys, or upstream URLs.
+  2. `lazurio:chat-socket-open` — transfers a `MessagePort` for an allowlisted Environment socket (`/ws` using `use: "rpc"` or `/ws/voice` using `use: "media"`); strips any renderer-supplied `wsTicket`/`dpop`/`token` query parameters and closes all ports for an Environment immediately on credential generation change, `0252` refusal, disconnect, or sign-out.
+  3. `lazurio:chat-open-external` — opens allowlisted `https:` / `http:` links only.
+- **Main-process HTTP proxy (`lazurio-app://<envId>.env/`):**
+  - Runs on a separate subhost origin from `lazurio-app://shell` (`corsEnabled: true`, `Access-Control-Allow-Origin: lazurio-app://shell`) so `script-src` on `lazurio-app://shell` never permits executing proxied responses.
+  - Enforces an explicit deny-before-allow blocklist for `/api/auth/**`, `/oauth/**`, `/.lazurio/**`, `/api/peer-link/**`, `/api/t3-connect/**`, `/api/connect/**`, and `/.well-known/oauth-*` (each individually mutation-tested in `NativeChatRelay.test.ts`), followed by a strict allowlist of `EnvironmentHttpApi` routes (including `/api/voice/*` with a 20 MiB body cap restricted strictly to `/api/voice/transcribe` and `/api/voice/cloud/:provider/transcribe`).
+  - Strips inbound `authorization`/`dpop`/`cookie`/`origin` and outbound `set-cookie`, refuses HTML/JS/WASM MIME types, and adds `Content-Security-Policy: sandbox` and `X-Content-Type-Options: nosniff`.
+  - Attaches main-process DPoP credentials exclusively via `NativeChatTransport` (`helpers/tailnet` CONNECT+TLS); tokens, DPoP keys, and WS tickets (`rpc` and `media`) never enter the renderer (`Lazurio/t3code#357`).
+- **Fail-closed direct-socket features:** `device/stream.ts` and `preview/serverBrowserStream.ts` remain fail-closed inside `persist:lazurio-chat`. Voice live dictation (`/ws/voice`) is routed through `createSocket` + `lazurio:chat-socket-open` (binary `0x2` PCM frames ≤ 64 KiB, text frames ≤ 300 KiB, 10 min cap).
+- **Four semantic dependencies on upstream T3 Code (each guarded by a dedicated E2E test in `apps/desktop/e2e/native-chat-transport.e2e.test.ts`):**
+  1. **`BearerConnectionRegistration` + `directWebSocketHeaders: true` auth bypass:** `packages/client-runtime` resolves hosted Bearer environments solely via `GET /.well-known/t3/environment` and opens `/ws` via `Socket.WebSocketConstructor` without calling `/api/auth/*` or `/oauth/*`.
+  2. **`hostSocket.ts` WebSocket API subset:** `LazurioHostWebSocket` matches the exact `Socket.WebSocketLike` and `openSpeechStream` subset (`readyState`, `binaryType`, UTF-8 text + binary `0x2` frames, `open`/`message`/`error`/`close` ordering, and immediate teardown on `0252` revocation).
+  3. **Fail-closed direct `new WebSocket` surfaces:** `device/stream.ts` and `preview/serverBrowserStream.ts` cannot open external sockets or non-allowlisted host paths from `persist:lazurio-chat` (zero external egress).
+  4. **Bridge contract version coupling (`lazurio.remote-desktop-bridge.v2`):** `Lazurio/t3code` (`remoteDesktopBridge.ts` + `lazurio-chat-bundle.json`) and `Lazurio/lazurio-app-v2` (`chat-preload.ts` + `chat-bundle.lock`) pin the exact contract version; any mismatch fails closed via `showBootError` without loading `./main`.
+
+## 5. Transitional Scaffolding Rule
 
 The initial seed of `Lazurio/lazurio-app-v2` preserves full Git history from `Lazurio/lazurio-app` so `helpers/tailnet`, `helpers/device`, `proto/`, `AuthClient`, `Tailnet`, `DeviceService`, `Updates`, and Wave 4 `NativeChat*` retain full provenance and green CI from commit 1. Legacy web-wrapper tab UI files (`Tabs.ts`, `TabStrip.tsx`, `Waiting.tsx`) are transitional scaffolding scheduled for removal as the unified Chat + right-panel shell replaces the main window host; do not add new Alpha web-wrapper features to them.

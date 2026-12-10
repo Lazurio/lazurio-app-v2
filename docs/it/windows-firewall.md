@@ -23,14 +23,22 @@ So people without administrator rights can choose Cancel. The exact wording of t
 
 ## What IT can set ahead
 
-An inbound rule that allows UDP for the helper removes the prompt. Windows creates the same rule when an administrator chooses Allow.
+**Our advice: set nothing.** The network works without a rule (above), and a rule here widens what can receive connections on the computer.
 
-- **Per user:** the app installs per user, so the helper's path holds the user's profile. Windows Firewall does not expand `%LOCALAPPDATA%` for each user, so the rule needs the full path for each user's profile, for example from a computer startup script or an Intune script that runs as SYSTEM:
+If IT still wants to spare people the prompt, an inbound rule that allows UDP for the helper removes it. Before setting one, IT should weigh three things:
 
-  ```powershell
-  New-NetFirewallRule -DisplayName "Lazurio App network helper" -Direction Inbound -Action Allow -Protocol UDP `
-    -Program "C:\Users\<user>\AppData\Local\Programs\lazurio-app\resources\helpers\lazurio-tailnet.exe"
-  ```
+- **Trust boundary:** the app installs per user, so the helper lives in the user's profile (`%LOCALAPPDATA%\Programs\lazurio-app`), a folder that user can write. Anything that runs with that user's rights can replace `lazurio-tailnet.exe` and then receive inbound UDP under the rule. The rule therefore trusts the user's whole account, not only Lazurio App.
+- **Profiles are IT's choice:** decide on which network profiles the rule applies. The example below limits it to `Domain` and `Private` and leaves out `Public` (cafés, hotels), where unsolicited inbound traffic is most likely.
+- **Not the same as Allow in the prompt:** an administrator who chooses Allow in Windows' prompt picks the networks there, and Windows creates its own rules, which may differ in profiles and protocols from the example.
 
-- **Not needed for the network to work:** the rule only lets direct paths form when a peer sends first.
+Windows Firewall does not expand `%LOCALAPPDATA%` for each user, so the rule needs the full path for each user's profile, for example from a computer startup script or an Intune script that runs as SYSTEM:
+
+```powershell
+New-NetFirewallRule -DisplayName "Lazurio App network helper" -Direction Inbound -Action Allow -Protocol UDP `
+  -Profile Domain,Private `
+  -Program "C:\Users\<user>\AppData\Local\Programs\lazurio-app\resources\helpers\lazurio-tailnet.exe"
+```
+
+- **What the rule adds:** only that direct paths form when a peer sends first. Without it, traffic still flows, partly through DERP.
 - **A fixed port** for such a rule is not offered today: the helper leaves tsnet's `Port` unset, so tsnet picks a random one. Setting a fixed port would be a later change of the helper.
+- **Not verified:** the Allow rule itself has not been tried on a real computer.

@@ -26,7 +26,31 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Builds and verifies the platform-independent Lazurio Chat web bundle once from the pinned
+  # Lazurio/t3code commit (apps/desktop/chat-bundle.lock), so macOS and Windows reuse the exact
+  # verified dist-chat bytes without rebuilding t3code per platform.
+  chat-bundle:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build:chat-bundle
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: chat-bundle
+          path: apps/desktop/dist-chat
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+
   desktop:
+    needs: chat-bundle
     # A draft pull request gets only CI's Linux checks; these run once it is ready for review.
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     strategy:
@@ -60,6 +84,11 @@ jobs:
       - run: pnpm build:helpers
         env:
           GH_TOKEN: ${{ github.token }}
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: chat-bundle
+          path: apps/desktop/dist-chat
+      - run: pnpm verify:chat-bundle
       - run: pnpm --filter @lazurio/app-desktop build
       - run: pnpm --filter @lazurio/app-desktop test:e2e
       # Windows only: the person's own tailnet setting under a standard account, without an

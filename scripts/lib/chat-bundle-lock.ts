@@ -25,7 +25,7 @@ const ChatBundleLockSchema = Schema.Struct({
   repository: Schema.Literal("Lazurio/t3code"),
   commit: CommitSha,
   bundleSchema: Schema.Literal("lazurio.chat-bundle.v1"),
-  bridgeContract: Schema.Literal("lazurio.remote-desktop-bridge.v1"),
+  bridgeContract: Schema.Literal("lazurio.remote-desktop-bridge.v2"),
   manifestSha256: Sha256Hex,
   inlineScriptHashes: Schema.Array(InlineScriptHash).check(Schema.isMinLength(1)),
 });
@@ -40,7 +40,7 @@ const ChatBundleManifestEntrySchema = Schema.Struct({
 
 const ChatBundleManifestSchema = Schema.Struct({
   schema: Schema.Literal("lazurio.chat-bundle.v1"),
-  bridgeContract: Schema.Literal("lazurio.remote-desktop-bridge.v1"),
+  bridgeContract: Schema.Literal("lazurio.remote-desktop-bridge.v2"),
   sourceCommit: CommitSha,
   entrypoint: Schema.Literal("index.html"),
   files: Schema.Array(ChatBundleManifestEntrySchema),

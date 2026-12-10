@@ -15,7 +15,7 @@ import {
   verifyPackagedChatAsar,
 } from "./chat-bundle-lock.ts";
 
-const SAMPLE_COMMIT = "98dabbbc71c20c877494457cba4f7ede9401e16e";
+const SAMPLE_COMMIT = "86f7782a9525ddc8518bb8ab8ddbff49c771aedf";
 
 const writeSampleBundle = Effect.fn("chatBundleLockTest.writeSampleBundle")(function* (
   dir: string,
@@ -40,7 +40,7 @@ const writeSampleBundle = Effect.fn("chatBundleLockTest.writeSampleBundle")(func
   const manifestText = `${JSON.stringify(
     {
       schema: "lazurio.chat-bundle.v1",
-      bridgeContract: "lazurio.remote-desktop-bridge.v1",
+      bridgeContract: "lazurio.remote-desktop-bridge.v2",
       sourceCommit: options.sourceCommit ?? SAMPLE_COMMIT,
       entrypoint: "index.html",
       files: [
@@ -66,7 +66,7 @@ const writeSampleBundle = Effect.fn("chatBundleLockTest.writeSampleBundle")(func
     repository: "Lazurio/t3code",
     commit: SAMPLE_COMMIT,
     bundleSchema: "lazurio.chat-bundle.v1",
-    bridgeContract: "lazurio.remote-desktop-bridge.v1",
+    bridgeContract: "lazurio.remote-desktop-bridge.v2",
     manifestSha256: sha256Hex(new TextEncoder().encode(manifestText)),
     inlineScriptHashes: inlineScriptHashesOf(indexHtml),
   };
@@ -88,7 +88,7 @@ describe("chat-bundle-lock", () => {
       );
       const lock = yield* decodeChatBundleLock(yield* fs.readFileString(lockPath));
       assert.strictEqual(lock.repository, "Lazurio/t3code");
-      assert.strictEqual(lock.bridgeContract, "lazurio.remote-desktop-bridge.v1");
+      assert.strictEqual(lock.bridgeContract, "lazurio.remote-desktop-bridge.v2");
       assert.match(lock.commit, /^[0-9a-f]{40}$/u);
       assert.match(lock.manifestSha256, /^[0-9a-f]{64}$/u);
       assert.strictEqual(lock.inlineScriptHashes.length, 4);
@@ -104,7 +104,7 @@ describe("chat-bundle-lock", () => {
             repository: "other/repo",
             commit: "not-a-sha",
             bundleSchema: "lazurio.chat-bundle.v1",
-            bridgeContract: "lazurio.remote-desktop-bridge.v1",
+            bridgeContract: "lazurio.remote-desktop-bridge.v2",
             manifestSha256: "short",
           }),
         ),

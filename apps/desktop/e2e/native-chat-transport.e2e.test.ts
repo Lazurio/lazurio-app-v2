@@ -55,20 +55,25 @@ const launchNativeChatApp = async (userData: string): Promise<ElectronApplicatio
   return app;
 };
 
-describe("Native Chat token-free transport: 4 upstream semantic dependency E2E guards", () => {
-  it("guards dependencies 1-3: hosted Bearer auth bypass, binary /ws/voice MessagePort relay, forbidden-path 403s, and fail-closed direct WebSocket", async () => {
-    const userData = temporaryUserData();
-    createdDirs.push(userData);
-    const app = await launchNativeChatApp(userData);
-
-    const result = await app.evaluate(async ({ app: electronApp, Menu, session }, envId) => {
+const openChatAndRun = async <T>(
+  app: ElectronApplication,
+  envId: string,
+  rendererScript: string,
+): Promise<{
+  readonly bootProxyUrls: ReadonlyArray<string>;
+  readonly externalUrls: ReadonlyArray<string>;
+  readonly result: T;
+}> =>
+  app.evaluate(
+    async ({ app: electronApp, Menu, session }, input) => {
       const chatSession = session.fromPartition("persist:lazurio-chat");
-      const proxyUrls: Array<string> = [];
+      const bootProxyUrls: Array<string> = [];
       const externalUrls: Array<string> = [];
+      let captureBootUrls = true;
 
       chatSession.webRequest.onBeforeRequest((details, callback) => {
-        if (details.url.startsWith(`lazurio-app://${envId}.env/`)) {
-          proxyUrls.push(details.url);
+        if (details.url.startsWith(`lazurio-app://${input.envId}.env/`)) {
+          if (captureBootUrls) bootProxyUrls.push(details.url);
         } else if (
           !details.url.startsWith("lazurio-app://shell/") &&
           !details.url.startsWith("data:") &&
@@ -111,143 +116,207 @@ describe("Native Chat token-free transport: 4 upstream semantic dependency E2E g
 
       const chatContents = await chatCreated;
       await loaded;
-
-      const probes = (await chatContents.executeJavaScript(
+      // Wait for bootstrap.ts to install window.desktopBridge before switching off boot URL capture.
+      await chatContents.executeJavaScript(
         `(async () => {
-            const envId = ${JSON.stringify(envId)};
-            const host = window.lazurioDesktopHost;
-            const environments = await host.getHostedEnvironments();
-
-            // Dependency 1 + forbidden-path 403 enforcement from the real renderer origin.
-            const forbiddenPaths = [
-              "/api/auth/session",
-              "/api/auth/websocket-ticket/rpc",
-              "/api/auth/websocket-ticket/media",
-              "/oauth/token",
-              "/.lazurio/native/chat/pairing",
-              "/api/peer-link/client-pairing",
-              "/api/t3-connect/health",
-              "/api/connect/link-proof",
-            ];
-            const forbiddenStatuses = [];
-            for (const path of forbiddenPaths) {
-              const res = await fetch("lazurio-app://" + envId + ".env" + path);
-              forbiddenStatuses.push({
-                path,
-                status: res.status,
-                csp: res.headers.get("content-security-policy"),
-                nosniff: res.headers.get("x-content-type-options"),
-              });
+            const start = performance.now();
+            while (performance.now() - start < 5000) {
+              if (typeof window.desktopBridge !== "undefined" || document.getElementById("boot-error") !== null) break;
+              await new Promise((resolve) => setTimeout(resolve, 50));
             }
-
-            // Dependency 2: MessagePort socket bridge refuses non-allowlisted paths (device/preview/auth) with 1008
-            // and cleanly surfaces close/error for /ws and /ws/voice when no tailnet session is active.
-            const openAndWaitClose = (pathAndQuery) =>
-              new Promise((resolve) => {
-                let gotError = false;
-                const handle = host.openEnvironmentSocket(
-                  { environmentId: envId, pathAndQuery },
-                  {
-                    onOpen: () => {},
-                    onMessage: () => {},
-                    onError: () => {
-                      gotError = true;
-                    },
-                    onClose: (event) => {
-                      resolve({ gotError, code: event.code, reason: event.reason });
-                    },
-                  },
-                );
-                // Exercise binary send guard path safely without throwing.
-                void handle;
-              });
-
-            const deviceSocket = await openAndWaitClose("/api/device/stream");
-            const previewSocket = await openAndWaitClose("/api/preview/stream");
-            const voiceSocket = await openAndWaitClose("/ws/voice");
-
-            // Dependency 3: Direct new WebSocket (used by device/stream.ts and preview/serverBrowserStream.ts)
-            // fails closed under CSP with zero external egress.
-            const tryDirectWs = (url) =>
-              new Promise((resolve) => {
-                try {
-                  const ws = new WebSocket(url);
-                  ws.addEventListener("error", () => resolve("error"), { once: true });
-                  ws.addEventListener("close", () => resolve("closed"), { once: true });
-                } catch (err) {
-                  resolve("threw:" + String(err));
-                }
-              });
-
-            const directDeviceWs = await tryDirectWs("wss://t3code.env-work-01.example.lazurio.io/api/device/stream");
-            const directPreviewWs = await tryDirectWs("wss://t3code.env-work-01.example.lazurio.io/api/preview/stream");
-
-            return {
-              environments,
-              forbiddenStatuses,
-              deviceSocket,
-              previewSocket,
-              voiceSocket,
-              directDeviceWs,
-              directPreviewWs,
-            };
           })()`,
-      )) as {
-        environments: ReadonlyArray<{ environmentId: string; label: string }>;
-        forbiddenStatuses: ReadonlyArray<{
-          path: string;
-          status: number;
-          csp: string | null;
-          nosniff: string | null;
-        }>;
-        deviceSocket: { gotError: boolean; code: number; reason: string };
-        previewSocket: { gotError: boolean; code: number; reason: string };
-        voiceSocket: { gotError: boolean; code: number; reason: string };
-        directDeviceWs: string;
-        directPreviewWs: string;
-      };
+      );
+      captureBootUrls = false;
 
-      return { proxyUrls, externalUrls, probes };
-    }, ENV_ID);
+      const result = (await chatContents.executeJavaScript(input.rendererScript)) as T;
+      return { bootProxyUrls, externalUrls, result };
+    },
+    { envId, rendererScript },
+  );
 
-    // Dependency 1: hosted environment list carries zero tokens/URLs and bundle never calls /api/auth/* on boot.
-    assert.strictEqual(result.probes.environments.length, 1);
-    assert.strictEqual(result.probes.environments[0]?.environmentId, ENV_ID);
-    for (const item of result.probes.forbiddenStatuses) {
+describe("Native Chat token-free transport: 4 upstream semantic dependency E2E guards", () => {
+  it("guards dependency 1: hosted Bearer registration boots with zero /api/auth/* or /oauth/* calls and proxy returns 403 on all forbidden paths", async () => {
+    const userData = temporaryUserData();
+    createdDirs.push(userData);
+    const app = await launchNativeChatApp(userData);
+
+    const { bootProxyUrls, externalUrls, result } = await openChatAndRun<{
+      readonly hasDesktopBridge: boolean;
+      readonly hasBootError: boolean;
+      readonly environments: ReadonlyArray<{ environmentId: string; label: string }>;
+      readonly forbiddenStatuses: ReadonlyArray<{
+        path: string;
+        status: number;
+        csp: string | null;
+        nosniff: string | null;
+      }>;
+    }>(
+      app,
+      ENV_ID,
+      `(async () => {
+          const envId = ${JSON.stringify(ENV_ID)};
+          const host = window.lazurioDesktopHost;
+          const environments = await host.getHostedEnvironments();
+          const forbiddenPaths = [
+            "/api/auth/session",
+            "/api/auth/websocket-ticket/rpc",
+            "/api/auth/websocket-ticket/media",
+            "/oauth/token",
+            "/.lazurio/native/chat/pairing",
+            "/api/peer-link/client-pairing",
+            "/api/t3-connect/health",
+            "/api/connect/link-proof",
+            "/.well-known/oauth-protected-resource",
+          ];
+          const forbiddenStatuses = [];
+          for (const path of forbiddenPaths) {
+            const res = await fetch("lazurio-app://" + envId + ".env" + path);
+            forbiddenStatuses.push({
+              path,
+              status: res.status,
+              csp: res.headers.get("content-security-policy"),
+              nosniff: res.headers.get("x-content-type-options"),
+            });
+          }
+          return {
+            hasDesktopBridge: typeof window.desktopBridge !== "undefined",
+            hasBootError: document.getElementById("boot-error") !== null,
+            environments,
+            forbiddenStatuses,
+          };
+        })()`,
+    );
+
+    assert.isTrue(result.hasDesktopBridge);
+    assert.isFalse(result.hasBootError);
+    assert.strictEqual(result.environments.length, 1);
+    assert.strictEqual(result.environments[0]?.environmentId, ENV_ID);
+    assert.deepStrictEqual(externalUrls, []);
+    for (const bootUrl of bootProxyUrls) {
+      assert.notInclude(bootUrl, "/api/auth");
+      assert.notInclude(bootUrl, "/oauth");
+      assert.notInclude(bootUrl, "/.lazurio");
+    }
+    for (const item of result.forbiddenStatuses) {
       assert.strictEqual(item.status, 403, `forbidden proxy path ${item.path}`);
       assert.strictEqual(item.csp, "sandbox", `sandbox CSP on ${item.path}`);
       assert.strictEqual(item.nosniff, "nosniff", `nosniff on ${item.path}`);
     }
 
-    // Dependency 2: MessagePort socket bridge refuses device/preview sockets (1008) and handles /ws/voice cleanly.
-    assert.isTrue(result.probes.deviceSocket.gotError);
-    assert.strictEqual(result.probes.deviceSocket.code, 1008);
-    assert.isTrue(result.probes.previewSocket.gotError);
-    assert.strictEqual(result.probes.previewSocket.code, 1008);
-    assert.isTrue(result.probes.voiceSocket.gotError);
-    assert.include([1008, 4401], result.probes.voiceSocket.code);
-
-    // Dependency 3: Direct new WebSocket (device/preview) fails closed with zero external network egress.
-    assert.notStrictEqual(result.probes.directDeviceWs, "");
-    assert.notStrictEqual(result.probes.directPreviewWs, "");
-    assert.deepStrictEqual(result.externalUrls, []);
-
     await app.close();
   });
 
-  it("guards dependency 4: fails closed with #boot-error and skips ./main when bridge contract version mismatches", async () => {
+  it("guards dependency 2: MessagePort socket bridge handles /ws and binary /ws/voice and refuses non-allowlisted socket paths (1008)", async () => {
     const userData = temporaryUserData();
     createdDirs.push(userData);
     const app = await launchNativeChatApp(userData);
 
-    // Test-only preload exposes a mismatched contract version before chat-preload.cjs runs.
+    const { externalUrls, result } = await openChatAndRun<{
+      readonly deviceSocket: { gotError: boolean; code: number; reason: string };
+      readonly previewSocket: { gotError: boolean; code: number; reason: string };
+      readonly authSocket: { gotError: boolean; code: number; reason: string };
+      readonly rpcSocket: { gotError: boolean; code: number; reason: string };
+      readonly voiceSocket: { gotError: boolean; code: number; reason: string };
+    }>(
+      app,
+      ENV_ID,
+      `(async () => {
+          const envId = ${JSON.stringify(ENV_ID)};
+          const host = window.lazurioDesktopHost;
+          const openAndWaitClose = (pathAndQuery) =>
+            new Promise((resolve) => {
+              let gotError = false;
+              const handle = host.openEnvironmentSocket(
+                { environmentId: envId, pathAndQuery },
+                {
+                  onOpen: () => {},
+                  onMessage: () => {},
+                  onError: () => {
+                    gotError = true;
+                  },
+                  onClose: (event) => {
+                    resolve({ gotError, code: event.code, reason: event.reason });
+                  },
+                },
+              );
+              void handle;
+            });
+
+          return {
+            deviceSocket: await openAndWaitClose("/api/device/stream"),
+            previewSocket: await openAndWaitClose("/api/preview/stream"),
+            authSocket: await openAndWaitClose("/api/auth/websocket-ticket/rpc"),
+            rpcSocket: await openAndWaitClose("/ws?clientSurface=desktop"),
+            voiceSocket: await openAndWaitClose("/ws/voice"),
+          };
+        })()`,
+    );
+
+    assert.isTrue(result.deviceSocket.gotError);
+    assert.strictEqual(result.deviceSocket.code, 1008);
+    assert.isTrue(result.previewSocket.gotError);
+    assert.strictEqual(result.previewSocket.code, 1008);
+    assert.isTrue(result.authSocket.gotError);
+    assert.strictEqual(result.authSocket.code, 1008);
+    assert.isTrue(result.rpcSocket.gotError);
+    assert.include([1008, 4401], result.rpcSocket.code);
+    assert.isTrue(result.voiceSocket.gotError);
+    assert.include([1008, 4401], result.voiceSocket.code);
+    assert.deepStrictEqual(externalUrls, []);
+
+    await app.close();
+  });
+
+  it("guards dependency 3: direct new WebSocket features (device/stream, preview/serverBrowserStream) fail closed under CSP with zero external egress", async () => {
+    const userData = temporaryUserData();
+    createdDirs.push(userData);
+    const app = await launchNativeChatApp(userData);
+
+    const { externalUrls, result } = await openChatAndRun<{
+      readonly directDeviceWs: string;
+      readonly directPreviewWs: string;
+    }>(
+      app,
+      ENV_ID,
+      `(async () => {
+          const tryDirectWs = (url) =>
+            new Promise((resolve) => {
+              try {
+                const ws = new WebSocket(url);
+                ws.addEventListener("error", () => resolve("error"), { once: true });
+                ws.addEventListener("close", () => resolve("closed"), { once: true });
+              } catch (err) {
+                resolve("threw:" + String(err));
+              }
+            });
+
+          return {
+            directDeviceWs: await tryDirectWs("wss://t3code.env-work-01.example.lazurio.io/api/device/stream"),
+            directPreviewWs: await tryDirectWs("wss://t3code.env-work-01.example.lazurio.io/api/preview/stream"),
+          };
+        })()`,
+    );
+
+    assert.notStrictEqual(result.directDeviceWs, "");
+    assert.notStrictEqual(result.directPreviewWs, "");
+    assert.deepStrictEqual(externalUrls, []);
+
+    await app.close();
+  });
+
+  it("guards dependency 4: fails closed with #boot-error and skips ./main when bridge contract version mismatches (v1 host vs v2 bundle)", async () => {
+    const userData = temporaryUserData();
+    createdDirs.push(userData);
+    const app = await launchNativeChatApp(userData);
+
+    // Test-only preload exposes a v1 contract version before chat-preload.cjs runs.
     const mismatchPreload = NodePath.join(userData, "e2e-mismatch-host.cjs");
     NodeFS.writeFileSync(
       mismatchPreload,
       [
         'const { contextBridge } = require("electron");',
         'contextBridge.exposeInMainWorld("lazurioDesktopHost", Object.freeze({',
-        '  contractVersion: "lazurio.remote-desktop-bridge.v99",',
+        '  contractVersion: "lazurio.remote-desktop-bridge.v1",',
         "}));",
       ].join("\n"),
       "utf8",
@@ -319,10 +388,10 @@ describe("Native Chat token-free transport: 4 upstream semantic dependency E2E g
       };
     }, mismatchPreload);
 
-    assert.strictEqual(outcome.hostVersion, "lazurio.remote-desktop-bridge.v99");
+    assert.strictEqual(outcome.hostVersion, "lazurio.remote-desktop-bridge.v1");
     assert.isTrue(outcome.hasBootError);
     assert.isFalse(outcome.hasDesktopBridge);
-    assert.include(outcome.bootErrorText, "lazurio.remote-desktop-bridge.");
+    assert.include(outcome.bootErrorText, "lazurio.remote-desktop-bridge.v2");
 
     await app.close();
   });

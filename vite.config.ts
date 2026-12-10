@@ -1,8 +1,8 @@
 import "vite-plus/test/config";
 import { defineConfig } from "vite-plus";
 
-// Formatting, lint and test defaults follow Lazurio/t3code's vite.config.ts, so that code written
-// here already passes the rules it will meet in Lazurio App GEN5 (docs/adr/0001).
+// Formatting, lint and test defaults follow Lazurio/t3code's vite.config.ts, keeping code written
+// here aligned with the Lazurio Chat thin fork consumed by unified Lazurio App (docs/adr/0001).
 
 const IGNORED = [
   "**/node_modules/**",

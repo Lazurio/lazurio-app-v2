@@ -195,13 +195,14 @@ jobs:
       - run: pnpm --filter @lazurio/app-desktop build
       # Signs only with a complete set of a system's names; a partial set, as while someone enters
       # them one by one, builds as before and says what is missing. On a Mac of a channel that
-      # signs (LAZURIO_APP_SIGNED_CHANNELS), a missing part of the Developer ID fails the run.
+      # LAZURIO_APP_SIGNED_CHANNELS names itself, a missing part of the Developer ID fails the run;
+      # while the variable is unset, before the identities exist, the Mac builds ad hoc as before.
       - name: Signing identities
         id: identities
         shell: bash
         env:
           SIGNED_CHANNEL: >-
-            ${{ contains(format(' {0} ', vars.LAZURIO_APP_SIGNED_CHANNELS || 'nightly stable'),
+            ${{ contains(format(' {0} ', vars.LAZURIO_APP_SIGNED_CHANNELS),
             format(' {0} ', needs.plan.outputs.channel)) }}
           MAC_NAMES: >-
             CSC_LINK=${{ secrets.CSC_LINK != '' }}

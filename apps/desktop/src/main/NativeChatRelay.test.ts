@@ -1,12 +1,22 @@
+// @effect-diagnostics-next-line nodeBuiltinImport:off - Temporary storage directory for real NativeChatSession integration test.
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+// @effect-diagnostics-next-line nodeBuiltinImport:off - Path helper for temporary storage directory.
+import * as NodePath from "node:path";
+
+import { NodeFileSystem, NodePath as EffectNodePath } from "@effect/platform-node";
 import { assert, describe, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Redacted from "effect/Redacted";
 import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import { messages } from "../ui/messages.ts";
+import type { AuthState } from "./AuthClient.ts";
 import { makeCatalog } from "./NativeChatCatalog.ts";
 import {
   CHAT_ENVIRONMENTS_CHANNEL,
@@ -28,6 +38,7 @@ import {
   type ChatRelayMessagePort,
 } from "./NativeChatRelay.ts";
 import {
+  make as makeNativeChatSession,
   NativeChatSessionError,
   type ActiveChatGrant,
   type CredentialInvalidationEvent,
@@ -37,12 +48,14 @@ import {
   NativeChatTransportError,
   type AuthenticatedHttpRequest,
   type AuthenticatedHttpResponse,
+  type NativeChatTransportShape,
   type NativeChatWebSocket,
   type NativeChatWebSocketClose,
   type NativeChatWebSocketPayload,
   type WebSocketTicketUse,
 } from "./NativeChatTransport.ts";
 import type { ChatIpcEvent, ChatIpcFrame } from "./NativeChatView.ts";
+import { NO_KEYSTORE } from "./NodeKeys.ts";
 
 const ENV_ID = "00000000-0000-4000-8000-0000000e0001";
 const ENV_ORIGIN = `lazurio-app://${ENV_ID}.env`;
@@ -969,5 +982,260 @@ describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252
           }),
         );
       }),
+  );
+
+  it.effect(
+    "preserves opening port through real NativeChatSession refusal invalidation while closing stale sockets and honoring disconnect",
+    () =>
+      Effect.acquireUseRelease(
+        Effect.sync(() => NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "lazurio-relay-int-"))),
+        (storageDir) =>
+          Effect.gen(function* () {
+            const nowMs = 1_760_000_000_000;
+            const authRef = yield* SubscriptionRef.make<AuthState>("signedIn");
+            const catalog = makeCatalog(
+              [
+                {
+                  id: ENV_ID,
+                  kind: "work",
+                  baseHost: "env-01.example.lazurio.io",
+                  apps: ["launchpad", "t3code"],
+                  state: "active",
+                },
+              ],
+              () => ({ name: "Alpha Workspace", organization: "Alpha" }),
+            );
+
+            let pairCount = 0;
+            let pairErrorCode: string | undefined;
+            let relayTicketMode: "ok" | "clock" | "invalid-once" | "gate" = "ok";
+            let ticketGate: Deferred.Deferred<void> | undefined;
+            let ticketEntered: Deferred.Deferred<void> | undefined;
+
+            const makeSocket = (): Effect.Effect<NativeChatWebSocket> =>
+              Effect.gen(function* () {
+                const inbox = yield* Queue.unbounded<NativeChatWebSocketPayload>();
+                const closedDef = yield* Deferred.make<NativeChatWebSocketClose>();
+                let done = false;
+                return {
+                  redactedUrl: "wss://t3code.env-01.example.lazurio.io/ws",
+                  send: () => Effect.void,
+                  messages: Stream.empty,
+                  frames: Stream.fromQueue(inbox),
+                  close: (code = 1000, reason = "") =>
+                    Effect.sync(() => {
+                      if (done) return;
+                      done = true;
+                      Deferred.doneUnsafe(closedDef, Effect.succeed({ code, reason }));
+                    }),
+                  awaitClose: Deferred.await(closedDef),
+                };
+              });
+
+            const transport: NativeChatTransportShape = {
+              pair: (target) =>
+                Effect.gen(function* () {
+                  pairCount += 1;
+                  if (pairErrorCode !== undefined) {
+                    return yield* new NativeChatTransportError({
+                      reason: "http-status",
+                      status: 401,
+                      url: target.chatOrigin,
+                      errorCode: pairErrorCode,
+                    });
+                  }
+                  return {
+                    environmentId: target.environmentId,
+                    chatOrigin: target.chatOrigin,
+                    credential: Redacted.make(`boot-${pairCount}`),
+                    expiresAtMs: nowMs + 60_000,
+                    leaseExpiresAtMs: nowMs + 240_000,
+                    sessionExpiresAtMs: nowMs + 3_600_000,
+                  };
+                }),
+              exchangeBootstrap: () =>
+                Effect.succeed({
+                  accessToken: Redacted.make(`access-${pairCount}`),
+                  accessTokenExpiresAtMs: nowMs + 300_000,
+                  scope: "orchestration:read orchestration:operate",
+                }),
+              revokeClientSession: () => Effect.succeed(true),
+              issueWebSocketTicket: () =>
+                Effect.succeed({
+                  ticket: Redacted.make(`session-ticket-${pairCount}`),
+                  expiresAtMs: nowMs + 30_000,
+                }),
+              issueWebSocketTicketFor: (target) =>
+                Effect.gen(function* () {
+                  if (relayTicketMode === "clock") {
+                    return yield* new NativeChatTransportError({
+                      reason: "http-status",
+                      status: 401,
+                      url: target.chatOrigin,
+                      errorCode: "gateway_proof_clock",
+                    });
+                  }
+                  if (relayTicketMode === "invalid-once") {
+                    relayTicketMode = "ok";
+                    return yield* new NativeChatTransportError({
+                      reason: "http-status",
+                      status: 401,
+                      url: target.chatOrigin,
+                      errorCode: "gateway_proof_invalid",
+                    });
+                  }
+                  if (relayTicketMode === "gate" && ticketGate !== undefined) {
+                    if (ticketEntered !== undefined) {
+                      yield* Deferred.succeed(ticketEntered, undefined);
+                    }
+                    yield* Deferred.await(ticketGate);
+                  }
+                  return {
+                    ticket: Redacted.make(`relay-ticket-${pairCount}`),
+                    expiresAtMs: nowMs + 30_000,
+                  };
+                }),
+              listThreads: () => Effect.succeed({ threads: [] }),
+              requestAuthenticatedHttp: (target) =>
+                Effect.fail(
+                  new NativeChatTransportError({
+                    reason: "http-status",
+                    status: 501,
+                    url: target.chatOrigin,
+                  }),
+                ),
+              connectWebSocket: () => makeSocket(),
+              connectWebSocketPath: () => makeSocket(),
+            };
+
+            const session = yield* makeNativeChatSession({
+              auth: {
+                state: SubscriptionRef.get(authRef),
+                changes: SubscriptionRef.changes(authRef),
+                sessionId: Effect.succeedSome("auth-session-1"),
+                nativeChatPairingToken: Effect.succeed(Redacted.make("pairing-token-1")),
+              },
+              transport,
+              keystore: NO_KEYSTORE,
+              storageDir,
+              allowWithoutKeystore: true,
+              nowMs: Effect.succeed(nowMs),
+            });
+
+            const { ipc, portHandlers } = makeFakeRelayIpc();
+            const relay = yield* serveNativeChatRelay({
+              catalog,
+              session,
+              transport,
+              clockSkewMessage: messages.cs.nativeChat.clockSkew,
+              retryLabel: messages.cs.nativeChat.retry,
+              openExternal: async () => false,
+              ipc,
+            });
+            relay.registerChatView({ id: 21, isDestroyed: () => false, send: () => {} });
+            const socketHandler = portHandlers.get(CHAT_SOCKET_OPEN_CHANNEL);
+            if (socketHandler === undefined) throw new Error("missing socketHandler");
+
+            const openPort = () => {
+              const fake = makeFakePort();
+              socketHandler(
+                {
+                  sender: { id: 21 },
+                  senderFrame: makeMainFrame("lazurio-app://shell/index.html"),
+                  ports: [fake.port],
+                },
+                { environmentId: ENV_ID, pathAndQuery: "/ws" },
+              );
+              return fake;
+            };
+
+            // 1. Pair fails with 401 gateway_proof_clock -> real session wipes & emits refused,
+            //    yet opening port still delivers the localized clock message and 4401 clock-skew.
+            pairErrorCode = "gateway_proof_clock";
+            const clockOnPair = openPort();
+            yield* Effect.promise(() => clockOnPair.closedPromise);
+            assert.isTrue(
+              clockOnPair.fromMain.some(
+                (msg) =>
+                  typeof msg === "object" &&
+                  msg !== null &&
+                  (msg as { type?: unknown }).type === "error" &&
+                  (msg as { message?: unknown }).message === messages.cs.nativeChat.clockSkew,
+              ),
+            );
+            assert.isTrue(
+              clockOnPair.fromMain.some(
+                (msg) =>
+                  typeof msg === "object" &&
+                  msg !== null &&
+                  (msg as { type?: unknown }).type === "close" &&
+                  (msg as { code?: unknown }).code === 4401 &&
+                  (msg as { reason?: unknown }).reason === "clock-skew",
+              ),
+            );
+
+            // 2. Establish S1, then open P2 with transient 401 gateway_proof_invalid ->
+            //    stale S1 closes immediately, while P2 survives wipe, re-pairs, and opens cleanly.
+            pairErrorCode = undefined;
+            const s1 = openPort();
+            yield* Effect.promise(() => s1.openedPromise);
+            const pairBeforeInvalid = pairCount;
+            relayTicketMode = "invalid-once";
+            const p2 = openPort();
+            yield* Effect.promise(() => s1.closedPromise);
+            yield* Effect.promise(() => p2.openedPromise);
+            assert.isTrue(s1.isClosed());
+            assert.strictEqual(pairCount, pairBeforeInvalid + 1);
+            assert.strictEqual(relay.activeSocketCount(ENV_ID), 1);
+
+            // 3. With P2 established, open P3 hitting 401 gateway_proof_clock ->
+            //    established P2 closes immediately (refused), P3 delivers localized clock message.
+            relayTicketMode = "clock";
+            const p3 = openPort();
+            yield* Effect.promise(() => p2.closedPromise);
+            yield* Effect.promise(() => p3.closedPromise);
+            assert.isTrue(p2.isClosed());
+            assert.isTrue(
+              p3.fromMain.some(
+                (msg) =>
+                  typeof msg === "object" &&
+                  msg !== null &&
+                  (msg as { type?: unknown }).type === "error" &&
+                  (msg as { message?: unknown }).message === messages.cs.nativeChat.clockSkew,
+              ),
+            );
+            assert.isTrue(
+              p3.fromMain.some(
+                (msg) =>
+                  typeof msg === "object" &&
+                  msg !== null &&
+                  (msg as { type?: unknown }).type === "close" &&
+                  (msg as { code?: unknown }).code === 4401 &&
+                  (msg as { reason?: unknown }).reason === "clock-skew",
+              ),
+            );
+
+            // 4. Disconnect while a port is still opening closes that opening port immediately.
+            relayTicketMode = "ok";
+            const p4 = openPort();
+            yield* Effect.promise(() => p4.openedPromise);
+            ticketGate = yield* Deferred.make<void>();
+            ticketEntered = yield* Deferred.make<void>();
+            relayTicketMode = "gate";
+            const p5 = openPort();
+            yield* Deferred.await(ticketEntered);
+            yield* session.disconnect(ENV_ID);
+            yield* Effect.promise(() => p5.closedPromise);
+            yield* Effect.promise(() => p4.closedPromise);
+            yield* Deferred.succeed(ticketGate, undefined);
+            assert.isTrue(p5.isClosed());
+            assert.strictEqual(relay.activeSocketCount(ENV_ID), 0);
+          }),
+        (storageDir) =>
+          Effect.sync(() => NodeFS.rmSync(storageDir, { recursive: true, force: true })),
+      ).pipe(
+        Effect.scoped,
+        Effect.provide(Layer.mergeAll(NodeFileSystem.layer, EffectNodePath.layer)),
+      ),
   );
 });

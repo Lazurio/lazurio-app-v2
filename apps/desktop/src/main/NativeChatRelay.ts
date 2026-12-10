@@ -629,6 +629,7 @@ const decodeSocketOpenInput = Schema.decodeUnknownOption(
 
 interface ActiveRelayedPort {
   readonly environmentId: string;
+  readonly isOpening: () => boolean;
   readonly close: (code: number, reason: string) => void;
 }
 
@@ -686,11 +687,16 @@ export const serveNativeChatRelay = Effect.fn("NativeChatRelay.serve")(function*
           },
     );
 
-  const closePortsForEnvironment = (environmentId: string, code: number, reason: string) => {
+  const closePortsForEnvironment = (
+    environmentId: string,
+    code: number,
+    reason: string,
+    skipOpening = false,
+  ) => {
     for (const active of Array.from(activePorts)) {
-      if (active.environmentId === environmentId) {
-        active.close(code, reason);
-      }
+      if (active.environmentId !== environmentId) continue;
+      if (skipOpening && active.isOpening()) continue;
+      active.close(code, reason);
     }
   };
 
@@ -706,7 +712,10 @@ export const serveNativeChatRelay = Effect.fn("NativeChatRelay.serve")(function*
       return;
     }
     const code = event.reason === "refused" ? 4401 : 1001;
-    closePortsForEnvironment(event.environmentId, code, event.reason);
+    // Preserve opening ports during a refusal so attachSocketPort can deliver clock-skew guidance
+    // or perform one controlled re-pair on gateway_proof_invalid; established ports close at once,
+    // and disconnect/sign-out/generation-swapped always close opening ports too.
+    closePortsForEnvironment(event.environmentId, code, event.reason, event.reason === "refused");
   });
 
   yield* Effect.addFinalizer(() =>
@@ -930,12 +939,14 @@ export const serveNativeChatRelay = Effect.fn("NativeChatRelay.serve")(function*
 
     const route = decision.route;
     let portClosed = false;
+    let opening = true;
     let upstreamWs: NativeChatWebSocket | undefined;
     let readerFiber: Fiber.Fiber<unknown, unknown> | undefined;
     let durationFiber: Fiber.Fiber<unknown, unknown> | undefined;
 
     const tracked: ActiveRelayedPort = {
       environmentId,
+      isOpening: () => opening,
       close: (code, reason) => {
         if (!portClosed && code !== 1000) {
           try {
@@ -1051,6 +1062,7 @@ export const serveNativeChatRelay = Effect.fn("NativeChatRelay.serve")(function*
           | undefined;
         let resolved = yield* resolveActiveGrant(environmentId);
         for (let attempt = 0; attempt < 2; attempt += 1) {
+          if (portClosed) return;
           if (resolved._tag === "ClockSkew") {
             port.postMessage({ type: "error", message: clockSkewMessage });
             teardown(4401, "clock-skew", false);
@@ -1085,16 +1097,25 @@ export const serveNativeChatRelay = Effect.fn("NativeChatRelay.serve")(function*
               );
             }
             if (status === 401 && isGatewayClockSkewErrorCode(errorCode)) {
-              port.postMessage({ type: "error", message: clockSkewMessage });
-              teardown(4401, "clock-skew", false);
+              if (!portClosed) {
+                port.postMessage({ type: "error", message: clockSkewMessage });
+                teardown(4401, "clock-skew", false);
+              }
               return;
             }
             if (attempt === 0 && status === 401 && isGatewayProofInvalidErrorCode(errorCode)) {
+              if (portClosed) return;
               resolved = yield* resolveActiveGrant(environmentId);
+              if (portClosed) return;
               continue;
             }
-            port.postMessage({ type: "error", message: "Could not authorize environment socket" });
-            teardown(status === 401 || status === 403 ? 4401 : 1006, "ticket-failed", false);
+            if (!portClosed) {
+              port.postMessage({
+                type: "error",
+                message: "Could not authorize environment socket",
+              });
+              teardown(status === 401 || status === 403 ? 4401 : 1006, "ticket-failed", false);
+            }
             return;
           }
           if (portClosed) return;
@@ -1117,16 +1138,35 @@ export const serveNativeChatRelay = Effect.fn("NativeChatRelay.serve")(function*
               );
             }
             if (status === 401 && isGatewayClockSkewErrorCode(errorCode)) {
-              port.postMessage({ type: "error", message: clockSkewMessage });
-              teardown(4401, "clock-skew", false);
+              if (!portClosed) {
+                port.postMessage({ type: "error", message: clockSkewMessage });
+                teardown(4401, "clock-skew", false);
+              }
               return;
             }
             if (attempt === 0 && status === 401 && isGatewayProofInvalidErrorCode(errorCode)) {
+              if (portClosed) return;
               resolved = yield* resolveActiveGrant(environmentId);
+              if (portClosed) return;
               continue;
             }
-            port.postMessage({ type: "error", message: "Could not open environment socket" });
-            teardown(status === 401 || status === 403 ? 4401 : 1006, "connect-failed", false);
+            if (!portClosed) {
+              port.postMessage({ type: "error", message: "Could not open environment socket" });
+              teardown(status === 401 || status === 403 ? 4401 : 1006, "connect-failed", false);
+            }
+            return;
+          }
+          const activeAfterOpen = yield* options.session.getActiveGrant(environmentId);
+          if (
+            portClosed ||
+            Option.isNone(activeAfterOpen) ||
+            activeAfterOpen.value.generation !== grant.generation
+          ) {
+            yield* wsResult.success.close(1000, "closed before open");
+            if (!portClosed) {
+              port.postMessage({ type: "error", message: "refused" });
+              teardown(4401, "refused", false);
+            }
             return;
           }
           opened = { grant, ws: wsResult.success };
@@ -1138,6 +1178,7 @@ export const serveNativeChatRelay = Effect.fn("NativeChatRelay.serve")(function*
           yield* ws.close(1000, "closed before open");
           return;
         }
+        opening = false;
         upstreamWs = ws;
         if (route.maxDurationMs !== undefined) {
           durationFiber = yield* Effect.sleep(Duration.millis(route.maxDurationMs)).pipe(

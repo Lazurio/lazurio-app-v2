@@ -151,6 +151,15 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
     liveContents(waiting)?.close();
   };
 
+  const catchReloadKey = (contents: Electron.WebContents, active: ActiveRightPanel) => {
+    contents.on("before-input-event", (event, input) => {
+      if (input.type !== "keyDown" || input.key !== "F5") return;
+      if (input.control || input.alt || input.meta || input.shift) return;
+      event.preventDefault();
+      active.watch?.reload();
+    });
+  };
+
   const syncPanelCover = (active: ActiveRightPanel) => {
     if (Option.isNone(current) || current.value.window.isDestroyed()) return;
     if (Option.isNone(panel) || panel.value !== active) return;
@@ -165,6 +174,7 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
       const waiting = new Electron.WebContentsView(localViewOptions(options.shellPreloadPath));
       waiting.setBackgroundColor(BACKGROUND);
       registerView(waiting.webContents, "Local");
+      catchReloadKey(waiting.webContents, active);
       waiting.setVisible(false);
       active.waiting = waiting;
       window.contentView.addChildView(waiting);
@@ -430,12 +440,7 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
       contents.on("did-navigate-in-page", () => {
         options.historyChanged();
       });
-      contents.on("before-input-event", (event, input) => {
-        if (input.type !== "keyDown" || input.key !== "F5") return;
-        if (input.control || input.alt || input.meta || input.shift) return;
-        event.preventDefault();
-        active.watch?.reload();
-      });
+      catchReloadKey(contents, active);
       panel = Option.some(active);
       window.contentView.addChildView(view);
       raiseTopbar();

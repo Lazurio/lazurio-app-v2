@@ -51,6 +51,8 @@ import * as DevicePanel from "./DevicePanel.ts";
 import * as DeviceService from "./DeviceService.ts";
 import * as DeviceSwitches from "./DeviceSwitches.ts";
 import * as ElectronUpdater from "./ElectronUpdater.ts";
+import * as EnvironmentShortcut from "./EnvironmentShortcut.ts";
+import * as EnvironmentSwitcher from "./EnvironmentSwitcher.ts";
 import * as Hardening from "./Hardening.ts";
 import { withAppToken } from "./UserAgent.ts";
 import * as KeystoreCheck from "./KeystoreCheck.ts";
@@ -893,6 +895,39 @@ const program = Effect.gen(function* () {
     Electron.app.getVersion(),
   );
   yield* Hardening.guardAllWebContents(hooks.observer);
+  // Native Chat's catalog, once Native Chat starts below.
+  let chatCatalog = Option.none<NativeChatCatalog.NativeChatCatalog>();
+  // The jump to an Environment (EnvironmentShortcut.ts), with Native Chat: it picks Chat's
+  // Environment from its catalog. The switcher has no window yet (round 6): its dialog is logged.
+  if (nativeChatEnabled) {
+    const switcher = yield* EnvironmentSwitcher.make(() =>
+      Option.match(chatCatalog, {
+        onNone: () => [],
+        onSome: (catalog) =>
+          catalog.listAvailable().flatMap((choice) =>
+            Option.toArray(
+              Option.map(catalog.kindOf(choice.environmentId), (kind) => ({
+                ...choice,
+                kind,
+                access: "unknown" as const,
+              })),
+            ),
+          ),
+      }),
+    );
+    const run = Effect.runForkWith(yield* Effect.context<never>());
+    yield* EnvironmentShortcut.catchSwitcherShortcut(
+      (yield* HostProcess.Platform) === "darwin",
+      () =>
+        run(
+          switcher.toggle.pipe(
+            Effect.flatMap((dialog) =>
+              Effect.logInfo(`Environment switcher ${dialog === "Open" ? "opened" : "closed"}`),
+            ),
+          ),
+        ),
+    );
+  }
   yield* Hardening.hardenSession(Electron.session.defaultSession);
   yield* LocalScheme.serve(path.join(appPath, "dist-ui"), { fixtures: hooks.fixtures });
 
@@ -1550,7 +1585,6 @@ const program = Effect.gen(function* () {
   // harden persist:lazurio-chat, build the known-Environments catalog, start the session manager,
   // register the 5 IPC channels, and open the isolated Native Chat panel. Without the flag, zero
   // partition/IPC/UI side effects occur.
-  let chatCatalog = Option.none<NativeChatCatalog.NativeChatCatalog>();
   const chatCatalogNamedOrigins = new Set<string>();
   if (nativeChatEnabled) {
     const chatSession = yield* NativeChatView.hardenChatSession();

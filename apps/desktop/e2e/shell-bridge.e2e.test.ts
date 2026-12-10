@@ -1,23 +1,68 @@
 // End-to-end: the shell's bridge of the unified window (ShellBridge.ts, round 6) answers only the
 // window's top bar, and only with Native Chat's flag. The app's other local page asks in vain, and
-// neither Chat's window nor the right panel's page has the bridge at all.
+// neither Chat's window nor the right panel's page has the bridge: the panel's real Launchpad page,
+// loaded through the fake tailnet helper, has none. Choosing another Environment moves the panel.
+// @effect-diagnostics-next-line nodeBuiltinImport:off - A plain HTTP server is the node's cue.
+import * as NodeHttp from "node:http";
+// @effect-diagnostics-next-line nodeBuiltinImport:off - A plain HTTPS server is the Launchpads.
+import * as NodeHttps from "node:https";
 // @effect-diagnostics-next-line nodeBuiltinImport:off - The test resolves the app's path.
 import * as NodePath from "node:path";
 
-import { afterEach, assert, describe, it } from "@effect/vitest";
+import { afterAll, afterEach, assert, beforeAll, describe, it } from "@effect/vitest";
 import { _electron, type ElectronApplication } from "playwright-core";
 
+import { selfSigned } from "./certificate.ts";
 import { columnPage } from "./local-page.ts";
 import { removeUserData, temporaryUserData } from "./user-data.ts";
 
+const A = "launchpad.env-a.e2e.lazurio.io";
+const B = "launchpad.env-b.e2e.lazurio.io";
+
 let app: ElectronApplication | undefined;
 let userData: string | undefined;
+let pageServer: NodeHttps.Server;
+let control: NodeHttp.Server;
+let upstream = "";
+let runningUrl = "";
+
+beforeAll(async () => {
+  // Each Launchpad's page names its host, so the test sees which Environment the panel shows.
+  const { cert, key } = selfSigned([A, B]);
+  pageServer = NodeHttps.createServer({ cert, key }, (request, response) => {
+    response.writeHead(200, { "content-type": "text/html" });
+    response.end(`<!doctype html><title>${request.headers.host ?? ""}</title><p>launchpad</p>`);
+  });
+  await new Promise<void>((resolve) => pageServer.listen(0, "127.0.0.1", resolve));
+  const page = pageServer.address();
+  if (page === null || typeof page === "string") throw new Error("no page server");
+  upstream = `127.0.0.1:${page.port}`;
+  // The node runs at once.
+  control = NodeHttp.createServer((_request, response) => response.end());
+  await new Promise<void>((resolve) => control.listen(0, "127.0.0.1", resolve));
+  const cue = control.address();
+  if (cue === null || typeof cue === "string") throw new Error("no control server");
+  runningUrl = `http://127.0.0.1:${cue.port}/running`;
+});
+
+afterAll(async () => {
+  await new Promise<void>((resolve) => pageServer.close(() => resolve()));
+  await new Promise<void>((resolve) => control.close(() => resolve()));
+});
 
 afterEach(async () => {
   await app?.close();
   app = undefined;
   if (userData !== undefined) removeUserData(userData);
   userData = undefined;
+});
+
+const environment = (id: string, slug: string) => ({
+  id,
+  kind: "work",
+  baseHost: `${slug}.e2e.lazurio.io`,
+  apps: ["launchpad", "t3code"],
+  state: "active",
 });
 
 const launch = (nativeChat: boolean) => {
@@ -28,6 +73,8 @@ const launch = (nativeChat: boolean) => {
   return _electron.launch({
     args: [
       NodePath.resolve(import.meta.dirname, ".."),
+      // The Launchpads' run-time certificate, this launch only.
+      "--ignore-certificate-errors",
       ...(nativeChat ? ["--show-native-chat"] : []),
     ],
     chromiumSandbox: process.env["LAZURIO_APP_E2E_OS_SANDBOX"] === "true",
@@ -35,17 +82,27 @@ const launch = (nativeChat: boolean) => {
       ...env,
       LAZURIO_APP_E2E: "true",
       LAZURIO_APP_E2E_USER_DATA: userData,
+      LAZURIO_APP_E2E_NODE: process.execPath,
+      LAZURIO_APP_E2E_TAILNET_HELPER: NodePath.resolve(
+        import.meta.dirname,
+        "fake-tailnet-helper.ts",
+      ),
+      LAZURIO_FAKE_RUNNING_URL: runningUrl,
+      LAZURIO_FAKE_UPSTREAM: upstream,
+      LAZURIO_APP_DEV_TAILNETS: JSON.stringify([
+        {
+          tailnet: "e2e",
+          controlUrl: "https://headscale.e2e.lazurio.invalid",
+          hostname: "e2e-app",
+          domains: ["e2e.lazurio.io"],
+        },
+      ]),
       ...(nativeChat
         ? {
             LAZURIO_APP_NATIVE_CHAT: "true",
             LAZURIO_APP_E2E_NATIVE_CHAT_ENVIRONMENTS: JSON.stringify([
-              {
-                id: "00000000-0000-4000-8000-0000000e0001",
-                kind: "work",
-                baseHost: "env-work-01.example.lazurio.io",
-                apps: ["launchpad", "t3code"],
-                state: "active",
-              },
+              environment("00000000-0000-4000-8000-0000000e0001", "env-a"),
+              environment("00000000-0000-4000-8000-0000000e0002", "env-b"),
             ]),
           }
         : {}),
@@ -71,10 +128,27 @@ const inPage = async (running: ElectronApplication, part: string, script: string
   }
 };
 
+// The main window's column: Chat's bundle has the same address in its own session.
+const askFromColumn = (running: ElectronApplication) =>
+  running.evaluate(async ({ session, webContents }) => {
+    const page = webContents
+      .getAllWebContents()
+      .find(
+        (each) =>
+          each.getURL() === "lazurio-app://shell/index.html" &&
+          each.session === session.defaultSession,
+      );
+    return page?.executeJavaScript(
+      `window.lazurio.shell.getState().then(() => "answered", () => "refused")`,
+      true,
+    );
+  });
+
 const ASK_STATE = `window.lazurio?.shell === undefined ? "no bridge" : window.lazurio.shell.getState().then((state) => ({ switcher: typeof state.switcher, panel: state.panel.open }), () => "refused")`;
+const PAGE = `({ origin: location.origin, title: document.title, bridge: typeof window.lazurio })`;
 
 describe("the shell's bridge", () => {
-  it("answers the unified window's top bar alone, and neither Chat nor the panel has it", async () => {
+  it("answers the unified window's top bar alone; Chat and the panel's page have none", async () => {
     app = await launch(true);
     assert.deepStrictEqual(await inPage(app, "view=unified-topbar", ASK_STATE), {
       switcher: "object",
@@ -82,21 +156,7 @@ describe("the shell's bridge", () => {
     });
     // The app's own column is a local page too, but no top bar of the unified window.
     await columnPage(app);
-    const column = await app.evaluate(async ({ session, webContents }) => {
-      // The main window's column: Chat's bundle has the same address in its own session.
-      const page = webContents
-        .getAllWebContents()
-        .find(
-          (each) =>
-            each.getURL() === "lazurio-app://shell/index.html" &&
-            each.session === session.defaultSession,
-        );
-      return page?.executeJavaScript(
-        `window.lazurio.shell.getState().then(() => "answered", () => "refused")`,
-        true,
-      );
-    });
-    assert.strictEqual(column, "refused");
+    assert.strictEqual(await askFromColumn(app), "refused");
     // Chat's window has its own preload, without the app's bridge.
     assert.strictEqual(
       await app.evaluate(async ({ session, webContents }) => {
@@ -107,56 +167,54 @@ describe("the shell's bridge", () => {
       }),
       "undefined",
     );
-    // The top bar opens the right panel, whose page has no bridge either.
-    assert.strictEqual(
-      await inPage(
-        app,
-        "view=unified-topbar",
-        `window.lazurio.shell.command({ _tag: "PanelToggle" }).then(() => "asked")`,
-      ),
-      "asked",
+    // The top bar opens the right panel on the first Environment's Launchpad: loaded, at that
+    // origin, without the bridge.
+    await inPage(
+      app,
+      "view=unified-topbar",
+      `window.lazurio.shell.command({ _tag: "PanelToggle" }).then(() => "asked")`,
     );
-    // The panel's page, taken from the unified window's views (its Launchpad does not load here);
-    // each ask is a round trip until the panel is there.
-    let bridgeInPanel: unknown = null;
-    while (bridgeInPanel === null) {
-      bridgeInPanel = await app.evaluate(({ BaseWindow }) => {
-        const window = BaseWindow.getAllWindows().find(
-          (each) => each.contentView.children.length === 3,
-        );
-        const panel = window?.contentView.children[2];
-        return panel !== undefined && "webContents" in panel
-          ? (panel as Electron.WebContentsView).webContents.executeJavaScript(
-              `typeof window.lazurio`,
-              true,
-            )
-          : null;
-      });
-    }
-    assert.strictEqual(bridgeInPanel, "undefined");
+    assert.deepStrictEqual(await inPage(app, `https://${A}/`, PAGE), {
+      origin: `https://${A}`,
+      title: A,
+      bridge: "undefined",
+    });
     assert.deepStrictEqual(await inPage(app, "view=unified-topbar", ASK_STATE), {
       switcher: "object",
       panel: true,
     });
+    // Choosing the other Environment (Domů: Env a, then Env b) moves the open panel to its page.
+    await inPage(
+      app,
+      "view=unified-topbar",
+      `(async () => {
+        await window.lazurio.shell.command({ _tag: "SwitcherToggle" });
+        await window.lazurio.shell.command({ _tag: "SwitcherMove", by: 1 });
+        await window.lazurio.shell.command({ _tag: "SwitcherChoose" });
+        return "chosen";
+      })()`,
+    );
+    assert.deepStrictEqual(await inPage(app, `https://${B}/`, PAGE), {
+      origin: `https://${B}`,
+      title: B,
+      bridge: "undefined",
+    });
+    // The earlier Environment's page is gone.
+    assert.strictEqual(
+      await app.evaluate(
+        ({ webContents }, host) =>
+          webContents
+            .getAllWebContents()
+            .filter((each) => !each.isDestroyed() && each.getURL().includes(host)).length,
+        A,
+      ),
+      0,
+    );
   });
 
   it("answers nobody without Native Chat's flag", async () => {
     app = await launch(false);
     await columnPage(app);
-    const column = await app.evaluate(async ({ session, webContents }) => {
-      // The main window's column: Chat's bundle has the same address in its own session.
-      const page = webContents
-        .getAllWebContents()
-        .find(
-          (each) =>
-            each.getURL() === "lazurio-app://shell/index.html" &&
-            each.session === session.defaultSession,
-        );
-      return page?.executeJavaScript(
-        `window.lazurio.shell.getState().then(() => "answered", () => "refused")`,
-        true,
-      );
-    });
-    assert.strictEqual(column, "refused");
+    assert.strictEqual(await askFromColumn(app), "refused");
   });
 });

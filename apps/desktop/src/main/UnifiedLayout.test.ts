@@ -11,6 +11,17 @@ describe("the unified window's layout", () => {
     });
   });
 
+  it("grows the top bar over Chat by its open bubble, within the window, and leaves Chat in place", () => {
+    const layout = unifiedLayout({ width: 1440, height: 900 }, true, 0, 300);
+    assert.deepStrictEqual(layout.topbar, { x: 0, y: 0, width: 1440, height: TOPBAR_HEIGHT + 300 });
+    assert.strictEqual(layout.chat.y, TOPBAR_HEIGHT);
+    assert.strictEqual(layout.panel?.y, TOPBAR_HEIGHT);
+    assert.strictEqual(
+      unifiedLayout({ width: 400, height: 200 }, false, 0, 480).topbar.height,
+      200,
+    );
+  });
+
   it("puts the panel beside Chat in a wide window", () => {
     const layout = unifiedLayout({ width: 1440, height: 900 }, true);
     assert.deepStrictEqual(layout.chat, {

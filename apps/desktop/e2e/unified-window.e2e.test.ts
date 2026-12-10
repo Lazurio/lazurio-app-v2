@@ -65,6 +65,12 @@ const viewsWhen = async (
   }
 };
 
+type Views = NonNullable<Awaited<ReturnType<typeof views>>>["views"];
+// The views by their role, not their order: the top bar stands over the others for its bubble.
+const topbarOf = (found: Views) => found.find((view) => view.url.includes("view=unified-topbar"));
+const chatOf = (found: Views) => found.find((view) => view.kind === "chat");
+const panelOf = (found: Views) => found.find((view) => view.kind === "memory");
+
 const toggleRightPanel = (running: ElectronApplication) =>
   running.evaluate(({ Menu }) => {
     const walk = (items: ReadonlyArray<Electron.MenuItem>): Electron.MenuItem | undefined => {
@@ -125,7 +131,8 @@ describe("the unified window", () => {
       app,
       (found) => found.views.length === 2 && found.size.width === 1440,
     );
-    const [topbar, chat] = closed.views;
+    const topbar = topbarOf(closed.views);
+    const chat = chatOf(closed.views);
     assert.include(topbar?.url, "lazurio-app://shell/index.html?view=unified-topbar");
     assert.strictEqual(topbar?.kind, "default");
     assert.deepStrictEqual(topbar?.bounds, { x: 0, y: 0, width: 1440, height: 46 });
@@ -146,24 +153,29 @@ describe("the unified window", () => {
     await toggleRightPanel(app);
     const wide = await viewsWhen(
       app,
-      (found) => found.views.length === 3 && found.views[2]?.url !== "",
+      (found) => found.views.length === 3 && (panelOf(found.views)?.url ?? "") !== "",
     );
-    const panel = wide.views[2];
+    const panel = panelOf(wide.views);
     assert.strictEqual(panel?.url, "https://launchpad.env-work-01.example.lazurio.io/");
     assert.strictEqual(panel?.kind, "memory");
     assert.deepStrictEqual(panel?.bounds, { x: 970, y: 46, width: 470, height: 854 });
-    assert.deepStrictEqual(wide.views[1]?.bounds, { x: 0, y: 46, width: 970, height: 854 });
+    assert.deepStrictEqual(chatOf(wide.views)?.bounds, { x: 0, y: 46, width: 970, height: 854 });
 
     // Narrow, the panel lies over Chat's right side and Chat keeps the window's width.
     await resize(app, 700, 860);
     const narrow = await viewsWhen(app, (found) => found.size.width === 700);
-    assert.deepStrictEqual(narrow.views[1]?.bounds, { x: 0, y: 46, width: 700, height: 814 });
-    assert.deepStrictEqual(narrow.views[2]?.bounds, { x: 320, y: 46, width: 380, height: 814 });
+    assert.deepStrictEqual(chatOf(narrow.views)?.bounds, { x: 0, y: 46, width: 700, height: 814 });
+    assert.deepStrictEqual(panelOf(narrow.views)?.bounds, {
+      x: 320,
+      y: 46,
+      width: 380,
+      height: 814,
+    });
 
     // A second toggle closes it, and Chat takes the window again.
     await toggleRightPanel(app);
     const again = await viewsWhen(app, (found) => found.views.length === 2);
-    assert.deepStrictEqual(again.views[1]?.bounds, { x: 0, y: 46, width: 700, height: 814 });
+    assert.deepStrictEqual(chatOf(again.views)?.bounds, { x: 0, y: 46, width: 700, height: 814 });
 
     // Closing the window with the panel open leaves no page of the panel running.
     await toggleRightPanel(app);
@@ -179,11 +191,13 @@ describe("the unified window", () => {
         ),
       );
       if (window === undefined) throw new Error("no unified window");
-      // The panel is the view after Chat: its page's id, taken before the window closes.
+      // The panel's page, the one in a session in memory: its id, taken before the window closes.
       const views = window.contentView.children.filter(
         (child): child is Electron.WebContentsView => "webContents" in child,
       );
-      const panel = views[2]?.webContents;
+      const panel = views.find(
+        (view) => view.webContents.session.storagePath === null,
+      )?.webContents;
       if (panel === undefined) throw new Error("no right panel to close with the window");
       const panelId = panel.id;
       const ended = new Promise<void>((resolve) => {

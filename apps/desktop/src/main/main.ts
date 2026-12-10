@@ -1702,18 +1702,25 @@ const program = Effect.gen(function* () {
           ),
       }),
     );
-    // The window's 0248 frame follows the Environment shown, from the start and at each change.
+    // The window's 0248 frame and the right panel follow the Environment shown: the frame from the
+    // start and at each change, the panel (shown or opening, never the earlier one) at a new choice.
     if (Option.isSome(environmentSwitcher)) {
       const switcher = environmentSwitcher.value;
-      const showFrame = () =>
+      let chosen = Option.none<string>();
+      const follow = () =>
         Effect.runForkWith(panelServices)(
-          Effect.map(shownFrame(switcher), (frame) =>
-            Option.map(nativeChatPanel, (panel) => panel.setFrame(frame?.tone ?? null)),
+          Effect.all([shownFrame(switcher), switcher.state]).pipe(
+            Effect.map(([frame, state]) => {
+              Option.map(nativeChatPanel, (panel) => panel.setFrame(frame?.tone ?? null));
+              if (Option.getOrNull(state.current) === Option.getOrNull(chosen)) return;
+              chosen = state.current;
+              Option.map(nativeChatPanel, (panel) => panel.environmentChanged());
+            }),
           ),
         );
-      showFrame();
+      follow();
       yield* Effect.acquireRelease(
-        Effect.sync(() => switcher.onChange(showFrame)),
+        Effect.sync(() => switcher.onChange(follow)),
         (stop) => Effect.sync(stop),
       );
     }

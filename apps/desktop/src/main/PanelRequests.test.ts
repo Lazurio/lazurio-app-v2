@@ -54,4 +54,13 @@ describe("the right panel's openings", () => {
     assert.isFalse(requests.settle(before));
     assert.isTrue(requests.settle(after));
   });
+
+  it("says whether a request waits", () => {
+    const requests = makePanelRequests();
+    assert.isFalse(requests.waiting());
+    const id = requests.toggle() ?? -1;
+    assert.isTrue(requests.waiting());
+    requests.settle(id);
+    assert.isFalse(requests.waiting());
+  });
 });

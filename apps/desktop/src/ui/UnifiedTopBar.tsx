@@ -4,12 +4,13 @@ import type { ShellView } from "../shared/bridge.ts";
 
 import { followState } from "./followState.ts";
 import { localeOf, messages } from "./messages.ts";
+import { StripLabel } from "./StripLabel.tsx";
 
-// The unified window's top bar (round 6, the screens of docs/prototype/unified-window): Lazurio's
-// name, and over its middle the 0248 frame's label while the Environment shown is shared or someone
-// else's (screens 07 and 08); the window draws the frame itself (NativeChatPanel.ts).
+// The unified window's top bar (round 6, docs/prototype/unified-window): Lazurio's name, the 0248
+// frame's label over its middle (screens 07 and 08; NativeChatPanel draws the frame), and today's
+// strip label with the agent's Stop (StripLabel.tsx), whose bubble the window grows this view for.
 export function UnifiedTopBar() {
-  const words = messages[localeOf(navigator.language)].frame;
+  const words = messages[localeOf(navigator.language)];
   const [view, setView] = useState<ShellView | null>(null);
   useEffect(
     () => followState(window.lazurio.shell.subscribe, window.lazurio.shell.getState, setView),
@@ -22,7 +23,7 @@ export function UnifiedTopBar() {
       {frame === null ? null : (
         <div className="unified-frame" role="note" data-tone={frame.tone}>
           <span className="unified-frame__tag">
-            {frame.tone === "red" ? words.serviced : words.shared}
+            {frame.tone === "red" ? words.frame.serviced : words.frame.shared}
           </span>
           <span className="unified-frame__sep" aria-hidden="true">
             ·
@@ -30,6 +31,7 @@ export function UnifiedTopBar() {
           <span className="unified-frame__name">{frame.environment}</span>
         </div>
       )}
+      <StripLabel text={words} />
     </div>
   );
 }

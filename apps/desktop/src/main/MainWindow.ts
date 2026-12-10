@@ -42,7 +42,7 @@ import {
   type DownloadState,
 } from "./Downloads.ts";
 import { LOCAL_ENTRY } from "./LocalScheme.ts";
-import { bubbleOf } from "./StripBubbles.ts";
+import { bubbleOf, roomView } from "./StripBubbles.ts";
 import { tabTitleOf } from "./TabTitle.ts";
 import { windowLayout } from "./windowLayout.ts";
 import {
@@ -1257,6 +1257,9 @@ const serveTabs = (handlers: {
     Effect.sync(() => {
       Electron.ipcMain.handle(TABS_CHANNEL, (event) => {
         if (!isLocalSender(event)) throw new Error("refused: not a local window of the app");
+        // Another strip, the unified window's top bar, has no tabs, only its bubble's room.
+        const otherStrip = bubbleOf(event.sender.id);
+        if (otherStrip !== undefined) return roomView(otherStrip.room());
         return handlers.view();
       });
       Electron.ipcMain.handle(TAB_COMMAND_CHANNEL, async (event, argument: unknown) => {
@@ -1264,8 +1267,9 @@ const serveTabs = (handlers: {
         const command = await Effect.runPromise(decodeTabCommand(argument));
         // Another strip's bubble, the unified window's top bar's, resizes that strip (StripBubbles).
         const otherStrip = command._tag === "Bubble" ? bubbleOf(event.sender.id) : undefined;
-        if (otherStrip !== undefined && command._tag === "Bubble")
-          return otherStrip(command.height);
+        if (otherStrip !== undefined && command._tag === "Bubble") {
+          return otherStrip.resize(command.height);
+        }
         handlers.command(command);
       });
     }),

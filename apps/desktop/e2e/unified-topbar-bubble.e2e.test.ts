@@ -83,5 +83,25 @@ describe("the unified window's top bar", () => {
     // Escape closes the bubble, and the bar shrinks back to itself.
     await bar.keyboard.press("Escape");
     assert.strictEqual(await topbarHeight(app, (height) => height === 46), 46);
+
+    // A window lower than the bubble: it keeps within the room below the bar and scrolls there, and
+    // its action stays in reach.
+    await app.evaluate(({ BaseWindow }) => {
+      for (const window of BaseWindow.getAllWindows()) {
+        if (window.contentView.children.length >= 2) {
+          window.setMinimumSize(100, 100);
+          window.setContentSize(390, 150);
+        }
+      }
+    });
+    await bar.locator('[data-action="status-bubble"]').click();
+    await bar.locator("[data-status-bubble]").waitFor({ state: "visible" });
+    const small = await topbarHeight(app, (height) => height > 46);
+    assert.isAtMost(small, 150);
+    const bottom = await bar
+      .locator("[data-status-bubble]")
+      .evaluate((element) => element.getBoundingClientRect().bottom);
+    assert.isAtMost(bottom, 150);
+    await bar.locator('[data-status-bubble] [data-action="network-help"]').click();
   });
 });

@@ -3,15 +3,17 @@ import * as Option from "effect/Option";
 
 import * as Electron from "electron";
 
+import { TABS_CHANGED_CHANNEL } from "../shared/bridge.ts";
+
 import { registerIsolatedLocalView, registerView } from "./Hardening.ts";
 import { LOCAL_ENTRY } from "./LocalScheme.ts";
 import { localViewOptions } from "./MainWindow.ts";
 import { FRAME_COLOR, FRAME_WIDTH } from "./EnvironmentFrame.ts";
 import { chatViewOptions } from "./NativeChatView.ts";
 import { makePanelRequests } from "./PanelRequests.ts";
-import { takeBubble } from "./StripBubbles.ts";
+import { roomView, takeBubble } from "./StripBubbles.ts";
 import { panelViewOptions } from "./PanelSessions.ts";
-import { unifiedLayout } from "./UnifiedLayout.ts";
+import { TOPBAR_HEIGHT, unifiedLayout } from "./UnifiedLayout.ts";
 
 // The unified window of Native Chat's flag (round 6, docs/prototype/unified-window): the top bar, a
 // local page with the app's bridge; Chat, pinned to `persist:lazurio-chat` with `chat-preload`; and
@@ -143,12 +145,27 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
     };
     layout();
     window.contentView.on("bounds-changed", layout);
-    // The strip label's bubble asks for its height (StripBubbles.ts): the bar grows over Chat.
-    takeBubble(topbar.webContents, (height) => {
-      bubble = Number.isFinite(height) ? Math.max(0, Math.min(BUBBLE_MAX, Math.round(height))) : 0;
-      raiseTopbar();
-      layout();
+    // The strip label's bubble asks for its height and learns its room (StripBubbles.ts): the bar
+    // grows over Chat, never past the window, and the bubble scrolls within its room.
+    const room = () => Math.max(0, window.contentView.getBounds().height - TOPBAR_HEIGHT);
+    let roomSaid = -1;
+    const sayRoom = () => {
+      const now = room();
+      if (now === roomSaid || topbar.webContents.isDestroyed()) return;
+      roomSaid = now;
+      topbar.webContents.send(TABS_CHANGED_CHANNEL, roomView(now));
+    };
+    takeBubble(topbar.webContents, {
+      resize: (height) => {
+        bubble = Number.isFinite(height)
+          ? Math.max(0, Math.min(BUBBLE_MAX, Math.round(height)))
+          : 0;
+        raiseTopbar();
+        layout();
+      },
+      room,
     });
+    window.contentView.on("bounds-changed", sayRoom);
     window.on("closed", () => {
       // The panel's page goes with the window, as Chat and the top bar do.
       const shown = Option.toArray(panel);

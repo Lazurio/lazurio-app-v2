@@ -1511,7 +1511,7 @@ describe("NativeChatTransport", () => {
               expectedAccessAth,
             );
 
-            // Verify Hop 4 WS upgrade query carries orchestrationProtocol=2, wsTicket + dpop proof bound to ticket (ath)
+            // Verify Hop 4 WS upgrade query + DPoP header both carry ath=sha256(wsTicket)
             const wsUrl = new URL(`https://${CHAT_HOST}${upstream.wsUpgradeUrls[0] ?? ""}`);
             assert.strictEqual(wsUrl.pathname, WS_PATH);
             assert.strictEqual(
@@ -1527,6 +1527,28 @@ describe("NativeChatTransport", () => {
             assert.strictEqual(wsDpop.payload["htm"], "GET");
             assert.strictEqual(wsDpop.payload["htu"], `${TARGET.chatOrigin}${WS_PATH}`);
             assert.strictEqual(wsDpop.payload["ath"], expectedTicketAth);
+            const wsUpgradeReq = upstream.requests[3];
+            assert.strictEqual(wsUpgradeReq?.dpop, wsDpopParam);
+            assert.strictEqual(
+              decodeJwtParts(wsUpgradeReq?.dpop ?? "").payload["ath"],
+              expectedTicketAth,
+            );
+
+            // Verify shell snapshot and client revoke routes carry ath=sha256(accessToken)
+            const shellReq = upstream.requests.find((req) =>
+              req.url.startsWith(SHELL_SNAPSHOT_PATH),
+            );
+            assert.isDefined(shellReq);
+            assert.strictEqual(
+              decodeJwtParts(shellReq?.dpop ?? "").payload["ath"],
+              expectedAccessAth,
+            );
+            const revokeReq = upstream.requests.find((req) => req.url === CLIENT_REVOKE_PATH);
+            assert.isDefined(revokeReq);
+            assert.strictEqual(
+              decodeJwtParts(revokeReq?.dpop ?? "").payload["ath"],
+              expectedAccessAth,
+            );
           }).pipe(Effect.provide(transportLayer));
         }),
       ),
@@ -1892,6 +1914,13 @@ describe("NativeChatTransport", () => {
           assert.strictEqual(recordedHttp?.nativeLease, upstream.settings.gatewayLeaseValue);
           assert.isUndefined(recordedHttp?.gatewayDpop);
           assert.isDefined(recordedHttp?.dpop);
+          const expectedRelayAccessAth = NodeCrypto.createHash("sha256")
+            .update("dpop-access-secret-1")
+            .digest("base64url");
+          assert.strictEqual(
+            decodeJwtParts(recordedHttp?.dpop ?? "").payload["ath"],
+            expectedRelayAccessAth,
+          );
           assert.isUndefined(recordedHttp?.cookie);
 
           // 2. AbortSignal cancels requestAuthenticatedHttp promptly
@@ -1924,6 +1953,10 @@ describe("NativeChatTransport", () => {
           assert.strictEqual(ticketReq?.url, WS_TICKET_MEDIA_PATH);
           assert.strictEqual(ticketReq?.nativeLease, upstream.settings.gatewayLeaseValue);
           assert.isUndefined(ticketReq?.gatewayDpop);
+          assert.strictEqual(
+            decodeJwtParts(ticketReq?.dpop ?? "").payload["ath"],
+            expectedRelayAccessAth,
+          );
 
           const voiceWs = yield* transport.connectWebSocketPath(
             TARGET,
@@ -1938,6 +1971,19 @@ describe("NativeChatTransport", () => {
           assert.strictEqual(voiceUpgradeReq?.nativeLease, upstream.settings.gatewayLeaseValue);
           assert.isDefined(voiceUpgradeReq?.dpop);
           assert.isUndefined(voiceUpgradeReq?.gatewayDpop);
+          const voiceWsUrl = new URL(`https://${CHAT_HOST}${upstream.wsUpgradeUrls.at(-1) ?? ""}`);
+          assert.strictEqual(voiceWsUrl.pathname, WS_VOICE_PATH);
+          const voiceWsTicketParam = voiceWsUrl.searchParams.get("wsTicket") ?? "";
+          assert.strictEqual(voiceWsTicketParam, Redacted.value(mediaTicket.ticket));
+          const voiceDpopParam = voiceWsUrl.searchParams.get("dpop") ?? "";
+          assert.strictEqual(voiceUpgradeReq?.dpop, voiceDpopParam);
+          const expectedMediaTicketAth = NodeCrypto.createHash("sha256")
+            .update(voiceWsTicketParam)
+            .digest("base64url");
+          const voiceDpop = decodeJwtParts(voiceDpopParam);
+          assert.strictEqual(voiceDpop.payload["htm"], "GET");
+          assert.strictEqual(voiceDpop.payload["htu"], `${TARGET.chatOrigin}${WS_VOICE_PATH}`);
+          assert.strictEqual(voiceDpop.payload["ath"], expectedMediaTicketAth);
           const audioChunk = new Uint8Array([0x10, 0x20, 0x30, 0x40]);
           yield* voiceWs.send(audioChunk);
           const receivedFrame = yield* Stream.runHead(voiceWs.frames);

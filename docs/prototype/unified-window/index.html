@@ -586,6 +586,32 @@
         color: var(--lz-ink);
       }
 
+      .sidebar__back {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        margin: 0 10px 8px;
+        padding: 6px 10px;
+        border: 1px solid var(--lz-line);
+        border-radius: var(--lz-radius-sm);
+        background: var(--lz-surface);
+        color: var(--lz-ink);
+        font-size: 12.5px;
+        font-weight: 500;
+      }
+
+      .sidebar__back--other {
+        border-color: var(--lz-danger-border);
+        background: var(--lz-danger-bg);
+        color: var(--lz-danger);
+      }
+
+      .sidebar__back--shared {
+        border-color: var(--lz-info-border);
+        background: var(--lz-info-bg);
+        color: var(--lz-info);
+      }
+
       .sidebar__search {
         padding: 0 10px 8px;
       }
@@ -671,6 +697,10 @@
 
       .env-group__status--danger {
         color: var(--lz-danger);
+      }
+
+      .env-group__status--shared {
+        color: var(--frame-blue);
       }
 
       .thread-list {
@@ -2327,6 +2357,63 @@
               </div>`
             : "";
 
+        const agentBody = isOther
+          ? `
+                <div class="tool-pill">${ICONS.check} Přečteny logy modulu Sklad · import-2026-12-10.log (42 řádků)</div>
+                <p>Ranní import příjemek v <strong>06:00</strong> skončil chybou <strong>HTTP 401</strong> na rozhraní ERP; do skladu se nezapsal žádný neúplný záznam:</p>
+                <ul>
+                  <li><strong>06:00:04</strong> — připojení k ERP odmítnuto (<code>token_expired</code> u integračního klíče pro import).</li>
+                  <li><strong>06:00:05</strong> — úloha importu ukončena bez zápisu, fronta 12 příjemek čeká na opakované spuštění.</li>
+                </ul>
+                <div class="msg-card-link">
+                  <div class="msg-card-link__info">
+                    <span class="msg-card-link__icon">${ICONS.activity}</span>
+                    <div>
+                      <div class="msg-card-link__title">Logy importu · Sklad (Jana Nováková)</div>
+                      <div class="msg-card-link__sub">Otevřít diagnostický přehled v dočasné relaci pravého panelu</div>
+                    </div>
+                  </div>
+                  <button class="btn-black btn-black--sm" type="button">Otevřít v panelu</button>
+                </div>
+          `
+          : isShared
+            ? `
+                <div class="tool-pill">${ICONS.check} Načten týmový stav modulu Sklad · 1 482 položek, 7 pod minimem</div>
+                <p>Připravil jsem <strong>společný týmový návrh objednávky</strong> pro 2 položky, které docházejí do 48 hodin:</p>
+                <ul>
+                  <li><strong>Krabice klopová 400×300×200</strong> — zbývá 18 ks (minimum 50 ks), návrh objednávky 100 ks.</li>
+                  <li><strong>Termoetikety 100×150 mm</strong> — zbývají 3 role (minimum 10 rolí), návrh objednávky 20 rolí.</li>
+                </ul>
+                <div class="msg-card-link">
+                  <div class="msg-card-link__info">
+                    <span class="msg-card-link__icon">${ICONS.cube}</span>
+                    <div>
+                      <div class="msg-card-link__title">Sklad · Týmové Prostředí (STAGING)</div>
+                      <div class="msg-card-link__sub">Otevřít společný přehled v pravém panelu vedle tohoto vlákna</div>
+                    </div>
+                  </div>
+                  <button class="btn-black btn-black--sm" type="button">Otevřít v panelu</button>
+                </div>
+          `
+            : `
+                <div class="tool-pill">${ICONS.check} Načten stav modulu Sklad · 1 482 položek, 7 pod minimem</div>
+                <p>Pod minimem je teď <strong>7 položek</strong>; dvě z nich docházejí do 48 hodin a navrhuji je objednat hned:</p>
+                <ul>
+                  <li><strong>Krabice klopová 400×300×200</strong> — zbývá 18 ks (minimum 50 ks), doporučená objednávka 100 ks.</li>
+                  <li><strong>Termoetikety 100×150 mm</strong> — zbývají 3 role (minimum 10 rolí), doporučená objednávka 20 rolí.</li>
+                </ul>
+                <div class="msg-card-link">
+                  <div class="msg-card-link__info">
+                    <span class="msg-card-link__icon">${ICONS.cube}</span>
+                    <div>
+                      <div class="msg-card-link__title">Sklad · Ukázková Organizace (STAGING)</div>
+                      <div class="msg-card-link__sub">Otevřít živý přehled v pravém panelu vedle tohoto vlákna</div>
+                    </div>
+                  </div>
+                  <button class="btn-black btn-black--sm" type="button">Otevřít v panelu</button>
+                </div>
+          `;
+
         return `
           <header class="chat-header">
             <div class="chat-header__left">
@@ -2355,22 +2442,7 @@
                   <span>·</span>
                   <span style="font-variant-numeric:tabular-nums;">11:42</span>
                 </div>
-                <div class="tool-pill">${ICONS.check} Načten stav modulu Sklad · 1 482 položek, 7 pod minimem</div>
-                <p>Pod minimem je teď <strong>7 položek</strong>; dvě z nich docházejí do 48 hodin a navrhuji je objednat hned:</p>
-                <ul>
-                  <li><strong>Krabice klopová 400×300×200</strong> — zbývá 18 ks (minimum 50 ks), doporučená objednávka 100 ks.</li>
-                  <li><strong>Termoetikety 100×150 mm</strong> — zbývají 3 role (minimum 10 rolí), doporučená objednávka 20 rolí.</li>
-                </ul>
-                <div class="msg-card-link">
-                  <div class="msg-card-link__info">
-                    <span class="msg-card-link__icon">${ICONS.cube}</span>
-                    <div>
-                      <div class="msg-card-link__title">Sklad · Ukázková Organizace (STAGING)</div>
-                      <div class="msg-card-link__sub">Otevřít živý přehled v pravém panelu vedle tohoto vlákna</div>
-                    </div>
-                  </div>
-                  <button class="btn-black btn-black--sm" type="button">Otevřít v panelu</button>
-                </div>
+                ${agentBody}
               </div>
             </div>
           </div>
@@ -2516,9 +2588,47 @@
             ? "env-group__dot--warn"
             : "env-group__dot--shared";
 
+        const sidebarBack =
+          cfg.chatMode === "other"
+            ? `<button class="sidebar__back sidebar__back--other" type="button">← Zpět do Domů (vaše Prostředí)</button>`
+            : cfg.chatMode === "shared"
+              ? `<button class="sidebar__back sidebar__back--shared" type="button">← Zpět do Domů (všechna Prostředí)</button>`
+              : "";
+
         const sidebarThreads = emptySidebar
           ? `<div style="padding:14px 8px;font-size:12.5px;color:var(--lz-ink-muted);">Po přihlášení a připojení Prostředí se zde zobrazí vaše vlákna z Osobního, Pracovního a Týmového Prostředí.</div>`
-          : `
+          : cfg.chatMode === "other"
+            ? `
+            <div class="env-group">
+              <div class="env-group__head">
+                <span class="env-group__title"><span class="env-group__dot env-group__dot--danger"></span><span>Jana Nováková · Pracovní</span></span>
+                <span class="env-group__status env-group__status--danger">Servisní</span>
+              </div>
+              <ul class="thread-list">
+                <li class="thread-row thread-row--active"><span class="thread-row__title">Servisní kontrola synchronizace</span><span class="thread-row__time">11:42</span></li>
+                <li class="thread-row"><span class="thread-row__title">Kontrola klíče pro import ERP</span><span class="thread-row__time">08:15</span></li>
+                <li class="thread-row"><span class="thread-row__title">Ověření oprávnění modulu Sklad</span><span class="thread-row__time">včera</span></li>
+              </ul>
+            </div>
+            <div style="padding:8px 8px 0;font-size:11.5px;color:var(--lz-ink-muted);line-height:1.45;">
+              Zobrazena jsou pouze vlákna servisovaného Prostředí. Vaše vlastní Prostředí zůstávají oddělená v <strong>Domů</strong>.
+            </div>
+          `
+            : cfg.chatMode === "shared"
+              ? `
+            <div class="env-group">
+              <div class="env-group__head">
+                <span class="env-group__title"><span class="env-group__dot env-group__dot--shared"></span><span>Týmové · Ukázková Org.</span></span>
+                <span class="env-group__status env-group__status--shared">Sdílené</span>
+              </div>
+              <ul class="thread-list">
+                <li class="thread-row thread-row--active"><span class="thread-row__title">Týmový přehled objednávek</span><span class="thread-row__time">09:30</span></li>
+                <li class="thread-row"><span class="thread-row__title">Plánování sprintu Q1</span><span class="thread-row__time">7. 12.</span></li>
+                <li class="thread-row"><span class="thread-row__title">Týmová kontrola dodavatelů</span><span class="thread-row__time">5. 12.</span></li>
+              </ul>
+            </div>
+          `
+              : `
             <div class="env-group">
               <div class="env-group__head">
                 <span class="env-group__title"><span class="env-group__dot"></span><span>Osobní Prostředí</span></span>
@@ -2543,7 +2653,7 @@
                 <span class="env-group__title"><span class="env-group__dot ${teamDotClass}"></span><span>Týmové · Ukázková Org.</span></span>
               </div>
               <ul class="thread-list">
-                <li class="thread-row ${cfg.chatMode === "shared" ? "thread-row--active" : ""}"><span class="thread-row__title">Týmový přehled objednávek</span><span class="thread-row__time">09:30</span></li>
+                <li class="thread-row"><span class="thread-row__title">Týmový přehled objednávek</span><span class="thread-row__time">09:30</span></li>
                 <li class="thread-row"><span class="thread-row__title">Plánování sprintu Q1</span><span class="thread-row__time">7. 12.</span></li>
               </ul>
             </div>
@@ -2616,6 +2726,7 @@
                   </span>
                   <button class="new-thread-btn" type="button" title="Nové vlákno">${ICONS.plus}</button>
                 </div>
+                ${sidebarBack}
                 <div class="sidebar__search">
                   <div class="search-box">${ICONS.search} <span>Hledat vlákna…</span></div>
                 </div>

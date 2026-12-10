@@ -101,7 +101,9 @@ describe("Native Chat feature flag and isolated real Chat UI bundle (E2E)", () =
     const env = { ...process.env };
     delete env["ELECTRON_RUN_AS_NODE"];
     const app = await _electron.launch({
-      args: [NodePath.resolve(import.meta.dirname, ".."), "--show-native-chat"],
+      // Launch WITHOUT --show-native-chat so we install all webRequest, console, and pre-script
+      // CDP CSP observers BEFORE the very first Chat navigation on a fresh profile.
+      args: [NodePath.resolve(import.meta.dirname, "..")],
       chromiumSandbox: process.env["LAZURIO_APP_E2E_OS_SANDBOX"] === "true",
       env: {
         ...env,
@@ -131,14 +133,56 @@ describe("Native Chat feature flag and isolated real Chat UI bundle (E2E)", () =
     assert.isFalse(shellGlobals.hasChatBridge);
     assert.isFalse(shellGlobals.hasDesktopHost);
 
-    // Wait for the isolated persist:lazurio-chat WebContents to finish booting the real Chat bundle.
+    // Write a tiny test-only session preload inside the temporary userData directory so
+    // securitypolicyviolation is armed in persist:lazurio-chat BEFORE the very first script of
+    // the initial fresh-profile boot (zero production changes, zero reload, zero extra IPC).
+    const cspProbePath = NodePath.join(userData, "e2e-csp-probe.cjs");
+    NodeFS.writeFileSync(
+      cspProbePath,
+      [
+        'window.addEventListener("securitypolicyviolation", (event) => {',
+        '  console.error("E2E_CSP_VIOLATION:" + event.effectiveDirective + ":" + event.blockedURI);',
+        "}, true);",
+        'document.addEventListener("readystatechange", () => {',
+        "  if (document.documentElement) {",
+        '    document.documentElement.dataset.e2eCspProbeArmed = "true";',
+        "  }",
+        "});",
+      ].join("\n"),
+      "utf8",
+    );
+
+    // Instrument persist:lazurio-chat BEFORE opening Chat for the very first time on a fresh
+    // profile, then trigger the real Chat menu item and observe the initial boot from byte 0.
     const verification = await app.evaluate(
-      async ({ app: electronApp, BaseWindow, Menu, session, webContents }) => {
+      async ({ app: electronApp, BaseWindow, Menu, session, webContents }, probePath) => {
         const chatSession = session.fromPartition("persist:lazurio-chat");
         const remoteSession = session.fromPartition("persist:lazurio-remote");
         const defaultSession = session.defaultSession;
 
+        const existingBeforeOpen = webContents
+          .getAllWebContents()
+          .filter((wc) => !wc.isDestroyed() && wc.session === chatSession).length;
+
+        const probeId = chatSession.registerPreloadScript({
+          type: "frame",
+          filePath: probePath,
+        });
+
         const externalRequests: Array<string> = [];
+        const consoleErrors: Array<{ readonly message: string; readonly sourceId: string }> = [];
+        const cspViolations: Array<string> = [];
+        let documentCspHeader = "";
+
+        let resolveChatCreated!: (contents: Electron.WebContents) => void;
+        const chatCreated = new Promise<Electron.WebContents>((resolve) => {
+          resolveChatCreated = resolve;
+        });
+        let resolveFirstLoad!: () => void;
+        const firstLoad = new Promise<void>((resolve) => {
+          resolveFirstLoad = resolve;
+        });
+
         chatSession.webRequest.onBeforeRequest((details, callback) => {
           if (
             !details.url.startsWith("lazurio-app://shell/") &&
@@ -150,39 +194,6 @@ describe("Native Chat feature flag and isolated real Chat UI bundle (E2E)", () =
           callback({});
         });
 
-        const existingChatContents = webContents
-          .getAllWebContents()
-          .find((wc) => !wc.isDestroyed() && wc.session === chatSession);
-        const chatContents =
-          existingChatContents ??
-          (await new Promise<Electron.WebContents>((resolve) => {
-            const onCreated = (_event: Electron.Event, contents: Electron.WebContents) => {
-              if (!contents.isDestroyed() && contents.session === chatSession) {
-                electronApp.off("web-contents-created", onCreated);
-                resolve(contents);
-              }
-            };
-            electronApp.on("web-contents-created", onCreated);
-          }));
-
-        // Wait for the initial boot navigation to settle before attaching CDP + reloading so we
-        // observe a full clean reload from byte 0 without aborting an in-flight navigation (-3).
-        if (chatContents.isLoading()) {
-          await new Promise<void>((resolve) => {
-            chatContents.once("did-finish-load", () => resolve());
-          });
-        }
-
-        // Capture EVERY console error (with sourceId) and EVERY securitypolicyviolation before any
-        // page script runs (via CDP Page.addScriptToEvaluateOnNewDocument).
-        const consoleErrors: Array<{ readonly message: string; readonly sourceId: string }> = [];
-        chatContents.on("console-message", (details) => {
-          if (details.level === "error") {
-            consoleErrors.push({ message: details.message, sourceId: details.sourceId });
-          }
-        });
-
-        let documentCspHeader = "";
         chatSession.webRequest.onHeadersReceived((details, callback) => {
           if (
             details.resourceType === "mainFrame" &&
@@ -197,33 +208,53 @@ describe("Native Chat feature flag and isolated real Chat UI bundle (E2E)", () =
           callback({});
         });
 
-        chatContents.debugger.attach("1.3");
-        try {
-          await chatContents.debugger.sendCommand("Page.enable");
-          await chatContents.debugger.sendCommand("Page.addScriptToEvaluateOnNewDocument", {
-            source: `(() => {
-              const list = [];
-              globalThis.__e2eCspViolations = list;
-              document.addEventListener("securitypolicyviolation", (event) => {
-                list.push(event.effectiveDirective + ":" + event.blockedURI);
-              });
-            })();`,
+        const onCreated = (_event: Electron.Event, contents: Electron.WebContents) => {
+          if (contents.isDestroyed() || contents.session !== chatSession) return;
+          electronApp.off("web-contents-created", onCreated);
+          contents.on("console-message", (details) => {
+            if (details.message.startsWith("E2E_CSP_VIOLATION:")) {
+              cspViolations.push(details.message.slice("E2E_CSP_VIOLATION:".length));
+              return;
+            }
+            if (details.level === "error") {
+              consoleErrors.push({ message: details.message, sourceId: details.sourceId });
+            }
           });
+          contents.once("did-finish-load", () => resolveFirstLoad());
+          resolveChatCreated(contents);
+        };
+        electronApp.on("web-contents-created", onCreated);
 
-          const loaded = new Promise<void>((resolve) => {
-            chatContents.once("did-finish-load", () => resolve());
-          });
-          chatContents.reloadIgnoringCache();
-          await loaded;
+        // Find and click the real application menu item that opens the Native Chat window.
+        let chatMenuItem: Electron.MenuItem | undefined;
+        const menuLabels: Array<string> = [];
+        const walk = (items: ReadonlyArray<Electron.MenuItem>) => {
+          for (const item of items) {
+            if (item.label !== "") {
+              menuLabels.push(item.label);
+              if (chatMenuItem === undefined && /chat/iu.test(item.label)) {
+                chatMenuItem = item;
+              }
+            }
+            if (item.submenu !== undefined && item.submenu !== null) walk(item.submenu.items);
+          }
+        };
+        const appMenu = Menu.getApplicationMenu();
+        if (appMenu !== null) walk(appMenu.items);
+        if (chatMenuItem === undefined) {
+          throw new Error("Expected Native Chat menu item when LAZURIO_APP_NATIVE_CHAT=true");
+        }
+        chatMenuItem.click();
+
+        const chatContents = await chatCreated;
+        try {
+          await firstLoad;
         } finally {
-          if (chatContents.debugger.isAttached()) chatContents.debugger.detach();
+          chatSession.unregisterPreloadScript(probeId);
         }
 
         const bootState = (await chatContents.executeJavaScript(
           `(async () => {
-          const cspViolations = Array.isArray(globalThis.__e2eCspViolations)
-            ? globalThis.__e2eCspViolations
-            : ["missing-pre-script-listener"];
           const waitFor = async (fn, ms = 10000) => {
             const start = performance.now();
             while (performance.now() - start < ms) {
@@ -292,7 +323,7 @@ describe("Native Chat feature flag and isolated real Chat UI bundle (E2E)", () =
             hasBootShell: document.getElementById("boot-shell") !== null,
             rootChildCount: document.getElementById("root")?.childElementCount ?? 0,
             bodyTextSample: (document.body.textContent ?? "").slice(0, 400),
-            cspViolations,
+            cspProbeArmed: document.documentElement.dataset.e2eCspProbeArmed === "true",
             catalogDocsInIdb,
           };
         })()`,
@@ -317,7 +348,7 @@ describe("Native Chat feature flag and isolated real Chat UI bundle (E2E)", () =
           hasBootShell: boolean;
           rootChildCount: number;
           bodyTextSample: string;
-          cspViolations: ReadonlyArray<string>;
+          cspProbeArmed: boolean;
           catalogDocsInIdb: number;
         };
 
@@ -346,17 +377,8 @@ describe("Native Chat feature flag and isolated real Chat UI bundle (E2E)", () =
           .filter((wc) => wc !== chatContents)
           .some((wc) => wc.session === chatSession);
 
-        const menuLabels: Array<string> = [];
-        const walk = (items: ReadonlyArray<Electron.MenuItem>) => {
-          for (const item of items) {
-            if (item.label !== "") menuLabels.push(item.label);
-            if (item.submenu !== undefined && item.submenu !== null) walk(item.submenu.items);
-          }
-        };
-        const appMenu = Menu.getApplicationMenu();
-        if (appMenu !== null) walk(appMenu.items);
-
         return {
+          existingBeforeOpen,
           distinctFromRemote: chatSession !== remoteSession && chatPath !== remotePath,
           distinctFromDefault: chatSession !== defaultSession && chatPath !== defaultPath,
           chatPathEndsWithChat:
@@ -367,11 +389,16 @@ describe("Native Chat feature flag and isolated real Chat UI bundle (E2E)", () =
           documentCspHeader,
           externalRequests,
           consoleErrors,
+          cspViolations,
           bootState,
           layoutChecks,
         };
       },
+      cspProbePath,
     );
+
+    // First-run proof: zero Chat webContents existed before our observers were installed.
+    assert.strictEqual(verification.existingBeforeOpen, 0);
 
     // Partition isolation.
     assert.isTrue(verification.distinctFromRemote);
@@ -421,7 +448,8 @@ describe("Native Chat feature flag and isolated real Chat UI bundle (E2E)", () =
     assert.notInclude(verification.documentCspHeader, "script-src 'self' 'unsafe-inline'");
     assert.include(verification.documentCspHeader, "connect-src 'self'");
     assert.include(verification.documentCspHeader, "frame-ancestors 'none'");
-    assert.deepStrictEqual(verification.bootState.cspViolations, []);
+    assert.isTrue(verification.bootState.cspProbeArmed);
+    assert.deepStrictEqual(verification.cspViolations, []);
     assert.deepStrictEqual(verification.consoleErrors, []);
 
     // Zero external network egress and zero IndexedDB catalog documents.

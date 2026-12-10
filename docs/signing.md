@@ -4,7 +4,7 @@ Lazurio App is signed by Lazurio's own identities: on macOS with a Developer ID 
 
 ## Where the identities live
 
-They live in the GitHub Environment **`lazurio-app-signing`** of `Lazurio/lazurio-app-v2`. Only the `build` job of `release.yml` uses it.
+They are to live in the GitHub Environment **`lazurio-app-signing`** of `Lazurio/lazurio-app-v2`. Only the `build` job of `release.yml` uses it. **Neither that Environment nor the identities in it exist yet:** the Owner provisions them before the first published nightly, and until then a build here is as before, Windows unsigned and the Mac ad hoc.
 
 **Deployment refs:** set the Environment to `main` and the tags `v*`, so that no pull request and no other branch can read it.
 

@@ -2,11 +2,18 @@ import * as Effect from "effect/Effect";
 
 import * as Electron from "electron";
 
-import type { KeyInput } from "./Tabs.ts";
-
 // The jump to an Environment (prototypes-lazurio Switcher.tsx): Cmd+Shift+E on a Mac, Ctrl+Shift+E
 // elsewhere, E for Environment. The main process takes it before any page: in Chat, T3 Code binds
 // it to its composer's effort and its terminal swallows it (LZD-0070, the shortcut's risk note).
+
+interface KeyInput {
+  readonly type: string;
+  readonly key: string;
+  readonly control: boolean;
+  readonly meta: boolean;
+  readonly alt: boolean;
+  readonly shift: boolean;
+}
 
 export interface ShortcutInput extends KeyInput {
   // The key's place on the keyboard, so a Czech or a Cyrillic layout gives the same key.

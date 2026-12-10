@@ -2,6 +2,8 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 
+import type { ShellView } from "../shared/bridge.ts";
+
 import type { EnvironmentKind } from "./NativeChatCatalog.ts";
 
 // The Environment switcher's state, without a window yet (round 6): which Environment Chat shows,
@@ -183,22 +185,94 @@ export const withCatalog = (
   return { ...kept, dialog: { ...kept.dialog, cursor: Math.min(kept.dialog.cursor, last) } };
 };
 
-// The switcher of the running app, over the catalog as it is at each step.
-interface EnvironmentSwitcher {
+// What the top bar draws of the switcher (ShellBridge.ts): names, kinds and the cursor, never an
+// Environment's id; the bar chooses by the cursor.
+export const switcherViewOf = (
+  environments: ReadonlyArray<SwitcherEnvironment>,
+  state: SwitcherState,
+): ShellView["switcher"] => {
+  const current = Option.flatMap(state.current, (id) =>
+    Option.fromUndefinedOr(environments.find((each) => each.environmentId === id)),
+  );
+  const named = (environment: SwitcherEnvironment) =>
+    environment.organization === undefined
+      ? { name: environment.name }
+      : { name: environment.name, organization: environment.organization };
+  return {
+    open: state.dialog._tag === "Open",
+    query: state.dialog._tag === "Open" ? state.dialog.query : "",
+    cursor: state.dialog._tag === "Open" ? state.dialog.cursor : 0,
+    sections: sectionsOf(environments, state).map((section) => ({
+      title:
+        section.title._tag === "Organization"
+          ? { _tag: "Organization", name: Option.getOrNull(section.title.name) }
+          : section.title,
+      rows: section.environments.map((environment) => ({
+        ...named(environment),
+        kind: environment.kind,
+        current: Option.contains(state.current, environment.environmentId),
+      })),
+    })),
+    current: Option.match(current, { onNone: () => null, onSome: named }),
+  };
+};
+
+// The switcher of the running app, over the catalog as it is at each step; each change of its
+// state is told to `onChange`'s listeners.
+export interface EnvironmentSwitcher {
   readonly toggle: Effect.Effect<Dialog["_tag"]>;
+  readonly close: Effect.Effect<void>;
+  readonly type: (query: string) => Effect.Effect<void>;
+  readonly move: (by: 1 | -1) => Effect.Effect<void>;
+  // The Environment chosen under the cursor, none where no row is.
+  readonly choose: Effect.Effect<Option.Option<string>>;
   readonly state: Effect.Effect<SwitcherState>;
+  readonly view: Effect.Effect<ShellView["switcher"]>;
+  readonly onChange: (listener: () => void) => () => void;
 }
 
 export const make = Effect.fn("EnvironmentSwitcher.make")(function* (
   environments: () => ReadonlyArray<SwitcherEnvironment>,
 ) {
   const state = yield* Ref.make(initial);
+  const listeners = new Set<() => void>();
+  const changed = Effect.sync(() => {
+    for (const listener of listeners) listener();
+  });
+  // A step over the catalog as it is now, then the listeners.
+  const step = <A>(
+    f: (
+      catalog: ReadonlyArray<SwitcherEnvironment>,
+      now: SwitcherState,
+    ) => readonly [A, SwitcherState],
+  ) =>
+    Ref.modify(state, (now) => {
+      const catalog = environments();
+      return f(catalog, withCatalog(catalog, now));
+    }).pipe(Effect.tap(() => changed));
   const switcher: EnvironmentSwitcher = {
-    toggle: Ref.modify(state, (now) => {
-      const next = toggled(withCatalog(environments(), now));
-      return [next.dialog._tag, next];
+    toggle: step((_catalog, now) => {
+      const next = toggled(now);
+      return [next.dialog._tag, next] as const;
+    }),
+    close: step((_catalog, now) => [undefined, closed(now)] as const),
+    type: (query) => step((_catalog, now) => [undefined, typed(now, query)] as const),
+    move: (by) => step((catalog, now) => [undefined, moved(catalog, now, by)] as const),
+    choose: step((catalog, now) => {
+      const choice = chosen(catalog, now);
+      return [choice.environmentId, choice.state] as const;
     }),
     state: Effect.map(Ref.get(state), (now) => withCatalog(environments(), now)),
+    view: Effect.map(Ref.get(state), (now) => {
+      const catalog = environments();
+      return switcherViewOf(catalog, withCatalog(catalog, now));
+    }),
+    onChange: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
   };
   return switcher;
 });

@@ -41,10 +41,15 @@ export interface NativeChatPanelOptions {
   readonly panelPage: () => Promise<Option.Option<PanelPage>>;
   // The panel's page could not be had: the panel stays closed, and the app logs why.
   readonly panelFailed: (cause: unknown) => void;
+  // The top bar's page, which alone may ask the shell's bridge (ShellBridge.ts), and the panel
+  // having opened or closed.
+  readonly topbarCreated: (contents: Electron.WebContents) => void;
+  readonly panelChanged: () => void;
 }
 
 export interface NativeChatPanel {
   readonly open: () => void;
+  readonly panelOpen: () => boolean;
   readonly removeMenu: () => void;
   readonly visible: () => boolean;
   // Opens the right panel beside Chat, or closes it; opens the window first.
@@ -69,6 +74,7 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
       current.value.layout();
     }
     if (!view.webContents.isDestroyed()) view.webContents.close();
+    options.panelChanged();
   };
 
   const close = () => {
@@ -115,6 +121,7 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
     const topbar = new Electron.WebContentsView(localViewOptions(options.shellPreloadPath));
     topbar.setBackgroundColor(BACKGROUND);
     registerView(topbar.webContents, "Local");
+    options.topbarCreated(topbar.webContents);
     window.contentView.addChildView(topbar);
     window.contentView.addChildView(view);
     const layout = () => {
@@ -178,6 +185,7 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
         panel = Option.some(view);
         current.value.window.contentView.addChildView(view);
         current.value.layout();
+        options.panelChanged();
         void view.webContents.loadURL(page.value.address);
       },
       (cause: unknown) => {
@@ -187,5 +195,7 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
     );
   };
 
-  return { open, removeMenu, visible, togglePanel } satisfies NativeChatPanel;
+  const panelOpen = () => Option.isSome(panel);
+
+  return { open, panelOpen, removeMenu, visible, togglePanel } satisfies NativeChatPanel;
 });

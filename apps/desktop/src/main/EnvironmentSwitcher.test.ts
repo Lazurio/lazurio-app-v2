@@ -148,6 +148,48 @@ describe("the Environment switcher's model", () => {
     });
   });
 
+  it("gives the top bar names, kinds and the cursor, never an Environment's id", () => {
+    const state: Switcher.SwitcherState = {
+      current: Option.some("b"),
+      recent: [],
+      dialog: { _tag: "Open", query: "", cursor: 1 },
+    };
+    const view = Switcher.switcherViewOf(ALL, state);
+    assert.strictEqual(view.open, true);
+    assert.strictEqual(view.cursor, 1);
+    assert.deepStrictEqual(view.current, { name: "Pracovní Prostředí", organization: "Beta" });
+    assert.deepStrictEqual(view.sections[0]?.title, { _tag: "Home" });
+    assert.deepStrictEqual(view.sections[0]?.rows[1], {
+      name: "Pracovní Prostředí",
+      organization: "Beta",
+      kind: "work",
+      current: true,
+    });
+    const said = JSON.stringify(view);
+    for (const environment of ALL) assert.notInclude(said, `"${environment.environmentId}"`);
+  });
+
+  it.effect("types, moves and chooses through the store, and tells each change", () =>
+    Effect.gen(function* () {
+      const switcher = yield* Switcher.make(() => ALL);
+      let changes = 0;
+      const stop = switcher.onChange(() => {
+        changes += 1;
+      });
+      yield* switcher.toggle;
+      yield* switcher.type("prostredi");
+      yield* switcher.move(1);
+      assert.deepStrictEqual(yield* switcher.choose, Option.some("c"));
+      assert.deepStrictEqual((yield* switcher.state).dialog, { _tag: "Closed" });
+      yield* switcher.toggle;
+      yield* switcher.close;
+      assert.strictEqual(changes, 6);
+      stop();
+      yield* switcher.toggle;
+      assert.strictEqual(changes, 6);
+    }),
+  );
+
   it.effect("opens and closes over the catalog as it is at each step", () =>
     Effect.gen(function* () {
       let catalog: ReadonlyArray<Switcher.SwitcherEnvironment> = [MINE];

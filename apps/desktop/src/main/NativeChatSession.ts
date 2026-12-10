@@ -314,6 +314,18 @@ export interface NativeChatSessionDiagnostics {
   readonly wipeErrors: ReadonlyArray<string>;
 }
 
+export interface ActiveChatGrant {
+  readonly target: EnvironmentChatTarget;
+  readonly accessToken: Redacted.Redacted<string>;
+  readonly dpopKeyPair: DpopKeyPair;
+  readonly generation: number;
+}
+
+export interface CredentialInvalidationEvent {
+  readonly environmentId: string;
+  readonly reason: "generation-changed" | "refused" | "disconnected" | "signed-out";
+}
+
 export interface NativeChatSessionShape {
   readonly registerEnvironment: (
     target: EnvironmentChatTarget,
@@ -362,6 +374,18 @@ export interface NativeChatSessionShape {
   readonly diagnostics: (
     environmentId: string,
   ) => Effect.Effect<NativeChatSessionDiagnostics, NativeChatSessionError>;
+  // Returns the currently active main-process DPoP grant for an Environment (never exposed to renderers).
+  readonly getActiveGrant: (environmentId: string) => Effect.Effect<Option.Option<ActiveChatGrant>>;
+  // Escalates an upstream 401/403/409 from the token-free HTTP/WS relay into the 0252 refusal wipe.
+  readonly reportUpstreamRefusal: (
+    environmentId: string,
+    generation: number,
+    status: 401 | 403 | 409,
+  ) => Effect.Effect<void>;
+  // Subscribes to generation swaps, 0252 refusals, disconnects, and sign-outs so relayed ports tear down immediately.
+  readonly onCredentialsInvalidated: (
+    listener: (event: CredentialInvalidationEvent) => void,
+  ) => () => void;
 }
 
 export class NativeChatSession extends Context.Service<NativeChatSession, NativeChatSessionShape>()(
@@ -852,6 +876,20 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
 
   type WipePreserve = "none" | "renewal" | "connect" | "swap" | "swap-and-connect";
 
+  const invalidationListeners = new Set<(event: CredentialInvalidationEvent) => void>();
+  const notifyInvalidated = (
+    environmentId: string,
+    reason: CredentialInvalidationEvent["reason"],
+  ) => {
+    for (const listener of Array.from(invalidationListeners)) {
+      try {
+        listener({ environmentId, reason });
+      } catch {
+        // Observer errors must never interrupt session teardown.
+      }
+    }
+  };
+
   // Tears down WS, cancels timers & in-flight ops, wipes disk & destroys key material in memory.
   const wipeSlotCredentials = Effect.fn("NativeChatSession.wipeSlotCredentials")(function* (
     slot: EnvironmentSlot,
@@ -862,6 +900,13 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
     slot.wipeEpoch += 1;
     slot.renewalFence += 1;
     slot.outageAttempt = 0;
+    const invalidationReason: CredentialInvalidationEvent["reason"] =
+      nextState.phase === "refused"
+        ? "refused"
+        : nextState.phase === "needs-sign-in"
+          ? "signed-out"
+          : "disconnected";
+    notifyInvalidated(slot.target.environmentId, invalidationReason);
 
     const preserveRenewal = preserve === "renewal";
     const preserveSwap = preserve === "swap" || preserve === "swap-and-connect";
@@ -1992,6 +2037,7 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
                   keyCommitted = true;
                   if (Option.isSome(superseded)) {
                     supersededKeyToDestroy = superseded.value.keyPair;
+                    notifyInvalidated(slot.target.environmentId, "generation-changed");
                   }
                   slot.lastObservedWallMs = commitNowMs;
                   return { _tag: "Committed" as const, nextCredential, superseded };
@@ -3107,6 +3153,50 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
     } satisfies NativeChatSessionDiagnostics;
   });
 
+  const getActiveGrant = Effect.fn("NativeChatSession.getActiveGrant")(function* (
+    environmentId: string,
+  ) {
+    const slot = slots.get(environmentId);
+    if (slot === undefined || Option.isNone(slot.activeCredential)) {
+      return Option.none<ActiveChatGrant>();
+    }
+    const credential = slot.activeCredential.value;
+    if (credential.keyPair.isDestroyed()) {
+      return Option.none<ActiveChatGrant>();
+    }
+    const currentMs = yield* nowMs;
+    if (currentMs >= credential.sessionExpiresAtMs) {
+      return Option.none<ActiveChatGrant>();
+    }
+    return Option.some<ActiveChatGrant>({
+      target: slot.target,
+      accessToken: credential.accessToken,
+      dpopKeyPair: credential.keyPair,
+      generation: credential.generation,
+    });
+  });
+
+  const reportUpstreamRefusal = Effect.fn("NativeChatSession.reportUpstreamRefusal")(function* (
+    environmentId: string,
+    generation: number,
+    status: 401 | 403 | 409,
+  ) {
+    const slot = slots.get(environmentId);
+    if (slot === undefined || Option.isNone(slot.activeCredential)) return;
+    if (slot.activeCredential.value.generation !== generation) return;
+    const reason = status === 401 ? "unauthorized" : status === 403 ? "forbidden" : "conflict";
+    yield* wipeSlotCredentials(slot, { phase: "refused", status, reason });
+  });
+
+  const onCredentialsInvalidated: NativeChatSessionShape["onCredentialsInvalidated"] = (
+    listener,
+  ) => {
+    invalidationListeners.add(listener);
+    return () => {
+      invalidationListeners.delete(listener);
+    };
+  };
+
   return {
     registerEnvironment,
     connect,
@@ -3126,5 +3216,8 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
     listSnapshots,
     changes,
     diagnostics,
+    getActiveGrant,
+    reportUpstreamRefusal,
+    onCredentialsInvalidated,
   } satisfies NativeChatSessionShape;
 });

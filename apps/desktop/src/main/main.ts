@@ -70,6 +70,7 @@ import * as MacSelfUpdate from "./MacSelfUpdate.ts";
 import * as MainWindow from "./MainWindow.ts";
 import * as NativeChatCatalog from "./NativeChatCatalog.ts";
 import * as NativeChatPanel from "./NativeChatPanel.ts";
+import * as NativeChatRelay from "./NativeChatRelay.ts";
 import * as NativeChatSession from "./NativeChatSession.ts";
 import * as NativeChatTransport from "./NativeChatTransport.ts";
 import * as NativeChatView from "./NativeChatView.ts";
@@ -909,6 +910,7 @@ const program = Effect.gen(function* () {
   yield* Hardening.guardAllWebContents(hooks.observer);
   // Native Chat's catalog, once Native Chat starts below.
   let chatCatalog = Option.none<NativeChatCatalog.NativeChatCatalog>();
+  let chatRelay = Option.none<NativeChatRelay.NativeChatRelay>();
   // The jump to an Environment (EnvironmentShortcut.ts), with Native Chat: it picks Chat's
   // Environment from its catalog, and the unified window's top bar draws it (ShellBridge.ts).
   let environmentSwitcher = Option.none<EnvironmentSwitcher.EnvironmentSwitcher>();
@@ -1622,11 +1624,6 @@ const program = Effect.gen(function* () {
     );
     const chatBundleLock = yield* decodeChatBundleLock(chatBundleLockText);
     const chatSession = yield* NativeChatView.hardenChatSession();
-    yield* LocalScheme.serveChatBundle(path.join(appPath, "dist-chat"), {
-      session: chatSession,
-      inlineScriptHashes: chatBundleLock.inlineScriptHashes,
-      fixtures: hooks.fixtures,
-    });
     // Only Lazurio Auth's records (NativeChatCatalog), and the tests' own records.
     const catalog = NativeChatCatalog.makeCatalog(
       [...NativeChatCatalog.noEnvironments.views(), ...hooks.nativeChatEnvironments],
@@ -1634,12 +1631,29 @@ const program = Effect.gen(function* () {
     );
     chatCatalog = Option.some(catalog);
     const chatTransport = NativeChatTransport.makeTransport({ proxyFor: tailnets.proxyFor });
-    yield* NativeChatSession.make({
+    const chatManager = yield* NativeChatSession.make({
       auth,
       transport: chatTransport,
       keystore,
       storageDir: path.join(Electron.app.getPath("userData"), "native-chat"),
       allowWithoutKeystore: !Electron.app.isPackaged,
+    });
+    const relay = yield* NativeChatRelay.serveNativeChatRelay({
+      catalog,
+      session: chatManager,
+      transport: chatTransport,
+      openExternal: (url) =>
+        Electron.shell.openExternal(url).then(
+          () => true,
+          () => false,
+        ),
+    });
+    chatRelay = Option.some(relay);
+    yield* LocalScheme.serveChatBundle(path.join(appPath, "dist-chat"), {
+      session: chatSession,
+      inlineScriptHashes: chatBundleLock.inlineScriptHashes,
+      fixtures: hooks.fixtures,
+      proxyEnvironmentRequest: relay.handleEnvironmentHttpRequest,
     });
     // The unified window's top bar and the main process: the switcher and the right panel.
     const shellBridge = yield* Option.match(environmentSwitcher, {
@@ -1664,6 +1678,7 @@ const program = Effect.gen(function* () {
         shellPreloadPath: path.join(appPath, "dist-electron", "preload.cjs"),
         title: messages[localeOf(Electron.app.getLocale())].nativeChat.title,
         parent: () => mainWindow,
+        relay,
         // The Launchpad of the Environment the switcher picked, else of the catalog's first.
         panelPage: () =>
           Effect.runPromiseWith(panelServices)(
@@ -2053,7 +2068,12 @@ const program = Effect.gen(function* () {
               ).pipe(
                 Effect.tap((names) =>
                   Option.isSome(names)
-                    ? Effect.sync(() => catalog.updateNames(launchpadOrigin, names.value))
+                    ? Effect.sync(() => {
+                        catalog.updateNames(launchpadOrigin, names.value);
+                        if (Option.isSome(chatRelay)) {
+                          chatRelay.value.notifyEnvironmentsChanged();
+                        }
+                      })
                     : Effect.void,
                 ),
               ),

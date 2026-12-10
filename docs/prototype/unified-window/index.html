@@ -455,53 +455,94 @@
         white-space: nowrap;
       }
 
-      /* Buddy button with decision signal */
-      .buddy-btn {
-        position: relative;
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        height: 30px;
-        padding: 0 10px 0 7px;
-        border: 1px solid var(--lz-line);
-        border-radius: var(--lz-radius-pill);
-        background: var(--lz-surface);
-        color: var(--lz-ink);
-        font-size: 12.5px;
-        font-weight: 600;
-      }
-
-      .buddy-btn--active {
-        border-color: var(--lz-accent);
-        background: var(--lz-accent-soft);
-        color: var(--lz-accent-strong);
-      }
-
-      .buddy-avatar {
-        width: 18px;
-        height: 18px;
+      /* Buddy, the figure who stands on the window (Matěj 2026-12-10, after the first screens): as in
+       * Lazurio's pages today (LazurioPlatform src/shell/buddy-styles.ts), his figure at 48 x 52 px
+       * from Lazurio/t3code apps/web/public/assets/avatar.webp, 22 px from the window's right and
+       * bottom edges, a soft shadow on the ground under his feet, dragged anywhere on the window, and a
+       * click opens his chat above him. His red count tells what waits for the person. */
+      .buddy-figure {
+        position: absolute;
+        right: 22px;
+        bottom: 22px;
+        z-index: 45;
+        display: grid;
+        width: 58px;
+        height: 58px;
+        margin: 0;
+        padding: 0 0 3px;
+        place-items: end center;
+        overflow: visible;
+        border: 0;
         border-radius: 50%;
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        background: var(--lz-accent);
-        color: #ffffff;
-        flex: none;
+        background: transparent;
+        cursor: grab;
+        touch-action: none;
+        user-select: none;
+      }
+
+      .buddy-figure::before {
+        position: absolute;
+        bottom: 0;
+        left: 50%;
+        width: 34px;
+        height: 7px;
+        border-radius: 50%;
+        background: rgb(0 0 0 / 0.16);
+        content: "";
+        transform: translateX(-50%);
+      }
+
+      .buddy-figure img {
+        display: block;
+        width: 48px;
+        height: 52px;
+        object-fit: contain;
+        image-rendering: pixelated;
+        pointer-events: none;
+        filter: drop-shadow(0 0 1px rgb(255 255 255 / 0.9)) drop-shadow(0 2px 3px rgb(0 0 0 / 0.18));
+      }
+
+      .buddy-figure:hover img {
+        transform: translateY(-3px);
+      }
+
+      .buddy-figure[data-drag] {
+        cursor: grabbing;
+      }
+
+      .buddy-figure[data-drag] img {
+        transform: translateY(-10px) rotate(var(--buddy-tilt, 0deg)) scale(1.06);
+      }
+
+      .buddy-figure[aria-expanded="true"]::before {
+        background: transparent;
+        box-shadow: 0 0 0 2px var(--lz-ink);
+      }
+
+      .buddy-figure:focus-visible {
+        outline: 2px solid var(--lz-accent);
+        outline-offset: 3px;
       }
 
       .buddy-badge {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        min-width: 16px;
-        height: 16px;
-        padding: 0 4px;
+        position: absolute;
+        top: -3px;
+        right: -3px;
+        display: grid;
+        min-width: 20px;
+        height: 20px;
+        box-sizing: border-box;
+        padding: 0 5px;
+        place-items: center;
+        border: 2px solid var(--lz-white);
         border-radius: var(--lz-radius-pill);
-        background: var(--lz-accent);
-        color: #ffffff;
-        font-size: 10.5px;
+        background: var(--lz-red-500);
+        color: var(--lz-white);
+        font-size: 11px;
         font-weight: 700;
+        line-height: 1;
         font-variant-numeric: tabular-nums;
+        pointer-events: none;
       }
 
       .panel-toggle {
@@ -1577,21 +1618,46 @@
         font-weight: 500;
       }
 
-      /* Floating Buddy Panel */
+      /* Buddy's chat, above his figure as on Lazurio's pages (about 400 x 600, never past the
+       * window's edges): his conversation, what waits for the person, and the composer. */
       .buddy-panel {
         position: absolute;
-        top: 52px;
-        right: 14px;
-        width: 392px;
-        max-width: calc(100% - 28px);
+        right: 22px;
+        bottom: 92px;
+        width: min(400px, calc(100% - 44px));
+        height: min(600px, calc(100% - 92px - 16px));
         background: var(--lz-surface);
         border: 1px solid var(--lz-line);
         border-radius: var(--lz-radius-lg);
         box-shadow: var(--lz-shadow-float);
-        z-index: 44;
+        z-index: 45;
         overflow: hidden;
         display: flex;
         flex-direction: column;
+      }
+
+      .buddy-face {
+        width: 30px;
+        height: 32px;
+        object-fit: contain;
+        image-rendering: pixelated;
+        flex: none;
+      }
+
+      .buddy-msg {
+        align-self: flex-start;
+        max-width: 88%;
+        padding: 9px 12px;
+        border-radius: var(--lz-radius-md) var(--lz-radius-md) var(--lz-radius-md) var(--lz-radius-xs);
+        background: var(--lz-gray-50);
+        color: var(--lz-ink);
+        font-size: 13px;
+        line-height: 1.45;
+      }
+
+      .buddy-panel__foot {
+        padding: 10px 14px 14px;
+        border-top: 1px solid var(--lz-line-faint);
       }
 
       .buddy-panel__head {
@@ -1625,10 +1691,14 @@
       }
 
       .buddy-panel__body {
+        flex: 1;
+        min-height: 0;
         padding: 14px;
         display: flex;
         flex-direction: column;
-        gap: 12px;
+        justify-content: flex-end;
+        gap: 10px;
+        overflow: auto;
       }
 
       .decision-card {
@@ -1845,7 +1915,6 @@
         apps: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>`,
         lock: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>`,
         cube: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4 7.5v9L12 21l8-4.5v-9L12 3Z"/><path d="M12 12 4 7.5M12 12l8-4.5M12 12v9"/></svg>`,
-        buddy: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2L12 3z"/></svg>`,
         stop: `<svg width="10" height="10" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true"><rect x="2" y="2" width="8" height="8" rx="1.5"/></svg>`,
         download: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0-4-4m4 4 4-4M4 19h16"/></svg>`,
         monitor: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>`,
@@ -1927,6 +1996,8 @@
           updateReady: false,
           chatMode: "normal",
           longTitle: true,
+          // In a narrow window the composer reaches his corner: the person has put him above it.
+          buddyBottom: 128,
         },
         "switcher-buddy": {
           label: "06 Přepínač + Buddy",
@@ -2536,7 +2607,7 @@
             <section class="buddy-panel" role="dialog" aria-label="Buddy">
               <div class="buddy-panel__head">
                 <div class="buddy-panel__who">
-                  <span class="buddy-avatar" style="width:28px;height:28px;">${ICONS.buddy}</span>
+                  <img class="buddy-face" src="buddy-avatar.webp" alt="" />
                   <div>
                     <div class="buddy-panel__title">Buddy</div>
                     <div class="buddy-panel__sub">Váš koordinátor · 1 položka čeká na rozhodnutí</div>
@@ -2545,6 +2616,7 @@
                 <button class="icon-btn icon-btn--square" type="button">${ICONS.close}</button>
               </div>
               <div class="buddy-panel__body">
+                <div class="buddy-msg">Pracovní Prostředí připravilo objednávku a čeká, jestli ji smí odeslat.</div>
                 <div class="decision-card">
                   <span class="decision-card__tag">Čeká na vaše schválení</span>
                   <div class="decision-card__title">Odeslat objednávku krabic dodavateli?</div>
@@ -2554,6 +2626,8 @@
                     <button class="btn-outline btn-black--sm" type="button">Zobrazit koncept</button>
                   </div>
                 </div>
+              </div>
+              <div class="buddy-panel__foot">
                 <div class="composer" style="padding:8px 10px;">
                   <div class="composer__input" style="min-height:24px;font-size:13px;">Napište Buddymu…</div>
                 </div>
@@ -2561,11 +2635,72 @@
             </section>
           `;
         }
+        // Buddy stands on the window in every state; the person drags him anywhere on it.
+        html += `
+          <button class="buddy-figure" type="button"${cfg.buddyBottom ? ` style="bottom:${cfg.buddyBottom}px"` : ""} aria-label="Buddy${cfg.buddyCount > 0 ? `, čeká ${cfg.buddyCount}` : ""}" aria-expanded="${Boolean(cfg.showBuddy)}">
+            <img src="buddy-avatar.webp" alt="" />
+            ${cfg.buddyCount > 0 ? `<span class="buddy-badge">${cfg.buddyCount}</span>` : ""}
+          </button>
+        `;
         return html;
       }
 
+      // Where the person put Buddy on the window, and whether his chat shows, across states.
+      let buddyAt = null;
+      let buddyOpen = null;
+
+      // Buddy on the window: dragged anywhere inside it (he leans while dragged and lands where he
+      // is put), and a click that was no drag opens his chat.
+      function holdBuddy(stateKey) {
+        const figure = document.querySelector(".buddy-figure");
+        const windowBox = document.querySelector(".app-window");
+        if (!figure || !windowBox) return;
+        const place = () => {
+          if (buddyAt === null) return;
+          figure.style.left = `${buddyAt.left}px`;
+          figure.style.top = `${buddyAt.top}px`;
+          figure.style.right = "auto";
+          figure.style.bottom = "auto";
+        };
+        place();
+        let drag = null;
+        figure.addEventListener("pointerdown", (event) => {
+          const box = figure.getBoundingClientRect();
+          const outer = windowBox.getBoundingClientRect();
+          drag = { id: event.pointerId, x: event.clientX, y: event.clientY, left: box.left - outer.left, top: box.top - outer.top, moved: false };
+          figure.setPointerCapture(event.pointerId);
+        });
+        figure.addEventListener("pointermove", (event) => {
+          if (drag === null || drag.id !== event.pointerId) return;
+          const dx = event.clientX - drag.x;
+          const dy = event.clientY - drag.y;
+          if (!drag.moved && Math.hypot(dx, dy) < 4) return;
+          drag.moved = true;
+          figure.dataset.drag = "";
+          figure.style.setProperty("--buddy-tilt", `${Math.max(-14, Math.min(14, dx / 6))}deg`);
+          const outer = windowBox.getBoundingClientRect();
+          buddyAt = {
+            left: Math.max(8, Math.min(drag.left + dx, outer.width - 58 - 8)),
+            top: Math.max(8, Math.min(drag.top + dy, outer.height - 58 - 8)),
+          };
+          place();
+        });
+        figure.addEventListener("pointerup", (event) => {
+          if (drag === null || drag.id !== event.pointerId) return;
+          const moved = drag.moved;
+          drag = null;
+          delete figure.dataset.drag;
+          if (moved) return;
+          const shown = figure.getAttribute("aria-expanded") === "true";
+          buddyOpen = !shown;
+          renderApp(stateKey);
+        });
+      }
+
       function renderApp(stateKey) {
-        const cfg = STATES[stateKey] || STATES["wide-chat"];
+        const base = STATES[stateKey] || STATES["wide-chat"];
+        // A click on Buddy opens or closes his chat in any state.
+        const cfg = buddyOpen === null ? base : { ...base, showBuddy: buddyOpen };
         const dotClass = cfg.envDot ? `env-trigger__dot--${cfg.envDot}` : "";
         const emptySidebar = cfg.chatMode === "state-empty" || cfg.chatMode === "err-signin";
 
@@ -2703,11 +2838,6 @@
                     ? `<button class="update-pill" type="button">${ICONS.download} 1.0.0-nightly</button>`
                     : ""
                 }
-                <button class="buddy-btn ${cfg.showBuddy ? "buddy-btn--active" : ""}" type="button">
-                  <span class="buddy-avatar">${ICONS.buddy}</span>
-                  <span>Buddy</span>
-                  ${cfg.buddyCount > 0 ? `<span class="buddy-badge">${cfg.buddyCount}</span>` : ""}
-                </button>
                 <button class="panel-toggle" type="button" aria-pressed="${Boolean(cfg.rightPanel)}">
                   ${ICONS.panelRight}
                   <span>Aplikace</span>
@@ -2765,6 +2895,8 @@
           </div>
         `;
 
+        holdBuddy(stateKey);
+
         // Update interactive prototype nav
         const nav = document.getElementById("proto-bar");
         nav.innerHTML = Object.entries(STATES)
@@ -2779,6 +2911,7 @@
             const url = new URL(location.href);
             url.searchParams.set("state", next);
             history.replaceState(null, "", url);
+            buddyOpen = null;
             renderApp(next);
           });
         });

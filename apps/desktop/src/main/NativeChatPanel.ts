@@ -8,6 +8,7 @@ import { LOCAL_ENTRY } from "./LocalScheme.ts";
 import { localViewOptions } from "./MainWindow.ts";
 import { chatViewOptions } from "./NativeChatView.ts";
 import { makePanelRequests } from "./PanelRequests.ts";
+import { takeBubble } from "./StripBubbles.ts";
 import { panelViewOptions } from "./PanelSessions.ts";
 import { unifiedLayout } from "./UnifiedLayout.ts";
 
@@ -23,6 +24,8 @@ const HEIGHT = 820;
 const MIN_WIDTH = 390;
 const MIN_HEIGHT = 420;
 const BACKGROUND = "#111318";
+// The most the top bar's bubble takes over Chat, as the main window's strip (MainWindow.ts).
+const BUBBLE_MAX = 480;
 
 // What the right panel shows: the page and the session it gets.
 interface PanelPage {
@@ -54,6 +57,8 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
   let current = Option.none<{
     readonly window: Electron.BaseWindow;
     readonly layout: () => void;
+    // Keeps the top bar over Chat and the panel, where its bubble opens.
+    readonly raiseTopbar: () => void;
   }>();
   // The right panel's view while it shows, and its openings whose page is being had.
   let panel = Option.none<Electron.WebContentsView>();
@@ -102,19 +107,28 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
     view.setBackgroundColor(BACKGROUND);
     registerIsolatedLocalView(view.webContents);
 
+    // Transparent, so that below its bar Chat shows until the strip label's bubble opens there.
     const topbar = new Electron.WebContentsView(localViewOptions(options.shellPreloadPath));
-    topbar.setBackgroundColor(BACKGROUND);
+    topbar.setBackgroundColor("#00000000");
     registerView(topbar.webContents, "Local");
-    window.contentView.addChildView(topbar);
     window.contentView.addChildView(view);
+    window.contentView.addChildView(topbar);
+    const raiseTopbar = () => window.contentView.addChildView(topbar);
+    let bubble = 0;
     const layout = () => {
-      const bounds = unifiedLayout(window.contentView.getBounds(), Option.isSome(panel));
+      const bounds = unifiedLayout(window.contentView.getBounds(), Option.isSome(panel), bubble);
       topbar.setBounds(bounds.topbar);
       view.setBounds(bounds.chat);
       if (Option.isSome(panel) && bounds.panel !== undefined) panel.value.setBounds(bounds.panel);
     };
     layout();
     window.contentView.on("bounds-changed", layout);
+    // The strip label's bubble asks for its height (StripBubbles.ts): the bar grows over Chat.
+    takeBubble(topbar.webContents, (height) => {
+      bubble = Number.isFinite(height) ? Math.max(0, Math.min(BUBBLE_MAX, Math.round(height))) : 0;
+      raiseTopbar();
+      layout();
+    });
     window.on("closed", () => {
       // The panel's page goes with the window, as Chat and the top bar do.
       const shown = Option.toArray(panel);
@@ -125,7 +139,7 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
       }
       current = Option.none();
     });
-    current = Option.some({ window, layout });
+    current = Option.some({ window, layout, raiseTopbar });
     void topbar.webContents.loadURL(TOPBAR_PAGE);
     view.webContents.once("did-finish-load", () => {
       if (window.isDestroyed()) return;
@@ -166,6 +180,7 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
         registerView(view.webContents, "Lazurio");
         panel = Option.some(view);
         current.value.window.contentView.addChildView(view);
+        current.value.raiseTopbar();
         current.value.layout();
         void view.webContents.loadURL(page.value.address);
       },

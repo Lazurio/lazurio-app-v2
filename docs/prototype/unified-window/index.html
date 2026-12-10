@@ -2033,13 +2033,21 @@
         color: var(--lz-ink-muted);
       }
 
+      /* Agent Desktop before an Environment is open: off, so neither green nor a warning. */
+      .fr-util-off {
+        background: var(--lz-gray-50);
+        color: var(--lz-gray-600);
+        border-color: var(--lz-line);
+      }
+
       /* Buddy's one sentence above his figure on the first screen he appears on. */
       .fr-buddy-say {
         position: absolute;
         right: 22px;
         bottom: 92px;
         z-index: 44;
-        max-width: 260px;
+        /* Narrow enough to stay right of the centered composer in a wide window. */
+        max-width: 196px;
         padding: 10px 12px;
         border: 1px solid var(--lz-line);
         border-radius: var(--lz-radius-md) var(--lz-radius-md) var(--lz-radius-xs) var(--lz-radius-md);
@@ -3329,7 +3337,9 @@
                         ? "sidebar__util-badge--active"
                         : cfg.chatMode === "err-signin"
                           ? "sidebar__util-badge--warn"
-                          : ""
+                          : cfg.sidebarNote
+                            ? "fr-util-off"
+                            : ""
                     }">${
                       cfg.agentWorking
                         ? "Pracuje"

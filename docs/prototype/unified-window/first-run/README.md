@@ -40,6 +40,11 @@ Kliknutí na stránkách přihlášení (e-mail, GitHub, dvoufázové ověření
 - **Stav schválení počítače bez ručního obnovení:** P2 a P5 počítají s tím, že okno se samo ptá (v návrhu každých 15 s). Odkud ten stav okno čte, je otevřené.
 - **Průvodce jako první vlákno Chatu:** dnes je průvodce stránka v Prostředí. Jestli ho Prostředí umí poslat jako první zprávu, nebo zůstane stránkou v pravém panelu, rozhodne kolo s Chatem.
 - **„Zkopírovat zprávu pro Admina“** je nové tlačítko. Kdo je Admin Organizace a kam mu zprávu poslat, dnes okno neví.
+- **Buddyho věta v úzkém okně:** v okně širokém 680 px zakryje bublina pravou část pole pro zprávu, stejně jako sám Buddy na snímku 05. Návrh: věta zmizí po prvním kliknutí nebo psaní. Kam ho přesunout, je otázka vzhledu Buddyho, ne prvního spuštění.
+
+## Ověřeno
+
+Snímky jsou vykreslené v Chromiu (1440×900 @2x, `reducedMotion: reduce`, `cs-CZ`) a žádný se neposouvá do strany (`overflowX=false`). P4 je zkontrolovaný i v šířce 680 px. Snímky 01–14 vykreslené z upraveného `index.html` jsou pixel po pixelu shodné s uloženými PNG, takže se schválené snímky nezměnily.
 
 ## Mimo rozsah
 

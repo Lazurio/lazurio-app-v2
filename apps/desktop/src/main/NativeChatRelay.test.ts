@@ -55,7 +55,7 @@ import {
   type WebSocketTicketUse,
 } from "./NativeChatTransport.ts";
 import type { ChatIpcEvent, ChatIpcFrame } from "./NativeChatView.ts";
-import { NO_KEYSTORE } from "./NodeKeys.ts";
+import type { Keystore } from "./NodeKeys.ts";
 
 const ENV_ID = "00000000-0000-4000-8000-0000000e0001";
 const ENV_ORIGIN = `lazurio-app://${ENV_ID}.env`;
@@ -1108,6 +1108,17 @@ describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252
               connectWebSocketPath: () => makeSocket(),
             };
 
+            const memoryKeystore: Keystore = {
+              available: () => true,
+              backend: () => undefined,
+              seal: (text) => Buffer.from(`sealed:${text}`, "utf8"),
+              open: (sealed) => {
+                const raw = Buffer.from(sealed).toString("utf8");
+                if (!raw.startsWith("sealed:")) throw new Error("corrupt sealed payload");
+                return raw.slice("sealed:".length);
+              },
+            };
+
             const session = yield* makeNativeChatSession({
               auth: {
                 state: SubscriptionRef.get(authRef),
@@ -1116,9 +1127,9 @@ describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252
                 nativeChatPairingToken: Effect.succeed(Redacted.make("pairing-token-1")),
               },
               transport,
-              keystore: NO_KEYSTORE,
+              keystore: memoryKeystore,
               storageDir,
-              allowWithoutKeystore: true,
+              allowWithoutKeystore: false,
               nowMs: Effect.succeed(nowMs),
             });
 

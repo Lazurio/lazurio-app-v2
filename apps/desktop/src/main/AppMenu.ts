@@ -11,6 +11,8 @@ export interface AppMenuActions {
   readonly openAgentDesktop: () => void;
   // Present only when the feature-flagged Native Chat window is enabled.
   readonly openNativeChat?: () => void;
+  // The unified window's right panel, with Native Chat's flag.
+  readonly toggleRightPanel?: () => void;
   readonly reloadPage: () => void;
   // Back and Forward in the page's history (the coordinator's request after the first installation
   // by a person, 2026-11-20): functions at hand before the window gets buttons of its own (#82).
@@ -127,6 +129,9 @@ export const menuTemplate = (options: {
         ...(actions.openNativeChat === undefined
           ? []
           : [{ label: text.nativeChat, click: actions.openNativeChat }]),
+        ...(actions.toggleRightPanel === undefined
+          ? []
+          : [{ label: text.rightPanel, click: actions.toggleRightPanel }]),
         separator,
         {
           label: text.back,

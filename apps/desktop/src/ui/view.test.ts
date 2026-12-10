@@ -10,6 +10,7 @@ describe("viewOf", () => {
       viewOf("?view=agent-desktop-fixtures&state=empty", ""),
       "agent-desktop-fixtures",
     );
+    assert.strictEqual(viewOf("?view=unified-topbar", ""), "unified-topbar");
     assert.strictEqual(viewOf("", "#waiting"), "waiting");
   });
 

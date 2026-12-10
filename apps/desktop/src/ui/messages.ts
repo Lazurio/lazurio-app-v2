@@ -283,6 +283,8 @@ export interface MenuText {
   readonly status: string;
   readonly agentDesktop: string;
   readonly nativeChat: string;
+  // The unified window's right panel, with Native Chat's flag, until its top bar has the toggle.
+  readonly rightPanel: string;
   readonly back: string;
   readonly forward: string;
   readonly reload: string;
@@ -980,6 +982,7 @@ const cs: Text = {
     status: "Stav aplikace",
     agentDesktop: "Agent Desktop…",
     nativeChat: "Chat…",
+    rightPanel: "Pravý panel",
     back: "Zpět",
     forward: "Vpřed",
     reload: "Znovu načíst stránku",
@@ -1474,6 +1477,7 @@ const en: Text = {
     status: "App status",
     agentDesktop: "Agent Desktop…",
     nativeChat: "Chat…",
+    rightPanel: "Right panel",
     back: "Back",
     forward: "Forward",
     reload: "Reload page",

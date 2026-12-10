@@ -3,47 +3,87 @@ import * as Option from "effect/Option";
 
 import * as Electron from "electron";
 
-import { registerIsolatedLocalView } from "./Hardening.ts";
+import { TABS_CHANGED_CHANNEL } from "../shared/bridge.ts";
+
+import { registerIsolatedLocalView, registerView } from "./Hardening.ts";
 import { LOCAL_ENTRY } from "./LocalScheme.ts";
+import { localViewOptions } from "./MainWindow.ts";
 import type { NativeChatRelay } from "./NativeChatRelay.ts";
 import { chatViewOptions } from "./NativeChatView.ts";
+import { makePanelRequests } from "./PanelRequests.ts";
+import { roomView, takeBubble } from "./StripBubbles.ts";
+import { panelViewOptions } from "./PanelSessions.ts";
+import { TOPBAR_HEIGHT, unifiedLayout } from "./UnifiedLayout.ts";
 
-// Dedicated native window for the feature-flagged Lazurio Chat view: pinned strictly to
-// `persist:lazurio-chat` via `chatViewOptions`, isolated from `persist:lazurio-remote` and
-// `defaultSession`, serving the pinned Chat bundle from `dist-chat` with `chat-preload.cjs`.
+// The unified window of Native Chat's flag (round 6, docs/prototype/unified-window): the top bar, a
+// local page with the app's bridge; Chat, pinned to `persist:lazurio-chat` with `chat-preload`; and
+// the right panel the person opens, in its Environment's panel session (PanelSessions.ts) without a
+// preload.
 
 const NATIVE_CHAT_PAGE = LOCAL_ENTRY;
-const WIDTH = 1100;
-const HEIGHT = 740;
+const TOPBAR_PAGE = `${LOCAL_ENTRY}?view=unified-topbar`;
+const WIDTH = 1280;
+const HEIGHT = 820;
 const MIN_WIDTH = 390;
 const MIN_HEIGHT = 420;
 const BACKGROUND = "#111318";
+// The most the top bar's bubble takes over Chat, as the main window's strip (MainWindow.ts).
+const BUBBLE_MAX = 480;
+
+// What the right panel shows: the page and the session it gets.
+interface PanelPage {
+  readonly session: Electron.Session;
+  readonly address: string;
+}
 
 export interface NativeChatPanelOptions {
   readonly preloadPath: string;
+  // The app's own preload, for the top bar.
+  readonly shellPreloadPath: string;
   readonly title: string;
   readonly parent: () => Option.Option<Electron.BaseWindow>;
   readonly relay: Pick<NativeChatRelay, "registerChatView" | "unregisterChatView">;
+  // The page of the Environment the panel opens on, none without one the person may open.
+  readonly panelPage: () => Promise<Option.Option<PanelPage>>;
+  // The panel's page could not be had: the panel stays closed, and the app logs why.
+  readonly panelFailed: (cause: unknown) => void;
 }
 
 export interface NativeChatPanel {
   readonly open: () => void;
   readonly removeMenu: () => void;
   readonly visible: () => boolean;
+  // Opens the right panel beside Chat, or closes it; opens the window first.
+  readonly togglePanel: () => void;
 }
 
 export const make = Effect.fn("NativeChatPanel.make")(function* (options: NativeChatPanelOptions) {
   let current = Option.none<{
     readonly window: Electron.BaseWindow;
+    readonly layout: () => void;
+    // Keeps the top bar over Chat and the panel, where its bubble opens.
+    readonly raiseTopbar: () => void;
     readonly webContentsId: number;
   }>();
+  // The right panel's view while it shows, and its openings whose page is being had.
+  let panel = Option.none<Electron.WebContentsView>();
+  const requests = makePanelRequests();
+  const closePanel = () => {
+    if (Option.isNone(panel)) return;
+    const view = panel.value;
+    panel = Option.none();
+    if (Option.isSome(current) && !current.value.window.isDestroyed()) {
+      current.value.window.contentView.removeChildView(view);
+      current.value.layout();
+    }
+    if (!view.webContents.isDestroyed()) view.webContents.close();
+  };
 
   const close = () => {
+    closePanel();
     if (Option.isSome(current)) {
       options.relay.unregisterChatView(current.value.webContentsId);
-      if (!current.value.window.isDestroyed()) {
-        current.value.window.destroy();
-      }
+      if (!current.value.window.isDestroyed()) current.value.window.destroy();
     }
     current = Option.none();
   };
@@ -80,19 +120,56 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
     };
     view.webContents.once("destroyed", unregister);
 
+    // Transparent, so that below its bar Chat shows until the strip label's bubble opens there.
+    const topbar = new Electron.WebContentsView(localViewOptions(options.shellPreloadPath));
+    topbar.setBackgroundColor("#00000000");
+    registerView(topbar.webContents, "Local");
     window.contentView.addChildView(view);
+    window.contentView.addChildView(topbar);
+    const raiseTopbar = () => window.contentView.addChildView(topbar);
+    let bubble = 0;
     const layout = () => {
-      const { width, height } = window.contentView.getBounds();
-      view.setBounds({ x: 0, y: 0, width, height });
+      const bounds = unifiedLayout(window.contentView.getBounds(), Option.isSome(panel), bubble);
+      topbar.setBounds(bounds.topbar);
+      view.setBounds(bounds.chat);
+      if (Option.isSome(panel) && bounds.panel !== undefined) panel.value.setBounds(bounds.panel);
     };
     layout();
     window.contentView.on("bounds-changed", layout);
+    // The strip label's bubble asks for its height and learns its room (StripBubbles.ts): the bar
+    // grows over Chat, never past the window, and the bubble scrolls within its room.
+    const room = () => Math.max(0, window.contentView.getBounds().height - TOPBAR_HEIGHT);
+    let roomSaid = -1;
+    const sayRoom = () => {
+      const now = room();
+      if (now === roomSaid || topbar.webContents.isDestroyed()) return;
+      roomSaid = now;
+      topbar.webContents.send(TABS_CHANGED_CHANNEL, roomView(now));
+    };
+    takeBubble(topbar.webContents, {
+      resize: (height) => {
+        bubble = Number.isFinite(height)
+          ? Math.max(0, Math.min(BUBBLE_MAX, Math.round(height)))
+          : 0;
+        raiseTopbar();
+        layout();
+      },
+      room,
+    });
+    window.contentView.on("bounds-changed", sayRoom);
     window.on("closed", () => {
       unregister();
-      if (!view.webContents.isDestroyed()) view.webContents.close();
+      // The panel's page goes with the window, as Chat and the top bar do.
+      const shown = Option.toArray(panel);
+      panel = Option.none();
+      requests.reset();
+      for (const each of [view, topbar, ...shown]) {
+        if (!each.webContents.isDestroyed()) each.webContents.close();
+      }
       current = Option.none();
     });
-    current = Option.some({ window, webContentsId });
+    current = Option.some({ window, layout, raiseTopbar, webContentsId });
+    void topbar.webContents.loadURL(TOPBAR_PAGE);
     view.webContents.once("did-finish-load", () => {
       if (window.isDestroyed()) return;
       window.show();
@@ -113,5 +190,35 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
     current.value.window.isVisible() &&
     !current.value.window.isMinimized();
 
-  return { open, removeMenu, visible } satisfies NativeChatPanel;
+  // A page of Lazurio in the panel session of its Environment, over Chat's right side when the
+  // window is narrow (UnifiedLayout.ts); a second toggle closes it.
+  const togglePanel: NativeChatPanel["togglePanel"] = () => {
+    if (Option.isSome(panel)) return closePanel();
+    // A toggle while the page is being had calls the opening off (PanelRequests.ts).
+    const id = requests.toggle();
+    if (id === undefined) return;
+    open();
+    void options.panelPage().then(
+      (page) => {
+        if (!requests.settle(id)) return;
+        if (Option.isNone(page) || Option.isNone(current) || current.value.window.isDestroyed())
+          return;
+        if (Option.isSome(panel)) return;
+        const view = new Electron.WebContentsView(panelViewOptions(page.value.session));
+        view.setBackgroundColor(BACKGROUND);
+        registerView(view.webContents, "Lazurio");
+        panel = Option.some(view);
+        current.value.window.contentView.addChildView(view);
+        current.value.raiseTopbar();
+        current.value.layout();
+        void view.webContents.loadURL(page.value.address);
+      },
+      (cause: unknown) => {
+        requests.fail(id);
+        options.panelFailed(cause);
+      },
+    );
+  };
+
+  return { open, removeMenu, visible, togglePanel } satisfies NativeChatPanel;
 });

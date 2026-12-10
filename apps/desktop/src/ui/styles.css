@@ -1526,3 +1526,18 @@ body:has(.tabs) {
   color: var(--muted);
   font-size: 13px;
 }
+
+/* The unified window's top bar (UnifiedTopBar.tsx): as the prototype's, 46 px with Lazurio's name
+   on the left and the strip's label at the right (docs/prototype/unified-window). */
+.unified-topbar {
+  height: 46px;
+  padding: 0 12px 0 14px;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.unified-topbar__brand {
+  flex: none;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}

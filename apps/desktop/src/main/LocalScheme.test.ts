@@ -64,7 +64,8 @@ describe("LocalScheme", () => {
               "script-src 'self' 'wasm-unsafe-eval' 'sha256-kQQukOWY52YTDT9vVm/Fa2ynB5Tblvn2R/MIUVyyt+Y=' 'sha256-x5+4NvzyVMgn7/N/JAsse02vaxf3BFR+Lxrb8Mez7Do='",
             );
             assert.notInclude(expectedCsp, "script-src 'self' 'unsafe-inline'");
-            assert.include(expectedCsp, "connect-src 'self'");
+            assert.notInclude(expectedCsp, "script-src 'self' lazurio-app:");
+            assert.include(expectedCsp, "connect-src 'self' lazurio-app:");
             assert.notInclude(expectedCsp, "https:");
             assert.notInclude(expectedCsp, "wss:");
             assert.include(yield* Effect.promise(() => rootResp.text()), "Lazurio Chat");

@@ -6,8 +6,8 @@ import * as Electron from "electron";
 import { registerIsolatedLocalView, registerView } from "./Hardening.ts";
 import { LOCAL_ENTRY } from "./LocalScheme.ts";
 import { localViewOptions } from "./MainWindow.ts";
-import { chatViewOptions, type NativeChatBridge } from "./NativeChatView.ts";
 import { FRAME_COLOR, FRAME_WIDTH } from "./EnvironmentFrame.ts";
+import { chatViewOptions } from "./NativeChatView.ts";
 import { makePanelRequests } from "./PanelRequests.ts";
 import { panelViewOptions } from "./PanelSessions.ts";
 import { unifiedLayout } from "./UnifiedLayout.ts";
@@ -37,7 +37,6 @@ export interface NativeChatPanelOptions {
   readonly shellPreloadPath: string;
   readonly title: string;
   readonly parent: () => Option.Option<Electron.BaseWindow>;
-  readonly bridge: NativeChatBridge;
   // The page of the Environment the panel opens on, none without one the person may open.
   readonly panelPage: () => Promise<Option.Option<PanelPage>>;
   // The panel's page could not be had: the panel stays closed, and the app logs why.
@@ -62,7 +61,6 @@ export interface NativeChatPanel {
 export const make = Effect.fn("NativeChatPanel.make")(function* (options: NativeChatPanelOptions) {
   let current = Option.none<{
     readonly window: Electron.BaseWindow;
-    readonly webContentsId: number;
     readonly layout: () => void;
   }>();
   // The right panel's view while it shows, and its openings whose page is being had.
@@ -86,7 +84,6 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
   const close = () => {
     closePanel();
     if (Option.isSome(current)) {
-      options.bridge.unregisterChatView(current.value.webContentsId);
       if (!current.value.window.isDestroyed()) current.value.window.destroy();
     }
     current = Option.none();
@@ -116,13 +113,6 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
     const view = new Electron.WebContentsView(chatViewOptions(options.preloadPath));
     view.setBackgroundColor(BACKGROUND);
     registerIsolatedLocalView(view.webContents);
-    const webContentsId = view.webContents.id;
-    options.bridge.registerChatView(webContentsId);
-
-    const unregister = () => {
-      options.bridge.unregisterChatView(webContentsId);
-    };
-    view.webContents.once("destroyed", unregister);
 
     const topbar = new Electron.WebContentsView(localViewOptions(options.shellPreloadPath));
     topbar.setBackgroundColor(BACKGROUND);
@@ -143,7 +133,6 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
     layout();
     window.contentView.on("bounds-changed", layout);
     window.on("closed", () => {
-      unregister();
       // The panel's page goes with the window, as Chat and the top bar do.
       const shown = Option.toArray(panel);
       panel = Option.none();
@@ -153,7 +142,7 @@ export const make = Effect.fn("NativeChatPanel.make")(function* (options: Native
       }
       current = Option.none();
     });
-    current = Option.some({ window, webContentsId, layout });
+    current = Option.some({ window, layout });
     void topbar.webContents.loadURL(TOPBAR_PAGE);
     view.webContents.once("did-finish-load", () => {
       if (window.isDestroyed()) return;

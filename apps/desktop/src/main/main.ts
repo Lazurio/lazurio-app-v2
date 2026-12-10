@@ -1612,9 +1612,9 @@ const program = Effect.gen(function* () {
   // Only the app's local windows see Agent Desktop's state and may press Stop (DeviceIpc.ts).
   yield* DeviceIpc.serve(deviceControls);
   // Feature-flagged Native Chat (default off): only when LAZURIO_APP_NATIVE_CHAT=true does the app
-  // harden persist:lazurio-chat, build the known-Environments catalog, start the session manager,
-  // register the 5 IPC channels, and open the isolated Native Chat panel. Without the flag, zero
-  // partition/IPC/UI side effects occur.
+  // harden persist:lazurio-chat, serve the pinned Chat bundle, build the known-Environments
+  // catalog, start the session manager, and open the isolated Native Chat panel. Without the flag,
+  // zero partition/IPC/UI side effects occur.
   const chatCatalogNamedOrigins = new Set<string>();
   if (nativeChatEnabled) {
     const chatBundleLockText = yield* fileSystem.readFileString(
@@ -1634,16 +1634,12 @@ const program = Effect.gen(function* () {
     );
     chatCatalog = Option.some(catalog);
     const chatTransport = NativeChatTransport.makeTransport({ proxyFor: tailnets.proxyFor });
-    const chatManager = yield* NativeChatSession.make({
+    yield* NativeChatSession.make({
       auth,
       transport: chatTransport,
       keystore,
       storageDir: path.join(Electron.app.getPath("userData"), "native-chat"),
       allowWithoutKeystore: !Electron.app.isPackaged,
-    });
-    const chatBridge = yield* NativeChatView.serveNativeChatBridge({
-      session: chatManager,
-      catalog,
     });
     // The unified window's top bar and the main process: the switcher and the right panel.
     const shellBridge = yield* Option.match(environmentSwitcher, {
@@ -1668,7 +1664,6 @@ const program = Effect.gen(function* () {
         shellPreloadPath: path.join(appPath, "dist-electron", "preload.cjs"),
         title: messages[localeOf(Electron.app.getLocale())].nativeChat.title,
         parent: () => mainWindow,
-        bridge: chatBridge,
         // The Launchpad of the Environment the switcher picked, else of the catalog's first.
         panelPage: () =>
           Effect.runPromiseWith(panelServices)(

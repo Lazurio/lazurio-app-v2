@@ -20,7 +20,10 @@ afterEach(async () => {
   userData = undefined;
 });
 
-const launch = (record: Readonly<Record<string, unknown>>) => {
+const launch = (
+  record: Readonly<Record<string, unknown>>,
+  others: ReadonlyArray<Readonly<Record<string, unknown>>> = [],
+) => {
   userData = temporaryUserData();
   const env = { ...process.env };
   delete env["ELECTRON_RUN_AS_NODE"];
@@ -39,6 +42,7 @@ const launch = (record: Readonly<Record<string, unknown>>) => {
           state: "active",
           ...record,
         },
+        ...others,
       ]),
     },
   });
@@ -105,5 +109,37 @@ describe("the unified window's 0248 frame", () => {
     assert.strictEqual(seen.topbar.x, 0);
     assert.strictEqual(seen.topbar.y, 0);
     assert.isNull(seen.label);
+  });
+
+  it("follows the switcher's choice in a window already open", async () => {
+    app = await launch({ kind: "work", baseHost: "work-07.example.lazurio.io" }, [
+      {
+        id: "00000000-0000-4000-8000-0000000e0002",
+        kind: "team",
+        baseHost: "team-01.example.lazurio.io",
+        apps: ["launchpad", "t3code"],
+        state: "active",
+      },
+    ]);
+    // The person's own Work Environment first: no frame.
+    assert.strictEqual((await framed(app, false)).topbar.x, 0);
+    // Domů lists Work, then Team: the top bar opens the switcher, moves to Team and chooses it.
+    await app.evaluate(async ({ webContents }) => {
+      const bar = webContents
+        .getAllWebContents()
+        .find((each) => each.getURL().includes("view=unified-topbar"));
+      await bar?.executeJavaScript(
+        `(async () => {
+          await window.lazurio.shell.command({ _tag: "SwitcherToggle" });
+          await window.lazurio.shell.command({ _tag: "SwitcherMove", by: 1 });
+          await window.lazurio.shell.command({ _tag: "SwitcherChoose" });
+        })()`,
+        true,
+      );
+    });
+    const seen = await framed(app, true);
+    assert.strictEqual(seen.background, "#3e63dd");
+    assert.strictEqual(seen.topbar.x, 3);
+    assert.match(seen.label ?? "", /^(Shared|Sdílené)·/u);
   });
 });

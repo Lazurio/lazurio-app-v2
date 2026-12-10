@@ -85,10 +85,7 @@ const withPolicy = (response: Response, policy: string = CONTENT_SECURITY_POLICY
 };
 
 // Pages the app serves only to its end-to-end tests: panel sample states.
-const FIXTURE_VIEWS: ReadonlySet<string> = new Set([
-  "agent-desktop-fixtures",
-  "native-chat-fixtures",
-]);
+const FIXTURE_VIEWS: ReadonlySet<string> = new Set(["agent-desktop-fixtures"]);
 
 export const serveAsset = Effect.fn("LocalScheme.serveAsset")(function* (
   request: Request,

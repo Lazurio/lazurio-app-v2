@@ -1,6 +1,6 @@
 {
   "name": "@lazurio/app-desktop",
-  "version": "0.1.15",
+  "version": "1.0.0",
   "private": true,
   "description": "Lazurio App: unified desktop app with built-in tailnet and Agent Desktop helpers",
   "license": "Elastic-2.0",

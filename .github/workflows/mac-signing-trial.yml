@@ -24,7 +24,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  TRIAL_VERSION: 0.1.8-trial.1
+  TRIAL_VERSION: 1.0.0-trial.1
   TRIAL_NAME: Lazurio App
 
 jobs:

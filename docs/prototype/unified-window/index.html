@@ -1856,6 +1856,203 @@
       }
 
       /* =====================================================================
+       * First run (proposal for v2#5, screens in first-run/): the way from the sign-in to the
+       * Environment and its guide. Only new classes; the approved screens 01-14 do not use them.
+       * ===================================================================== */
+      .fr-progress {
+        margin: 0;
+        padding: 0;
+        list-style: none;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        font-size: 13.5px;
+        color: var(--lz-gray-700);
+      }
+
+      .fr-progress li {
+        display: grid;
+        grid-template-columns: 22px minmax(0, 1fr) auto;
+        align-items: start;
+        gap: 10px;
+      }
+
+      .fr-progress__mark {
+        display: grid;
+        place-items: center;
+        width: 22px;
+        height: 22px;
+        border-radius: 50%;
+        border: 1px solid var(--lz-line);
+        background: var(--lz-surface);
+        color: var(--lz-gray-500);
+        font-size: 11.5px;
+        font-weight: 600;
+        font-variant-numeric: tabular-nums;
+      }
+
+      .fr-progress__mark--done {
+        border-color: var(--lz-success-border);
+        background: var(--lz-success-bg);
+        color: var(--lz-success);
+      }
+
+      .fr-progress__mark--now {
+        border-color: var(--lz-ink);
+        background: var(--lz-ink);
+        color: var(--lz-white);
+      }
+
+      .fr-progress__mark--wait {
+        border-color: var(--lz-warning-border);
+        background: var(--lz-warning-bg);
+        color: var(--lz-warning);
+      }
+
+      .fr-progress__text {
+        min-width: 0;
+        white-space: normal;
+        line-height: 1.45;
+      }
+
+      .fr-progress__text strong {
+        color: var(--lz-ink);
+        font-weight: 600;
+      }
+
+      .fr-progress__sub {
+        display: block;
+        color: var(--lz-ink-muted);
+        font-size: 12.5px;
+      }
+
+      .fr-progress__state {
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--lz-ink-muted);
+        white-space: nowrap;
+      }
+
+      .fr-note {
+        margin: 0;
+        font-size: 12.5px;
+        line-height: 1.5;
+        color: var(--lz-ink-muted);
+        white-space: normal;
+        text-wrap: pretty;
+      }
+
+      .fr-choices {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+
+      .fr-choice {
+        display: grid;
+        grid-template-columns: 10px minmax(0, 1fr) auto;
+        align-items: center;
+        gap: 12px;
+        width: 100%;
+        padding: 12px 14px;
+        border: 1px solid var(--lz-line);
+        border-radius: var(--lz-radius-sm);
+        background: var(--lz-surface);
+        color: var(--lz-ink);
+        text-align: left;
+        font: inherit;
+        transition: border-color 150ms ease, background-color 150ms ease;
+      }
+
+      @media (hover: hover) and (pointer: fine) {
+        .fr-choice:hover {
+          border-color: var(--lz-gray-400);
+          background: var(--lz-paper);
+        }
+      }
+
+      .fr-choice:focus-visible {
+        outline: 2px solid var(--lz-accent);
+        outline-offset: 2px;
+      }
+
+      .fr-choice--suggested {
+        border-color: var(--lz-ink);
+      }
+
+      .fr-choice__main {
+        min-width: 0;
+        white-space: normal;
+      }
+
+      .fr-choice__name {
+        display: block;
+        font-size: 14px;
+        font-weight: 600;
+        overflow-wrap: anywhere;
+      }
+
+      .fr-choice__sub {
+        display: block;
+        margin-top: 2px;
+        font-size: 12.5px;
+        color: var(--lz-ink-muted);
+        overflow-wrap: anywhere;
+      }
+
+      .fr-guide {
+        margin: 6px 0 0;
+        padding: 0;
+        list-style: none;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+
+      .fr-guide li {
+        display: grid;
+        grid-template-columns: 22px minmax(0, 1fr) auto;
+        align-items: center;
+        gap: 10px;
+        padding: 10px 12px;
+        border: 1px solid var(--lz-line-faint);
+        border-radius: var(--lz-radius-sm);
+        background: var(--lz-paper);
+        white-space: normal;
+      }
+
+      .fr-guide__text {
+        min-width: 0;
+        font-size: 13.5px;
+        line-height: 1.45;
+      }
+
+      .fr-guide__text span {
+        display: block;
+        font-size: 12.5px;
+        color: var(--lz-ink-muted);
+      }
+
+      /* Buddy's one sentence above his figure on the first screen he appears on. */
+      .fr-buddy-say {
+        position: absolute;
+        right: 22px;
+        bottom: 92px;
+        z-index: 44;
+        max-width: 260px;
+        padding: 10px 12px;
+        border: 1px solid var(--lz-line);
+        border-radius: var(--lz-radius-md) var(--lz-radius-md) var(--lz-radius-xs) var(--lz-radius-md);
+        background: var(--lz-surface);
+        box-shadow: var(--lz-shadow-float);
+        color: var(--lz-ink);
+        font-size: 13px;
+        line-height: 1.45;
+        white-space: normal;
+        text-wrap: pretty;
+      }
+
+      /* =====================================================================
        * Narrow Window Adaptation (<= 760px: sidebar collapses cleanly, zero clip)
        * ===================================================================== */
       @media (max-width: 780px) {
@@ -2121,6 +2318,84 @@
           updateReady: false,
           chatMode: "state-approval",
         },
+        // First run, a proposal for v2#5 (first-run/README.md). Each screen is one step of the way
+        // from a new install to the Environment's guide; the screens 01-14 above stay as approved.
+        "fr-signin": {
+          label: "P1 První spuštění · přihlášení",
+          envLabel: "Nepřihlášeno",
+          envDot: "warn",
+          frame: "none",
+          rightPanel: null,
+          showSwitcher: false,
+          showBuddy: false,
+          buddyCount: 0,
+          agentWorking: false,
+          updateReady: false,
+          chatMode: "fr-signin",
+          signedOut: true,
+          noBuddy: true,
+          sidebarNote: "Po přihlášení se tu objeví vaše Prostředí a jejich vlákna.",
+        },
+        "fr-device": {
+          label: "P2 První spuštění · schválení počítače",
+          envLabel: "Ukázková Organizace",
+          envDot: "warn",
+          frame: "none",
+          rightPanel: null,
+          showSwitcher: false,
+          showBuddy: false,
+          buddyCount: 0,
+          agentWorking: false,
+          updateReady: false,
+          chatMode: "fr-device",
+          noBuddy: true,
+          sidebarNote: "Vaše Prostředí se tu objeví, jakmile Admin Organizace schválí tento počítač.",
+        },
+        "fr-choose": {
+          label: "P3 První spuštění · víc Prostředí",
+          envLabel: "Domů",
+          envDot: "",
+          frame: "none",
+          rightPanel: null,
+          showSwitcher: false,
+          showBuddy: false,
+          buddyCount: 0,
+          agentWorking: false,
+          updateReady: false,
+          chatMode: "fr-choose",
+          noBuddy: true,
+          sidebarNote: "Až si vyberete, ukážou se tu vlákna všech vašich Prostředí.",
+        },
+        "fr-guide": {
+          label: "P4 První spuštění · průvodce Prostředí",
+          envLabel: "Pracovní Prostředí · Ukázková Organizace",
+          envDot: "",
+          frame: "none",
+          rightPanel: null,
+          showSwitcher: false,
+          showBuddy: false,
+          buddyCount: 0,
+          agentWorking: false,
+          updateReady: false,
+          chatMode: "fr-guide",
+          buddySays: "Jsem Buddy, váš pomocník v Lazuriu. Klikněte na mě, kdykoli nebudete vědět kudy kam.",
+          sidebarHtml: "guide",
+        },
+        "fr-empty": {
+          label: "P5 První spuštění · zatím žádné Prostředí",
+          envLabel: "Ukázková Organizace",
+          envDot: "",
+          frame: "none",
+          rightPanel: null,
+          showSwitcher: false,
+          showBuddy: false,
+          buddyCount: 0,
+          agentWorking: false,
+          updateReady: false,
+          chatMode: "fr-empty",
+          noBuddy: true,
+          sidebarNote: "Vaše Prostředí se tu objeví, jakmile vám ho Admin Organizace přidělí.",
+        },
       };
 
       function renderRightPanel(cfg) {
@@ -2306,7 +2581,173 @@
         `;
       }
 
+      // First run (v2#5): the three steps, each "done", "now", "wait" or "next".
+      function frProgress(steps) {
+        const marks = { done: "✓", now: "", wait: "", next: "" };
+        return `
+          <ol class="fr-progress">
+            ${steps
+              .map(
+                (step, index) => `
+              <li>
+                <span class="fr-progress__mark fr-progress__mark--${step.state}">${step.state === "done" ? marks.done : step.state === "wait" ? ICONS.clock : index + 1}</span>
+                <span class="fr-progress__text"><strong>${step.name}</strong><span class="fr-progress__sub">${step.sub}</span></span>
+                <span class="fr-progress__state">${step.tag || ""}</span>
+              </li>`,
+              )
+              .join("")}
+          </ol>
+        `;
+      }
+
+      function renderFirstRun(cfg) {
+        const account = { name: "Účet Lazurio", sub: "bob@ukazkova.cz", state: "done", tag: "Hotovo" };
+        if (cfg.chatMode === "fr-signin") {
+          return `
+            <div class="state-stage">
+              <section class="state-card">
+                <span class="state-badge state-badge--info">${ICONS.key} Krok 1 ze 3 · Účet Lazurio</span>
+                <h1>Přihlaste se do Lazuria</h1>
+                <p>Jedno přihlášení otevře celou aplikaci: Chat, vaše Prostředí i Aplikace Organizace. Stránka pro přihlášení se otevře přímo v tomto okně.</p>
+                ${frProgress([
+                  { name: "Účet Lazurio", sub: "Teď · e-mailem nebo účtem GitHub", state: "now" },
+                  { name: "Schválení tohoto počítače", sub: "Jen poprvé · udělá Admin Organizace", state: "next" },
+                  { name: "Vaše Prostředí a jeho průvodce", sub: "Otevře se samo", state: "next" },
+                ])}
+                <div class="state-actions">
+                  <button class="btn-black" type="button">Přihlásit se</button>
+                  <button class="btn-outline" type="button">Přihlásit se v jiném prohlížeči</button>
+                </div>
+                <p class="fr-note">Dál už okno o žádné přihlášení do Lazuria nežádá. Účet AI připojíte až v průvodci Prostředí a stránka poskytovatele AI to řekne sama.</p>
+              </section>
+            </div>
+          `;
+        }
+        if (cfg.chatMode === "fr-device") {
+          return `
+            <div class="state-stage">
+              <section class="state-card state-card--warning" role="status">
+                <span class="state-badge state-badge--warning">${ICONS.clock} Krok 2 ze 3 · Schválení počítače</span>
+                <h1>Čeká se, až Admin Organizace schválí tento počítač</h1>
+                <p>Počítač <strong>macbook-bob</strong> se jednou musí schválit v Organizaci <strong>Ukázková Organizace</strong>. Nemusíte nic dělat: okno to pozná samo a otevře vaše Prostředí.</p>
+                ${frProgress([
+                  account,
+                  { name: "Schválení tohoto počítače", sub: "Schvaluje Admin Organizace v Přehledu Organizace", state: "wait", tag: "Čeká" },
+                  { name: "Vaše Prostředí a jeho průvodce", sub: "Otevře se samo po schválení", state: "next" },
+                ])}
+                <div class="state-actions">
+                  <button class="btn-outline" type="button">Zkopírovat zprávu pro Admina</button>
+                  <button class="btn-outline" type="button">Zkontrolovat hned</button>
+                </div>
+                <p class="fr-note">Okno se ptá samo každých 15 s. Můžete ho zavřít, schválení počká a po dalším spuštění pokračujete tady.</p>
+              </section>
+            </div>
+          `;
+        }
+        if (cfg.chatMode === "fr-choose") {
+          return `
+            <div class="state-stage">
+              <section class="state-card">
+                <span class="state-badge state-badge--info">${ICONS.apps} Krok 3 ze 3 · Prostředí</span>
+                <h1>Kde chcete začít?</h1>
+                <p>Organizace vám přidělila tři Prostředí. Vyberte jedno a otevře se s průvodcem prvních kroků. Mezi Prostředími pak přepínáte vlevo nahoře (⌘⇧E).</p>
+                <div class="fr-choices">
+                  <button class="fr-choice fr-choice--suggested" type="button">
+                    <span class="env-trigger__dot"></span>
+                    <span class="fr-choice__main"><span class="fr-choice__name">Pracovní Prostředí</span><span class="fr-choice__sub">Ukázková Organizace · přiřazené vám · doporučeno na začátek</span></span>
+                    <span class="fr-progress__state">Otevřít</span>
+                  </button>
+                  <button class="fr-choice" type="button">
+                    <span class="env-trigger__dot"></span>
+                    <span class="fr-choice__main"><span class="fr-choice__name">Osobní Prostředí</span><span class="fr-choice__sub">Jen vaše · tady pracuje Buddy</span></span>
+                    <span class="fr-progress__state">Otevřít</span>
+                  </button>
+                  <button class="fr-choice" type="button">
+                    <span class="env-trigger__dot env-trigger__dot--shared"></span>
+                    <span class="fr-choice__main"><span class="fr-choice__name">Týmové Prostředí</span><span class="fr-choice__sub">Ukázková Organizace · sdílené týmem, okno v modrém rámu</span></span>
+                    <span class="fr-progress__state">Otevřít</span>
+                  </button>
+                </div>
+              </section>
+            </div>
+          `;
+        }
+        if (cfg.chatMode === "fr-empty") {
+          return `
+            <div class="state-stage">
+              <section class="state-card" role="status">
+                <span class="state-badge state-badge--muted">${ICONS.apps} Krok 3 ze 3 · Prostředí</span>
+                <h1>Zatím vám nikdo nepřidělil Prostředí</h1>
+                <p>Přihlášení i schválení počítače jsou hotové. Prostředí přiděluje Admin Organizace <strong>Ukázková Organizace</strong>. Jakmile to udělá, okno ho samo otevře i s průvodcem.</p>
+                ${frProgress([
+                  account,
+                  { name: "Schválení tohoto počítače", sub: "macbook-bob", state: "done", tag: "Hotovo" },
+                  { name: "Přidělení Prostředí", sub: "Udělá Admin Organizace", state: "wait", tag: "Čeká" },
+                ])}
+                <div class="state-actions">
+                  <button class="btn-outline" type="button">Zkopírovat zprávu pro Admina</button>
+                  <button class="btn-outline" type="button">Otevřít Přehled Organizace</button>
+                </div>
+              </section>
+            </div>
+          `;
+        }
+        // fr-guide: the Environment opens straight into its guide, as the first thread in Chat.
+        return `
+          <header class="chat-header">
+            <div class="chat-header__left">
+              <h1 class="chat-header__title">Začínáme v Pracovním Prostředí</h1>
+              <span class="context-chip"><span class="context-chip__text">Pracovní Prostředí · Ukázková Organizace</span></span>
+            </div>
+          </header>
+          <div class="chat-messages">
+            <div class="chat-column">
+              <div class="msg-agent">
+                <div class="msg-agent__meta">
+                  <span><strong>Průvodce</strong> · Pracovní Prostředí · Ukázková Organizace</span>
+                </div>
+                <p>Vítejte v Pracovním Prostředí Ukázkové Organizace. Zbývají tři kroky a můžete zadat první úkol:</p>
+                <ol class="fr-guide">
+                  <li>
+                    <span class="fr-progress__mark fr-progress__mark--done">✓</span>
+                    <span class="fr-guide__text">Přihlášení a schválení počítače<span>Hotovo</span></span>
+                    <span></span>
+                  </li>
+                  <li>
+                    <span class="fr-progress__mark fr-progress__mark--now">2</span>
+                    <span class="fr-guide__text">Připojte svůj účet AI<span>Agenti tu pracují pod vaším účtem AI. Otevře se stránka poskytovatele AI, ne Lazuria.</span></span>
+                    <button class="btn-black btn-black--sm" type="button">Připojit AI</button>
+                  </li>
+                  <li>
+                    <span class="fr-progress__mark">3</span>
+                    <span class="fr-guide__text">Podívejte se, co Prostředí umí<span>Aplikace a moduly Organizace jsou v pravém panelu.</span></span>
+                    <button class="btn-outline btn-black--sm" type="button">${ICONS.panelRight} Aplikace</button>
+                  </li>
+                  <li>
+                    <span class="fr-progress__mark">4</span>
+                    <span class="fr-guide__text">Zadejte první úkol<span>Třeba: „Co je v tomto Prostředí nového?“</span></span>
+                    <span></span>
+                  </li>
+                </ol>
+              </div>
+            </div>
+          </div>
+          <div class="composer-wrap">
+            <div class="composer">
+              <div class="composer__input">Napište zprávu nebo pokyn pro agenta…</div>
+              <div class="composer__bar">
+                <div class="composer__left">
+                  <span class="composer__pill">Profil: Vyvážený</span>
+                </div>
+                <button class="btn-black btn-black--sm" type="button">${ICONS.send} Odeslat</button>
+              </div>
+            </div>
+          </div>
+        `;
+      }
+
       function renderChatCenter(cfg) {
+        if (cfg.chatMode.startsWith("fr-")) return renderFirstRun(cfg);
         if (cfg.chatMode === "err-signin") {
           return `
             <div class="state-stage">
@@ -2635,6 +3076,12 @@
             </section>
           `;
         }
+        // First run (v2#5): Buddy works in the person's own Environment, so he appears only once
+        // an Environment is open, and says one sentence the first time.
+        if (cfg.noBuddy) return html;
+        if (cfg.buddySays && !cfg.showBuddy) {
+          html += `<div class="fr-buddy-say" role="status">${cfg.buddySays}</div>`;
+        }
         // Buddy stands on the window in every state; the person drags him anywhere on it.
         html += `
           <button class="buddy-figure" type="button"${cfg.buddyBottom ? ` style="bottom:${cfg.buddyBottom}px"` : ""} aria-label="Buddy${cfg.buddyCount > 0 ? `, čeká ${cfg.buddyCount}` : ""}" aria-expanded="${Boolean(cfg.showBuddy)}">
@@ -2730,7 +3177,20 @@
               ? `<button class="sidebar__back sidebar__back--shared" type="button">← Zpět do Domů (všechna Prostředí)</button>`
               : "";
 
-        const sidebarThreads = emptySidebar
+        const sidebarThreads = cfg.sidebarNote
+          ? `<div style="padding:14px 8px;font-size:12.5px;color:var(--lz-ink-muted);white-space:normal;">${cfg.sidebarNote}</div>`
+          : cfg.sidebarHtml === "guide"
+            ? `
+            <div class="env-group">
+              <div class="env-group__head">
+                <span class="env-group__title"><span class="env-group__dot"></span><span>Pracovní · Ukázková Org.</span></span>
+              </div>
+              <ul class="thread-list">
+                <li class="thread-row thread-row--active"><span class="thread-row__title">Začínáme</span><span class="thread-row__time">teď</span></li>
+              </ul>
+            </div>
+          `
+            : emptySidebar
           ? `<div style="padding:14px 8px;font-size:12.5px;color:var(--lz-ink-muted);">Po přihlášení a připojení Prostředí se zde zobrazí vaše vlákna z Osobního, Pracovního a Týmového Prostředí.</div>`
           : cfg.chatMode === "other"
             ? `
@@ -2875,16 +3335,28 @@
                         ? "Pracuje"
                         : cfg.chatMode === "err-signin"
                           ? "Odhlášeno"
-                          : "Připraveno"
+                          : cfg.sidebarNote
+                            ? "Vypnuto"
+                            : "Připraveno"
                     }</span>
                   </div>
-                  <div class="account-row">
+                  ${
+                    cfg.signedOut
+                      ? `<div class="account-row">
+                    <span class="account-avatar">?</span>
+                    <div class="account-meta">
+                      <div class="account-name">Nepřihlášeno</div>
+                      <div class="account-mail">Účet Lazurio</div>
+                    </div>
+                  </div>`
+                      : `<div class="account-row">
                     <span class="account-avatar">BN</span>
                     <div class="account-meta">
                       <div class="account-name">Bob Novák</div>
                       <div class="account-mail">bob@ukazkova.cz</div>
                     </div>
-                  </div>
+                  </div>`
+                  }
                 </div>
               </aside>
 

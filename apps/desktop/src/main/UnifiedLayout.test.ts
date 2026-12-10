@@ -1,0 +1,69 @@
+import { assert, describe, it } from "@effect/vitest";
+
+import { NARROW_BREAKPOINT, PANEL_WIDTH, TOPBAR_HEIGHT, unifiedLayout } from "./UnifiedLayout.ts";
+
+describe("the unified window's layout", () => {
+  it("puts the top bar across the window and Chat below it while the panel is closed", () => {
+    assert.deepStrictEqual(unifiedLayout({ width: 1440, height: 900 }, false), {
+      topbar: { x: 0, y: 0, width: 1440, height: TOPBAR_HEIGHT },
+      chat: { x: 0, y: TOPBAR_HEIGHT, width: 1440, height: 900 - TOPBAR_HEIGHT },
+      panel: undefined,
+    });
+  });
+
+  it("puts the panel beside Chat in a wide window", () => {
+    const layout = unifiedLayout({ width: 1440, height: 900 }, true);
+    assert.deepStrictEqual(layout.chat, {
+      x: 0,
+      y: TOPBAR_HEIGHT,
+      width: 1440 - PANEL_WIDTH,
+      height: 900 - TOPBAR_HEIGHT,
+    });
+    assert.deepStrictEqual(layout.panel, {
+      x: 1440 - PANEL_WIDTH,
+      y: TOPBAR_HEIGHT,
+      width: PANEL_WIDTH,
+      height: 900 - TOPBAR_HEIGHT,
+    });
+  });
+
+  it.each([
+    { case: "at the breakpoint", width: NARROW_BREAKPOINT, panel: 380 },
+    { case: "in a phone's width", width: 390, panel: Math.floor(390 * 0.88) },
+  ])("lays the panel over Chat's right side $case", ({ width, panel }) => {
+    const layout = unifiedLayout({ width, height: 860 }, true);
+    assert.deepStrictEqual(layout.chat, {
+      x: 0,
+      y: TOPBAR_HEIGHT,
+      width,
+      height: 860 - TOPBAR_HEIGHT,
+    });
+    assert.deepStrictEqual(layout.panel, {
+      x: width - panel,
+      y: TOPBAR_HEIGHT,
+      width: panel,
+      height: 860 - TOPBAR_HEIGHT,
+    });
+  });
+
+  it("puts the panel beside Chat just above the breakpoint", () => {
+    const layout = unifiedLayout({ width: NARROW_BREAKPOINT + 1, height: 860 }, true);
+    assert.strictEqual(layout.chat.width + (layout.panel?.width ?? 0), NARROW_BREAKPOINT + 1);
+  });
+
+  it.each([
+    { case: "lower than the top bar", window: { width: 800, height: 20 } },
+    { case: "of no size", window: { width: 0, height: 0 } },
+    { case: "of fractional pixels", window: { width: 1000.6, height: 700.4 } },
+  ])("never gives a negative or fractional size in a window $case", ({ window }) => {
+    for (const open of [false, true]) {
+      const layout = unifiedLayout(window, open);
+      for (const bounds of [layout.topbar, layout.chat, layout.panel]) {
+        if (bounds === undefined) continue;
+        for (const value of Object.values(bounds)) {
+          assert.isTrue(Number.isInteger(value) && value >= 0, JSON.stringify(bounds));
+        }
+      }
+    }
+  });
+});

@@ -39,3 +39,19 @@ export const environmentProblem = (
   }
   return undefined;
 };
+
+// The Environment the build job names (docs/signing.md). GitHub would create a missing one without
+// rules, so a build names lazurio-app-signing only once the Owner has set it up with its deployment
+// refs (main and the v* tags); lazurio-app-unsigned holds nothing and only has to exist (#29).
+export type BuildEnvironment = "lazurio-app-signing" | "lazurio-app-unsigned";
+
+export const buildEnvironmentProblem = (
+  name: BuildEnvironment,
+  facts: Pick<EnvironmentFacts, "exists" | "deploymentPolicy">,
+): string | undefined => {
+  if (!facts.exists) return `the Environment ${name} does not exist`;
+  if (name === "lazurio-app-signing" && !facts.deploymentPolicy) {
+    return `the Environment ${name} allows deployments from any ref`;
+  }
+  return undefined;
+};

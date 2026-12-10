@@ -72,19 +72,19 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/plan-release.ts
 
-  # Fails closed before anything names the Environment: GitHub would create a missing one without
-  # protection.
+  # Fails closed before anything names an Environment: GitHub would create a missing one without
+  # protection. On every release run it checks the Environment the build names, and where the run
+  # publishes also the channel's release Environment (#29). A run with publishing off thus builds
+  # nothing until the Owner has set up the build's Environment.
   guard:
     needs: plan
-    # Only where the release job runs: a manual nightly with publishing off builds everything and
-    # publishes nothing, so it needs no Environment.
-    if: >-
-      needs.plan.outputs.release == 'true' &&
-      (needs.plan.outputs.channel == 'stable' || vars.LAZURIO_APP_NIGHTLY_PUBLISH == 'true')
+    if: needs.plan.outputs.release == 'true'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
       actions: read
+    outputs:
+      build-environment: ${{ steps.check.outputs.build-environment }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
@@ -93,17 +93,28 @@ jobs:
           node-version-file: .node-version
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - env:
+      - id: check
+        env:
           RELEASE_CHANNEL: ${{ needs.plan.outputs.channel }}
+          # The signing identities live in lazurio-app-signing, open only to main and the v* tags
+          # (docs/signing.md). The variable LAZURIO_APP_SIGNED_CHANNELS says which channels sign; a
+          # build of another channel takes lazurio-app-unsigned, which holds nothing.
+          RELEASE_BUILD_ENVIRONMENT: >-
+            ${{ contains(format(' {0} ', vars.LAZURIO_APP_SIGNED_CHANNELS || 'nightly stable'),
+            format(' {0} ', needs.plan.outputs.channel)) && 'lazurio-app-signing' || 'lazurio-app-unsigned' }}
+          RELEASE_PUBLISH: >-
+            ${{ needs.plan.outputs.channel == 'stable' || vars.LAZURIO_APP_NIGHTLY_PUBLISH == 'true' }}
           # Matěj (immakermatty) approves every stable release until he says otherwise (ADR 0005).
           RELEASE_STABLE_APPROVER_ID: "16311043"
           GITHUB_TOKEN: ${{ github.token }}
-        run: node scripts/check-release-environment.ts
+        run: |
+          node scripts/check-release-environment.ts
+          echo "build-environment=$RELEASE_BUILD_ENVIRONMENT" >> "$GITHUB_OUTPUT"
 
   # The update test from N to N+1 on Windows and Linux, and the Mac's launch (docs/adr/0005, point 9),
   # of the run's own commit, which is the one the release ships.
   trial:
-    needs: plan
+    needs: [plan, guard]
     if: needs.plan.outputs.release == 'true'
     uses: ./.github/workflows/desktop-update-trial.yml
 
@@ -111,7 +122,7 @@ jobs:
   # Lazurio/t3code commit (apps/desktop/chat-bundle.lock), so every release target packages the
   # exact verified dist-chat bytes inside app.asar.
   chat-bundle:
-    needs: plan
+    needs: [plan, guard]
     if: needs.plan.outputs.release == 'true'
     runs-on: ubuntu-24.04
     steps:
@@ -132,7 +143,7 @@ jobs:
           retention-days: 1
 
   build:
-    needs: [plan, trial, chat-bundle]
+    needs: [plan, guard, trial, chat-bundle]
     if: needs.plan.outputs.release == 'true'
     strategy:
       fail-fast: true
@@ -148,13 +159,10 @@ jobs:
             os: macos-15-intel
             targets: --mac dmg zip --x64
     runs-on: ${{ matrix.os }}
-    # The signing identities live in lazurio-app-signing, open only to main and the v* tags
-    # (docs/signing.md). The variable LAZURIO_APP_SIGNED_CHANNELS says which channels sign; a build
-    # of another channel takes lazurio-app-unsigned, which holds nothing. Without identities each
-    # build is what it was: Windows unsigned, the Mac ad hoc.
-    environment: >-
-      ${{ contains(format(' {0} ', vars.LAZURIO_APP_SIGNED_CHANNELS || 'nightly stable'),
-      format(' {0} ', needs.plan.outputs.channel)) && 'lazurio-app-signing' || 'lazurio-app-unsigned' }}
+    # The Environment guard chose and checked: lazurio-app-signing for a channel that signs,
+    # lazurio-app-unsigned, which holds nothing, otherwise. Without identities each build is what it
+    # was: Windows unsigned, the Mac ad hoc.
+    environment: ${{ needs.guard.outputs.build-environment }}
     # Each build attests what it built, from the run's own commit; the token also signs in to Azure.
     permissions:
       contents: read

@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 
-import { environmentProblem } from "./release-environment.ts";
+import { buildEnvironmentProblem, environmentProblem } from "./release-environment.ts";
 
 const APPROVER = 16311043;
 const approver = { type: "User", id: APPROVER };
@@ -55,5 +55,26 @@ describe("environmentProblem", () => {
         JSON.stringify(reviewers),
       );
     }
+  });
+});
+
+describe("buildEnvironmentProblem", () => {
+  // GitHub would create a missing one without rules, before the Owner sets them (#29).
+  it("fails closed on a missing build Environment", () => {
+    for (const name of ["lazurio-app-signing", "lazurio-app-unsigned"] as const) {
+      assert.isString(buildEnvironmentProblem(name, { exists: false, deploymentPolicy: true }));
+    }
+  });
+
+  it("refuses the signing Environment without a deployment policy", () => {
+    const open = { exists: true, deploymentPolicy: false };
+    assert.isString(buildEnvironmentProblem("lazurio-app-signing", open));
+    assert.isUndefined(buildEnvironmentProblem("lazurio-app-unsigned", open));
+  });
+
+  it("lets a build name a set-up Environment", () => {
+    const ready = { exists: true, deploymentPolicy: true };
+    assert.isUndefined(buildEnvironmentProblem("lazurio-app-signing", ready));
+    assert.isUndefined(buildEnvironmentProblem("lazurio-app-unsigned", ready));
   });
 });

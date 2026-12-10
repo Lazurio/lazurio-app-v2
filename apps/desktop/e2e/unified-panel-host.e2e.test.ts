@@ -28,6 +28,7 @@ const HOSTS = [
   "launchpad.env-work-01.example.lazurio.io",
 ];
 const COOKIE = "__Secure-lazurio-workspace=panel-e2e";
+const OVERVIEW_COOKIE_NAME = "__Secure-lazurio-overview";
 
 let server: NodeHttps.Server;
 let rules: ReadonlyArray<string> = [];
@@ -61,6 +62,14 @@ const serve = (request: NodeHttp.IncomingMessage, response: NodeHttp.ServerRespo
     return "opened";
   };
 </script>`);
+    return;
+  }
+  if (host.startsWith("overview.")) {
+    response.writeHead(200, {
+      "content-type": "text/html",
+      "set-cookie": `${OVERVIEW_COOKIE_NAME}=overview-only; Path=/; Secure; HttpOnly; SameSite=Lax`,
+    });
+    response.end(`<!doctype html><title>${host}</title><p>${host}</p>`);
     return;
   }
   response.writeHead(200, { "content-type": "text/html" });
@@ -207,7 +216,7 @@ describe("unified right panel host (Round 7.2)", () => {
         .find((view) => view.webContents.session === remote);
       void panel?.webContents.executeJavaScript(`document.getElementById("broken").click()`, true);
     });
-    await expect.poll(unifiedWaitingCount).toBe(1);
+    await expect.poll(() => unifiedWaitingCount(app)).toBe(1);
 
     // MainWindow preloads a hidden `#waiting` view at startup; match the panel's failed cover.
     const cover = await localPage(app, "problem=failed");
@@ -320,8 +329,11 @@ describe("unified right panel host (Round 7.2)", () => {
         await expect.poll(() => unifiedWaitingCount(envApp)).toBe(1);
 
         const cover = await localPage(envApp, "problem=failed");
+        const retryButton = cover.locator('[data-action="page-retry"]');
         const firstButton = cover.locator('[data-action="page-first"]');
+        await retryButton.waitFor({ state: "visible" });
         await firstButton.waitFor({ state: "visible" });
+        assert.match(await retryButton.innerText(), /Try again|Zkusit znovu/u);
         // Cover in an Environment panel must never promise Overview; it returns to the Environment.
         assert.match(await firstButton.innerText(), /Back to the Environment|Zpět na Prostředí/u);
         // The panel's failed outcome must not overwrite MainWindow's own page outcome.
@@ -342,6 +354,41 @@ describe("unified right panel host (Round 7.2)", () => {
           requests.filter((entry) => entry.startsWith("overview.example.lazurio.io/")).length,
           overviewHitsBefore,
         );
+        // The Environment panel's session must never hold Overview cookies; Overview keeps its own.
+        const cookieAudit = await envApp.evaluate(async ({ BaseWindow, session }, cookieName) => {
+          const window = BaseWindow.getAllWindows().find((each) =>
+            each.contentView.children.some(
+              (child) =>
+                "webContents" in child &&
+                (child as Electron.WebContentsView).webContents
+                  .getURL()
+                  .includes("view=unified-topbar"),
+            ),
+          );
+          const chat = session.fromPartition("persist:lazurio-chat");
+          const panel = window?.contentView.children
+            .filter((child): child is Electron.WebContentsView => "webContents" in child)
+            .find(
+              (view) =>
+                view.webContents.session !== session.defaultSession &&
+                view.webContents.session !== chat,
+            );
+          const panelCookies =
+            panel === undefined ? [] : await panel.webContents.session.cookies.get({});
+          const remoteCookies = await session
+            .fromPartition("persist:lazurio-remote")
+            .cookies.get({});
+          return {
+            panelHasOverviewCookie: panelCookies.some(
+              (cookie) =>
+                cookie.name === cookieName ||
+                (cookie.domain ?? "").includes("overview.example.lazurio.io"),
+            ),
+            remoteHasOverviewCookie: remoteCookies.some((cookie) => cookie.name === cookieName),
+          };
+        }, OVERVIEW_COOKIE_NAME);
+        assert.isFalse(cookieAudit.panelHasOverviewCookie);
+        assert.isTrue(cookieAudit.remoteHasOverviewCookie);
       } finally {
         await envApp.close();
         removeUserData(envUserData);

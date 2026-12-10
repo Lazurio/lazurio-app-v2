@@ -131,11 +131,9 @@ interface Harness {
   readonly sockets: Array<FakeSocketHandle>;
   readonly keysSeen: Array<DpopKeyPair>;
   readonly pairedKeyThumbprints: Array<string>;
-  readonly seenLeases: Array<string>;
   readonly revokeCalls: Array<{
     readonly sessionId: string;
     readonly authenticatorToken: string;
-    readonly gatewayLeaseId: string;
   }>;
   readonly state: {
     nowMs: number;
@@ -177,11 +175,9 @@ const makeHarness = Effect.fn("NativeChatSessionTest.makeHarness")(function* () 
   const sockets: Array<FakeSocketHandle> = [];
   const keysSeen: Array<DpopKeyPair> = [];
   const pairedKeyThumbprints: Array<string> = [];
-  const seenLeases: Array<string> = [];
   const revokeCalls: Array<{
     readonly sessionId: string;
     readonly authenticatorToken: string;
-    readonly gatewayLeaseId: string;
   }> = [];
   const tokenToSessionId = new Map<string, string>();
   const state: Harness["state"] = {
@@ -269,7 +265,6 @@ const makeHarness = Effect.fn("NativeChatSessionTest.makeHarness")(function* () 
           environmentId: target.environmentId,
           chatOrigin: target.chatOrigin,
           credential: Redacted.make(`boot-cred-${state.pairCount}`),
-          gatewayLeaseId: Redacted.make(`gateway-lease-${state.pairCount}`),
           expiresAtMs: state.nowMs + 60_000,
           leaseExpiresAtMs: state.nowMs + 240_000,
           sessionExpiresAtMs: state.nowMs + state.sessionTtlMs,
@@ -279,7 +274,6 @@ const makeHarness = Effect.fn("NativeChatSessionTest.makeHarness")(function* () 
     exchangeBootstrap: (target, pairing, dpopKeyPair) =>
       Effect.gen(function* () {
         keysSeen.push(dpopKeyPair);
-        seenLeases.push(Redacted.value(pairing.gatewayLeaseId));
         const gate = state.gateFirstExchange;
         const entered = state.enteredFirstExchange;
         if (gate !== undefined) {
@@ -309,20 +303,17 @@ const makeHarness = Effect.fn("NativeChatSessionTest.makeHarness")(function* () 
         };
       }),
 
-    revokeClientSession: (_target, sessionId, _dpopKeyPair, accessToken, gatewayLeaseId) =>
+    revokeClientSession: (_target, sessionId, _dpopKeyPair, accessToken) =>
       Effect.sync(() => {
-        seenLeases.push(Redacted.value(gatewayLeaseId));
         revokeCalls.push({
           sessionId,
           authenticatorToken: Redacted.value(accessToken),
-          gatewayLeaseId: Redacted.value(gatewayLeaseId),
         });
         return true;
       }),
 
-    issueWebSocketTicketFor: (target, _accessToken, _dpopKeyPair, gatewayLeaseId, _use) =>
+    issueWebSocketTicketFor: (target, _accessToken, _dpopKeyPair, _use) =>
       Effect.gen(function* () {
-        seenLeases.push(Redacted.value(gatewayLeaseId));
         state.ticketCount += 1;
         if (state.ticketStatus !== 200) {
           return yield* new NativeChatTransportError({
@@ -337,9 +328,8 @@ const makeHarness = Effect.fn("NativeChatSessionTest.makeHarness")(function* () 
         };
       }),
 
-    issueWebSocketTicket: (target, _accessToken, _dpopKeyPair, gatewayLeaseId) =>
+    issueWebSocketTicket: (target) =>
       Effect.gen(function* () {
-        seenLeases.push(Redacted.value(gatewayLeaseId));
         const gate = state.gateNextTicket;
         const entered = state.enteredNextTicket;
         if (gate !== undefined) {
@@ -362,9 +352,8 @@ const makeHarness = Effect.fn("NativeChatSessionTest.makeHarness")(function* () 
         };
       }),
 
-    listThreads: (target, _accessToken, _dpopKeyPair, gatewayLeaseId) =>
+    listThreads: (target) =>
       Effect.gen(function* () {
-        seenLeases.push(Redacted.value(gatewayLeaseId));
         if (state.listThreadsStatus !== 200) {
           return yield* new NativeChatTransportError({
             reason: "http-status",
@@ -381,27 +370,20 @@ const makeHarness = Effect.fn("NativeChatSessionTest.makeHarness")(function* () 
         };
       }),
 
-    requestAuthenticatedHttp: (target, _accessToken, _dpopKeyPair, gatewayLeaseId, _request) =>
-      Effect.suspend(() => {
-        seenLeases.push(Redacted.value(gatewayLeaseId));
-        return Effect.fail(
-          new NativeChatTransportError({
-            reason: "http-status",
-            status: 501,
-            url: target.chatOrigin,
-          }),
-        );
-      }),
+    requestAuthenticatedHttp: (target) =>
+      Effect.fail(
+        new NativeChatTransportError({
+          reason: "http-status",
+          status: 501,
+          url: target.chatOrigin,
+        }),
+      ),
 
-    connectWebSocketPath: (_target, _ticket, dpopKeyPair, gatewayLeaseId, _wsOptions) =>
-      Effect.suspend(() => {
-        seenLeases.push(Redacted.value(gatewayLeaseId));
-        return makeFakeSocket(dpopKeyPair).pipe(Effect.map((handle) => handle.ws));
-      }),
+    connectWebSocketPath: (_target, _ticket, dpopKeyPair) =>
+      makeFakeSocket(dpopKeyPair).pipe(Effect.map((handle) => handle.ws)),
 
-    connectWebSocket: (_target, _ticket, dpopKeyPair, gatewayLeaseId) =>
+    connectWebSocket: (_target, _ticket, dpopKeyPair) =>
       Effect.gen(function* () {
-        seenLeases.push(Redacted.value(gatewayLeaseId));
         const handle = yield* makeFakeSocket(dpopKeyPair);
         const origSend = handle.ws.send;
         const wrappedWs: NativeChatWebSocket = {
@@ -449,7 +431,6 @@ const makeHarness = Effect.fn("NativeChatSessionTest.makeHarness")(function* () 
     sockets,
     keysSeen,
     pairedKeyThumbprints,
-    seenLeases,
     revokeCalls,
     state,
     resolveSessionId,
@@ -3606,14 +3587,14 @@ describe("NativeChatSession", () => {
   );
 
   it.effect(
-    "binds the same DPoP key on pairing and exchange, persists gatewayLeaseId across restarts, upgrades stale v2 records, and fails closed on unsupported-gateway",
+    "binds the same DPoP key on pairing and exchange and fails closed on unsupported-gateway",
     () =>
       withTempDir((storageDir) =>
         Effect.gen(function* () {
           const harness = yield* makeHarness();
           const keystore = makeMemoryKeystore();
 
-          // 1. Older gateway without `gateway: { version: 1, lease }` fails closed (no outage retry).
+          // 1. Older gateway without `gateway: { version: 1 }` fails closed (no outage retry).
           harness.state.pairUnsupportedGateway = true;
           const unsupportedManager = yield* make({
             auth: harness.auth,
@@ -3635,19 +3616,14 @@ describe("NativeChatSession", () => {
           assert.strictEqual(harness.state.exchangeCount, 0);
           assert.strictEqual(NodeFS.readdirSync(storageDir).length, 0);
 
-          // 2. Supported gateway v1 binds the same key on pair + exchange and persists gatewayLeaseId.
+          // 2. Supported gateway v1 binds the same key on pair + exchange and persists cleanly.
           harness.state.pairUnsupportedGateway = false;
           yield* unsupportedManager.connect(TARGET);
           assert.strictEqual(harness.pairedKeyThumbprints.length, 2);
           assert.strictEqual(harness.keysSeen.length, 1);
           assert.strictEqual(harness.pairedKeyThumbprints[1], harness.keysSeen[0]?.thumbprint);
-          const grant1 = yield* unsupportedManager.getActiveGrant(TARGET.environmentId);
-          assert.isTrue(Option.isSome(grant1));
-          if (Option.isSome(grant1)) {
-            assert.strictEqual(Redacted.value(grant1.value.gatewayLeaseId), "gateway-lease-2");
-          }
 
-          // 3. Restart restores sealed v3 record including gatewayLeaseId without re-pairing.
+          // 3. Restart restores sealed v2 record with the same key without re-pairing.
           const restoredManager = yield* make({
             auth: harness.auth,
             transport: harness.transport,
@@ -3663,48 +3639,8 @@ describe("NativeChatSession", () => {
           assert.isTrue(Option.isSome(restoredGrant));
           if (Option.isSome(restoredGrant)) {
             assert.strictEqual(
-              Redacted.value(restoredGrant.value.gatewayLeaseId),
-              "gateway-lease-2",
-            );
-          }
-          assert.isTrue(harness.seenLeases.every((lease) => lease === "gateway-lease-2"));
-
-          // 4. Stale v2 sealed record (without gatewayLeaseId) fails schema decode cleanly and re-pairs.
-          const [sealedFile] = NodeFS.readdirSync(storageDir);
-          assert.isDefined(sealedFile);
-          if (sealedFile !== undefined) {
-            const staleV2 = JSON.stringify({
-              schema: "lazurio.native-chat-session.v2",
-              environmentId: TARGET.environmentId,
-              chatOrigin: TARGET.chatOrigin,
-              accessToken: "stale-access-token",
-              accessTokenExpiresAtMs: harness.state.nowMs + 3_600_000,
-              leaseExpiresAtMs: harness.state.nowMs + 3_600_000,
-              sessionExpiresAtMs: harness.state.nowMs + 7_200_000,
-              scope: "chat",
-              dpopPrivateJwk: "{}",
-              dpopThumbprint: "stale-thumbprint",
-              credentialGeneration: 1,
-            });
-            NodeFS.writeFileSync(NodePath.join(storageDir, sealedFile), keystore.seal(staleV2));
-          }
-          const upgradedManager = yield* make({
-            auth: harness.auth,
-            transport: harness.transport,
-            keystore,
-            storageDir,
-            allowWithoutKeystore: false,
-            nowMs: Effect.sync(() => harness.state.nowMs),
-            resolveSessionId: harness.resolveSessionId,
-          });
-          yield* upgradedManager.connect(TARGET);
-          assert.strictEqual(harness.state.pairCount, 3);
-          const upgradedGrant = yield* upgradedManager.getActiveGrant(TARGET.environmentId);
-          assert.isTrue(Option.isSome(upgradedGrant));
-          if (Option.isSome(upgradedGrant)) {
-            assert.strictEqual(
-              Redacted.value(upgradedGrant.value.gatewayLeaseId),
-              "gateway-lease-3",
+              restoredGrant.value.dpopKeyPair.thumbprint,
+              harness.pairedKeyThumbprints[1],
             );
           }
         }),

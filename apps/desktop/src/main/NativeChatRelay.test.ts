@@ -319,7 +319,6 @@ describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252
         );
 
         const httpCalls: Array<AuthenticatedHttpRequest> = [];
-        const relayLeases: Array<string> = [];
         const ticketCalls: Array<WebSocketTicketUse> = [];
         const refusals: Array<{ envId: string; generation: number; status: 401 | 403 | 409 }> = [];
         const invalidationListeners = new Set<(event: CredentialInvalidationEvent) => void>();
@@ -366,7 +365,6 @@ describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252
             chatOrigin: "https://t3code.env-01.example.lazurio.io",
           },
           accessToken: Redacted.make("real-dpop-access-secret"),
-          gatewayLeaseId: Redacted.make("relay-gateway-lease-77"),
           dpopKeyPair,
           generation: 3,
         };
@@ -393,26 +391,24 @@ describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252
                 },
               },
               transport: {
-                requestAuthenticatedHttp: (_target, _token, _key, leaseId, request) =>
+                requestAuthenticatedHttp: (_target, _token, _key, request) =>
                   Effect.sync(() => {
-                    relayLeases.push(Redacted.value(leaseId));
                     httpCalls.push(request);
                     return nextHttpResponse;
                   }),
-                issueWebSocketTicketFor: (_target, _token, _key, leaseId, use) =>
+                issueWebSocketTicketFor: (_target, _token, _key, use) =>
                   Effect.sync(() => {
-                    relayLeases.push(Redacted.value(leaseId));
                     ticketCalls.push(use);
                     return {
                       ticket: Redacted.make(`ticket-${use}`),
                       expiresAtMs: 1_800_000_030_000,
                     };
                   }),
-                connectWebSocketPath: (_target, _ticket, _key, leaseId) =>
-                  Effect.sync(() => {
-                    relayLeases.push(Redacted.value(leaseId));
-                    return fakeWs;
-                  }) as Effect.Effect<NativeChatWebSocket, NativeChatTransportError>,
+                connectWebSocketPath: () =>
+                  Effect.succeed(fakeWs) as Effect.Effect<
+                    NativeChatWebSocket,
+                    NativeChatTransportError
+                  >,
               },
               openExternal: async (url) => {
                 externalOpened.push(url);
@@ -595,9 +591,6 @@ describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252
             );
             yield* Effect.promise(() => fakePort.openedPromise);
             assert.deepStrictEqual(ticketCalls, ["media"]);
-            assert.isAbove(relayLeases.length, 0);
-            assert.isTrue(relayLeases.every((lease) => lease === "relay-gateway-lease-77"));
-            assert.notInclude(JSON.stringify(envList), "relay-gateway-lease-77");
             assert.strictEqual(relay.activeSocketCount(ENV_ID), 1);
 
             const pcm = new Uint8Array([1, 2, 3, 4]);

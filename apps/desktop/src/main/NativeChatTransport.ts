@@ -33,9 +33,7 @@ export const CLIENT_REVOKE_PATH = "/api/auth/clients/revoke";
 export const SHELL_SNAPSHOT_PATH = "/api/orchestration/shell";
 export const WS_PATH = "/ws";
 export const WS_VOICE_PATH = "/ws/voice";
-export const NATIVE_LEASE_HEADER = "Lazurio-Native-Lease";
 export const SUPPORTED_GATEWAY_VERSION = 1;
-const GATEWAY_LEASE_ID_PATTERN = /^[\x21-\x7e]{1,256}$/u;
 export const ORCHESTRATION_PROTOCOL_HEADER = "x-t3-orchestration-protocol";
 export const ORCHESTRATION_PROTOCOL_VERSION = "2";
 export const WS_RPC_GET_OLDER_SETTLED_THREADS = "orchestration.getOlderSettledThreads";
@@ -135,11 +133,10 @@ const PairingAnswerSchema = Schema.Struct({
 });
 const decodePairingAnswer = Schema.decodeUnknownOption(Schema.fromJsonString(PairingAnswerSchema));
 
-const GatewayLeaseDescriptorSchema = Schema.Struct({
+const GatewayDescriptorSchema = Schema.Struct({
   version: Schema.Literal(SUPPORTED_GATEWAY_VERSION),
-  lease: Schema.String,
 });
-const decodeGatewayLeaseDescriptor = Schema.decodeUnknownOption(GatewayLeaseDescriptorSchema);
+const decodeGatewayDescriptor = Schema.decodeUnknownOption(GatewayDescriptorSchema);
 
 // Merged T3 OAuth token-exchange answer (`POST /oauth/token`).
 const DpopTokenExchangeResponseSchema = Schema.Struct({
@@ -817,7 +814,6 @@ export interface PairingCredential {
   readonly environmentId: string;
   readonly chatOrigin: string;
   readonly credential: Redacted.Redacted<string>;
-  readonly gatewayLeaseId: Redacted.Redacted<string>;
   readonly expiresAtMs: number;
   readonly leaseExpiresAtMs: number;
   readonly sessionExpiresAtMs: number;
@@ -2037,45 +2033,38 @@ export interface NativeChatTransportShape {
     sessionId: string,
     dpopKeyPair: DpopKeyPair,
     accessToken: Redacted.Redacted<string>,
-    gatewayLeaseId: Redacted.Redacted<string>,
   ) => Effect.Effect<boolean, NativeChatTransportError>;
   readonly issueWebSocketTicket: (
     target: EnvironmentChatTarget,
     accessToken: Redacted.Redacted<string>,
     dpopKeyPair: DpopKeyPair,
-    gatewayLeaseId: Redacted.Redacted<string>,
   ) => Effect.Effect<WebSocketTicket, NativeChatTransportError>;
   readonly issueWebSocketTicketFor: (
     target: EnvironmentChatTarget,
     accessToken: Redacted.Redacted<string>,
     dpopKeyPair: DpopKeyPair,
-    gatewayLeaseId: Redacted.Redacted<string>,
     use: WebSocketTicketUse,
   ) => Effect.Effect<WebSocketTicket, NativeChatTransportError>;
   readonly listThreads: (
     target: EnvironmentChatTarget,
     accessToken: Redacted.Redacted<string>,
     dpopKeyPair: DpopKeyPair,
-    gatewayLeaseId: Redacted.Redacted<string>,
   ) => Effect.Effect<NativeChatThreadListResult, NativeChatTransportError>;
   readonly requestAuthenticatedHttp: (
     target: EnvironmentChatTarget,
     accessToken: Redacted.Redacted<string>,
     dpopKeyPair: DpopKeyPair,
-    gatewayLeaseId: Redacted.Redacted<string>,
     request: AuthenticatedHttpRequest,
   ) => Effect.Effect<AuthenticatedHttpResponse, NativeChatTransportError>;
   readonly connectWebSocket: (
     target: EnvironmentChatTarget,
     ticket: WebSocketTicket,
     dpopKeyPair: DpopKeyPair,
-    gatewayLeaseId: Redacted.Redacted<string>,
   ) => Effect.Effect<NativeChatWebSocket, NativeChatTransportError>;
   readonly connectWebSocketPath: (
     target: EnvironmentChatTarget,
     ticket: WebSocketTicket,
     dpopKeyPair: DpopKeyPair,
-    gatewayLeaseId: Redacted.Redacted<string>,
     options: {
       readonly path: typeof WS_PATH | typeof WS_VOICE_PATH;
       readonly extraQuery?: ReadonlyArray<readonly [string, string]>;
@@ -2091,23 +2080,6 @@ export class NativeChatTransport extends Context.Service<
 export const makeTransport = (options: NativeChatTransportOptions): NativeChatTransportShape => {
   const timeout = Duration.fromInputUnsafe(options.requestTimeout ?? DEFAULT_REQUEST_TIMEOUT);
   const nowMs = options.nowMs ?? Clock.currentTimeMillis;
-
-  const requireValidLeaseId = (
-    leaseId: Redacted.Redacted<string>,
-    url: string,
-  ): Effect.Effect<string, NativeChatTransportError> => {
-    const raw = Redacted.value(leaseId);
-    if (!GATEWAY_LEASE_ID_PATTERN.test(raw)) {
-      return Effect.fail(
-        new NativeChatTransportError({
-          reason: "invalid-target",
-          url,
-          detail: "gateway lease identifier is empty or malformed",
-        }),
-      );
-    }
-    return Effect.succeed(raw);
-  };
 
   return {
     pair: Effect.fn("NativeChatTransport.pair")(function* (
@@ -2153,20 +2125,12 @@ export const makeTransport = (options: NativeChatTransportOptions): NativeChatTr
       }
       const value = decoded.value;
       const gatewayDescriptor =
-        value.gateway === undefined ? Option.none() : decodeGatewayLeaseDescriptor(value.gateway);
+        value.gateway === undefined ? Option.none() : decodeGatewayDescriptor(value.gateway);
       if (Option.isNone(gatewayDescriptor)) {
         return yield* new NativeChatTransportError({
           reason: "unsupported-gateway",
           url,
-          detail: "unsupported gateway version: pairing answer lacks gateway v1 lease",
-        });
-      }
-      const gatewayLease = gatewayDescriptor.value.lease;
-      if (!GATEWAY_LEASE_ID_PATTERN.test(gatewayLease)) {
-        return yield* new NativeChatTransportError({
-          reason: "invalid-response",
-          url,
-          detail: "pairing answer has invalid gateway.lease",
+          detail: "unsupported gateway version: pairing answer lacks gateway v1 descriptor",
         });
       }
       const currentMs = yield* nowMs;
@@ -2194,7 +2158,6 @@ export const makeTransport = (options: NativeChatTransportOptions): NativeChatTr
         environmentId: validated.environmentId,
         chatOrigin: validated.chatOrigin,
         credential: Redacted.make(value.credential, { label: "bootstrapCredential" }),
-        gatewayLeaseId: Redacted.make(gatewayLease, { label: "gatewayLeaseId" }),
         expiresAtMs,
         leaseExpiresAtMs,
         sessionExpiresAtMs,
@@ -2219,7 +2182,6 @@ export const makeTransport = (options: NativeChatTransportOptions): NativeChatTr
         });
       }
       const url = `${validated.chatOrigin}${TOKEN_EXCHANGE_PATH}`;
-      const leaseHeader = yield* requireValidLeaseId(pairing.gatewayLeaseId, url);
       const dpopProof = yield* dpopKeyPair.signProof({
         method: "POST",
         url,
@@ -2247,7 +2209,6 @@ export const makeTransport = (options: NativeChatTransportOptions): NativeChatTr
         method: "POST",
         headers: {
           DPoP: dpopProof,
-          [NATIVE_LEASE_HEADER]: leaseHeader,
           "Content-Type": "application/x-www-form-urlencoded",
         },
         body: form.toString(),
@@ -2300,7 +2261,6 @@ export const makeTransport = (options: NativeChatTransportOptions): NativeChatTr
       sessionId: string,
       dpopKeyPair: DpopKeyPair,
       accessToken: Redacted.Redacted<string>,
-      gatewayLeaseId: Redacted.Redacted<string>,
     ) {
       const validated = yield* validateEnvironmentTarget(target, options.proxyFor);
       if (sessionId.trim() === "") {
@@ -2311,7 +2271,6 @@ export const makeTransport = (options: NativeChatTransportOptions): NativeChatTr
         });
       }
       const url = `${validated.chatOrigin}${CLIENT_REVOKE_PATH}`;
-      const leaseHeader = yield* requireValidLeaseId(gatewayLeaseId, url);
       const dpopProof = yield* dpopKeyPair.signProof({
         method: "POST",
         url,
@@ -2330,7 +2289,6 @@ export const makeTransport = (options: NativeChatTransportOptions): NativeChatTr
         headers: {
           Authorization: `DPoP ${Redacted.value(accessToken)}`,
           DPoP: dpopProof,
-          [NATIVE_LEASE_HEADER]: leaseHeader,
           "Content-Type": "application/json",
         },
         body: body.value,
@@ -2361,13 +2319,11 @@ export const makeTransport = (options: NativeChatTransportOptions): NativeChatTr
       target: EnvironmentChatTarget,
       accessToken: Redacted.Redacted<string>,
       dpopKeyPair: DpopKeyPair,
-      gatewayLeaseId: Redacted.Redacted<string>,
       use: WebSocketTicketUse,
     ) {
       const validated = yield* validateEnvironmentTarget(target, options.proxyFor);
       const ticketPath = use === "media" ? WS_TICKET_MEDIA_PATH : WS_TICKET_RPC_PATH;
       const url = `${validated.chatOrigin}${ticketPath}`;
-      const leaseHeader = yield* requireValidLeaseId(gatewayLeaseId, url);
       const dpopProof = yield* dpopKeyPair.signProof({
         method: "POST",
         url,
@@ -2382,7 +2338,6 @@ export const makeTransport = (options: NativeChatTransportOptions): NativeChatTr
         headers: {
           Authorization: `DPoP ${Redacted.value(accessToken)}`,
           DPoP: dpopProof,
-          [NATIVE_LEASE_HEADER]: leaseHeader,
         },
         forbidOrigin: true,
         tlsCa: options.tlsCa,
@@ -2428,11 +2383,9 @@ export const makeTransport = (options: NativeChatTransportOptions): NativeChatTr
       target: EnvironmentChatTarget,
       accessToken: Redacted.Redacted<string>,
       dpopKeyPair: DpopKeyPair,
-      gatewayLeaseId: Redacted.Redacted<string>,
     ) {
       const validated = yield* validateEnvironmentTarget(target, options.proxyFor);
       const url = `${validated.chatOrigin}${WS_TICKET_RPC_PATH}`;
-      const leaseHeader = yield* requireValidLeaseId(gatewayLeaseId, url);
       const dpopProof = yield* dpopKeyPair.signProof({
         method: "POST",
         url,
@@ -2447,7 +2400,6 @@ export const makeTransport = (options: NativeChatTransportOptions): NativeChatTr
         headers: {
           Authorization: `DPoP ${Redacted.value(accessToken)}`,
           DPoP: dpopProof,
-          [NATIVE_LEASE_HEADER]: leaseHeader,
         },
         forbidOrigin: true,
         tlsCa: options.tlsCa,
@@ -2493,11 +2445,9 @@ export const makeTransport = (options: NativeChatTransportOptions): NativeChatTr
       target: EnvironmentChatTarget,
       accessToken: Redacted.Redacted<string>,
       dpopKeyPair: DpopKeyPair,
-      gatewayLeaseId: Redacted.Redacted<string>,
     ) {
       const validated = yield* validateEnvironmentTarget(target, options.proxyFor);
       const url = `${validated.chatOrigin}${SHELL_SNAPSHOT_PATH}`;
-      const leaseHeader = yield* requireValidLeaseId(gatewayLeaseId, url);
       const fetchShell = Effect.fn("NativeChatTransport.fetchShell")(function* (path: string) {
         const dpopProof = yield* dpopKeyPair.signProof({
           method: "GET",
@@ -2513,7 +2463,6 @@ export const makeTransport = (options: NativeChatTransportOptions): NativeChatTr
           headers: {
             Authorization: `DPoP ${Redacted.value(accessToken)}`,
             DPoP: dpopProof,
-            [NATIVE_LEASE_HEADER]: leaseHeader,
             [ORCHESTRATION_PROTOCOL_HEADER]: ORCHESTRATION_PROTOCOL_VERSION,
           },
           forbidOrigin: true,
@@ -2579,7 +2528,6 @@ export const makeTransport = (options: NativeChatTransportOptions): NativeChatTr
       target: EnvironmentChatTarget,
       accessToken: Redacted.Redacted<string>,
       dpopKeyPair: DpopKeyPair,
-      gatewayLeaseId: Redacted.Redacted<string>,
       request: AuthenticatedHttpRequest,
     ) {
       const validated = yield* validateEnvironmentTarget(target, options.proxyFor);
@@ -2596,7 +2544,6 @@ export const makeTransport = (options: NativeChatTransportOptions): NativeChatTr
       }
       const pathnameOnly = request.pathWithQuery.split("?", 1)[0] ?? "/";
       const htu = `${validated.chatOrigin}${pathnameOnly}`;
-      const leaseHeader = yield* requireValidLeaseId(gatewayLeaseId, htu);
       const dpopProof = yield* dpopKeyPair.signProof({
         method: request.method,
         url: htu,
@@ -2623,7 +2570,6 @@ export const makeTransport = (options: NativeChatTransportOptions): NativeChatTr
       }
       outgoingHeaders["Authorization"] = `DPoP ${Redacted.value(accessToken)}`;
       outgoingHeaders["DPoP"] = dpopProof;
-      outgoingHeaders[NATIVE_LEASE_HEADER] = leaseHeader;
       const effectiveTimeout =
         request.timeout === undefined ? timeout : Duration.fromInputUnsafe(request.timeout);
       const response = yield* requestOverProxiedTls({
@@ -2653,7 +2599,6 @@ export const makeTransport = (options: NativeChatTransportOptions): NativeChatTr
       target: EnvironmentChatTarget,
       ticket: WebSocketTicket,
       dpopKeyPair: DpopKeyPair,
-      gatewayLeaseId: Redacted.Redacted<string>,
       wsOptions: {
         readonly path: typeof WS_PATH | typeof WS_VOICE_PATH;
         readonly extraQuery?: ReadonlyArray<readonly [string, string]>;
@@ -2661,7 +2606,6 @@ export const makeTransport = (options: NativeChatTransportOptions): NativeChatTr
     ) {
       const validated = yield* validateEnvironmentTarget(target, options.proxyFor);
       const htu = `${validated.chatOrigin}${wsOptions.path}`;
-      const leaseHeader = yield* requireValidLeaseId(gatewayLeaseId, htu);
       const dpopProof = yield* dpopKeyPair.signProof({
         method: "GET",
         url: htu,
@@ -2695,7 +2639,6 @@ export const makeTransport = (options: NativeChatTransportOptions): NativeChatTr
         pathWithQuery,
         headers: {
           DPoP: dpopProof,
-          [NATIVE_LEASE_HEADER]: leaseHeader,
         },
         tlsCa: options.tlsCa,
         timeout,
@@ -2706,11 +2649,9 @@ export const makeTransport = (options: NativeChatTransportOptions): NativeChatTr
       target: EnvironmentChatTarget,
       ticket: WebSocketTicket,
       dpopKeyPair: DpopKeyPair,
-      gatewayLeaseId: Redacted.Redacted<string>,
     ) {
       const validated = yield* validateEnvironmentTarget(target, options.proxyFor);
       const htu = `${validated.chatOrigin}${WS_PATH}`;
-      const leaseHeader = yield* requireValidLeaseId(gatewayLeaseId, htu);
       const dpopProof = yield* dpopKeyPair.signProof({
         method: "GET",
         url: htu,
@@ -2729,7 +2670,6 @@ export const makeTransport = (options: NativeChatTransportOptions): NativeChatTr
         pathWithQuery,
         headers: {
           DPoP: dpopProof,
-          [NATIVE_LEASE_HEADER]: leaseHeader,
         },
         tlsCa: options.tlsCa,
         timeout,

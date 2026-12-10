@@ -800,21 +800,15 @@ export const serveNativeChatRelay = Effect.fn("NativeChatRelay.serve")(function*
         }
         const grant = resolved.grant;
         const response = yield* options.transport
-          .requestAuthenticatedHttp(
-            grant.target,
-            grant.accessToken,
-            grant.dpopKeyPair,
-            grant.gatewayLeaseId,
-            {
-              method: policy.method,
-              pathWithQuery: `${policy.normalizedPath}${parsedUrl.search}`,
-              headers: forwardedHeaders,
-              ...(requestBody === undefined ? {} : { body: requestBody }),
-              timeout: Duration.millis(policy.timeoutMs),
-              maxResponseBytes: policy.maxResponseBytes,
-              signal: request.signal,
-            },
-          )
+          .requestAuthenticatedHttp(grant.target, grant.accessToken, grant.dpopKeyPair, {
+            method: policy.method,
+            pathWithQuery: `${policy.normalizedPath}${parsedUrl.search}`,
+            headers: forwardedHeaders,
+            ...(requestBody === undefined ? {} : { body: requestBody }),
+            timeout: Duration.millis(policy.timeoutMs),
+            maxResponseBytes: policy.maxResponseBytes,
+            signal: request.signal,
+          })
           .pipe(Effect.result);
         if (response._tag === "Failure") {
           return { _tag: "TransportFailed" as const, reason: response.failure.reason };
@@ -1014,13 +1008,7 @@ export const serveNativeChatRelay = Effect.fn("NativeChatRelay.serve")(function*
         }
         const grant = resolved.grant;
         const ticketResult = yield* options.transport
-          .issueWebSocketTicketFor(
-            grant.target,
-            grant.accessToken,
-            grant.dpopKeyPair,
-            grant.gatewayLeaseId,
-            route.use,
-          )
+          .issueWebSocketTicketFor(grant.target, grant.accessToken, grant.dpopKeyPair, route.use)
           .pipe(Effect.result);
         if (ticketResult._tag === "Failure") {
           const status = ticketResult.failure.status;
@@ -1034,16 +1022,10 @@ export const serveNativeChatRelay = Effect.fn("NativeChatRelay.serve")(function*
         if (portClosed) return;
 
         const wsResult = yield* options.transport
-          .connectWebSocketPath(
-            grant.target,
-            ticketResult.success,
-            grant.dpopKeyPair,
-            grant.gatewayLeaseId,
-            {
-              path: route.path,
-              extraQuery: route.extraQuery,
-            },
-          )
+          .connectWebSocketPath(grant.target, ticketResult.success, grant.dpopKeyPair, {
+            path: route.path,
+            extraQuery: route.extraQuery,
+          })
           .pipe(Effect.result);
         if (wsResult._tag === "Failure") {
           const status = wsResult.failure.status;

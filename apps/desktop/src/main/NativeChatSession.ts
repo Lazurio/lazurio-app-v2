@@ -61,7 +61,7 @@ import { NO_KEYSTORE, type Keystore } from "./NodeKeys.ts";
 // per-Environment Semaphore(1) serialization across renewal and <8h silent re-pair, atomic sealed
 // Keystore persistence, fail-closed refusal wipes (0252), and bounded outage backoff.
 
-const SESSION_SCHEMA = "lazurio.native-chat-session.v3";
+const SESSION_SCHEMA = "lazurio.native-chat-session.v2";
 
 // Silent re-pair begins 30 minutes before the 8-hour ceiling (strictly <8h).
 export const DEFAULT_REPAIR_LEAD_MS = 30 * 60 * 1000;
@@ -101,7 +101,6 @@ const PersistedChatSessionSchema = Schema.Struct({
   credentialGeneration: Schema.Number,
   sessionId: Schema.optional(Schema.String),
   accessToken: Schema.String,
-  gatewayLeaseId: Schema.String,
   accessTokenExpiresAtMs: Schema.Number,
   sessionExpiresAtMs: Schema.Number,
   dpopPrivateJwk: PersistedDpopJwkSchema,
@@ -228,7 +227,6 @@ interface ActiveCredential {
   readonly authSessionId: string;
   readonly sessionId: string | undefined;
   readonly accessToken: Redacted.Redacted<string>;
-  readonly gatewayLeaseId: Redacted.Redacted<string>;
   readonly accessTokenExpiresAtMs: number;
   readonly sessionExpiresAtMs: number;
   readonly keyPair: DpopKeyPair;
@@ -324,7 +322,6 @@ export interface NativeChatSessionDiagnostics {
 export interface ActiveChatGrant {
   readonly target: EnvironmentChatTarget;
   readonly accessToken: Redacted.Redacted<string>;
-  readonly gatewayLeaseId: Redacted.Redacted<string>;
   readonly dpopKeyPair: DpopKeyPair;
   readonly generation: number;
 }
@@ -636,7 +633,6 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
       credentialGeneration: credential.generation,
       ...(credential.sessionId === undefined ? {} : { sessionId: credential.sessionId }),
       accessToken: Redacted.value(credential.accessToken),
-      gatewayLeaseId: Redacted.value(credential.gatewayLeaseId),
       accessTokenExpiresAtMs: credential.accessTokenExpiresAtMs,
       sessionExpiresAtMs: credential.sessionExpiresAtMs,
       dpopPrivateJwk: privateJwk,
@@ -869,7 +865,6 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
       authSessionId: decoded.value.authSessionId,
       sessionId: decoded.value.sessionId,
       accessToken: Redacted.make(decoded.value.accessToken, { label: "chatAccessToken" }),
-      gatewayLeaseId: Redacted.make(decoded.value.gatewayLeaseId, { label: "gatewayLeaseId" }),
       accessTokenExpiresAtMs: decoded.value.accessTokenExpiresAtMs,
       sessionExpiresAtMs: decoded.value.sessionExpiresAtMs,
       keyPair: keyPair.value,
@@ -1071,13 +1066,7 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
     }
     let revoked = false;
     yield* options.transport
-      .revokeClientSession(
-        slot.target,
-        sessionId,
-        authenticator.keyPair,
-        authenticator.accessToken,
-        authenticator.gatewayLeaseId,
-      )
+      .revokeClientSession(slot.target, sessionId, authenticator.keyPair, authenticator.accessToken)
       .pipe(
         Effect.tap((wasRevoked) =>
           Effect.sync(() => {
@@ -1502,12 +1491,7 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
           slot.activeCredential.value !== credential;
 
         const threadsResult = yield* options.transport
-          .listThreads(
-            slot.target,
-            credential.accessToken,
-            credential.keyPair,
-            credential.gatewayLeaseId,
-          )
+          .listThreads(slot.target, credential.accessToken, credential.keyPair)
           .pipe(Effect.result);
         if (isFenced()) return;
 
@@ -1702,12 +1686,7 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
       if (isFenced()) return yield* fencedError();
 
       const ticketResult = yield* options.transport
-        .issueWebSocketTicket(
-          slot.target,
-          credential.accessToken,
-          credential.keyPair,
-          credential.gatewayLeaseId,
-        )
+        .issueWebSocketTicket(slot.target, credential.accessToken, credential.keyPair)
         .pipe(Effect.result);
       if (isFenced()) return yield* fencedError();
       if (ticketResult._tag === "Failure") {
@@ -1727,7 +1706,6 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
                 slot.target,
                 ticketResult.success,
                 credential.keyPair,
-                credential.gatewayLeaseId,
               ),
             ).pipe(
               Effect.tap((opened) =>
@@ -2042,7 +2020,6 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
                     authSessionId: authSessionId.value,
                     sessionId: nextSessionId,
                     accessToken: grant.accessToken,
-                    gatewayLeaseId: pairResult.success.gatewayLeaseId,
                     accessTokenExpiresAtMs: Math.min(
                       grant.accessTokenExpiresAtMs,
                       boundedSessionExpiresAtMs,
@@ -2210,7 +2187,6 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
                   );
             return {
               grant,
-              gatewayLeaseId: pairing.gatewayLeaseId,
               sessionExpiresAtMs: pairing.sessionExpiresAtMs,
               sessionId: Option.getOrUndefined(resolvedSessionId) ?? snapshot.credential.sessionId,
             };
@@ -2271,7 +2247,6 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
               ...slot.activeCredential.value,
               sessionId: renewed.success.sessionId,
               accessToken: renewed.success.grant.accessToken,
-              gatewayLeaseId: renewed.success.gatewayLeaseId,
               accessTokenExpiresAtMs: Math.min(
                 renewed.success.grant.accessTokenExpiresAtMs,
                 boundedSessionExpiresAtMs,
@@ -3208,7 +3183,6 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
     return Option.some<ActiveChatGrant>({
       target: slot.target,
       accessToken: credential.accessToken,
-      gatewayLeaseId: credential.gatewayLeaseId,
       dpopKeyPair: credential.keyPair,
       generation: credential.generation,
     });

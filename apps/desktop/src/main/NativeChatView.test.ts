@@ -350,23 +350,33 @@ describe("NativeChatView strict IPC authorization and allowlisted zero-secret br
         };
 
         const target = {
-          environmentId: "env-01.example",
+          environmentId: "00000000-0000-4000-8000-0000000e0001",
           chatOrigin: "https://t3code.env-01.example.lazurio.io",
         };
-        const catalog = makeCatalog([
-          {
-            origin: "https://launchpad.env-01.example.lazurio.io",
-            names: { name: "Pracovní stanice", organization: "Ukázková Organizace" },
+        // The Environments as Lazurio Auth's records describe them, named as their Launchpads are.
+        const record = (id: string, slug: string) => ({
+          id,
+          kind: "work",
+          baseHost: `${slug}.example.lazurio.io`,
+          apps: ["launchpad", "t3code"],
+          state: "active",
+        });
+        const names: Record<string, { name: string; organization?: string }> = {
+          "https://launchpad.env-01.example.lazurio.io": {
+            name: "Pracovní stanice",
+            organization: "Ukázková Organizace",
           },
-          {
-            origin: "https://launchpad.env-fail-outage.example.lazurio.io",
-            names: { name: "Výpadek Prostředí" },
-          },
-          {
-            origin: "https://launchpad.env-fail-defect.example.lazurio.io",
-            names: { name: "Chybové Prostředí" },
-          },
-        ]);
+          "https://launchpad.env-fail-outage.example.lazurio.io": { name: "Výpadek Prostředí" },
+          "https://launchpad.env-fail-defect.example.lazurio.io": { name: "Chybové Prostředí" },
+        };
+        const catalog = makeCatalog(
+          [
+            record("00000000-0000-4000-8000-0000000e0001", "env-01"),
+            record("00000000-0000-4000-8000-0000000e0002", "env-fail-outage"),
+            record("00000000-0000-4000-8000-0000000e0003", "env-fail-defect"),
+          ],
+          (origin) => names[origin],
+        );
 
         // Attach extra secret fields onto an object passed through sanitizeBridgeSnapshot to prove
         // the allowlist projection strips everything outside the public snapshot contract (including
@@ -440,7 +450,7 @@ describe("NativeChatView strict IPC authorization and allowlisted zero-secret br
           listSnapshots: Effect.succeed([pollutedSnapshot]),
           hasPendingWipeFailures: Effect.sync(() => pendingWipeFailures),
           connect: (req) => {
-            if (req.environmentId === "env-fail-outage.example") {
+            if (req.environmentId === "00000000-0000-4000-8000-0000000e0002") {
               return Effect.fail(
                 new NativeChatSessionError({
                   reason: "outage",
@@ -449,7 +459,7 @@ describe("NativeChatView strict IPC authorization and allowlisted zero-secret br
                 }),
               );
             }
-            if (req.environmentId === "env-fail-defect.example") {
+            if (req.environmentId === "00000000-0000-4000-8000-0000000e0003") {
               return Effect.die(new Error(secrets.rawDefectSecret));
             }
             return Effect.succeed(pollutedSnapshot);
@@ -588,16 +598,16 @@ describe("NativeChatView strict IPC authorization and allowlisted zero-secret br
 
             const outageErr = yield* Effect.flip(
               invoke(CHAT_CONNECT_CHANNEL, authorizedEvent, {
-                environmentId: "env-fail-outage.example",
+                environmentId: "00000000-0000-4000-8000-0000000e0002",
               }),
             );
             assert.include(outageErr, "native chat bridge error: outage");
-            assert.notInclude(outageErr, "env-fail-outage");
+            assert.notInclude(outageErr, "00000000-0000-4000-8000-0000000e0002");
             assert.notInclude(outageErr, secrets.rawTransportDetail);
 
             const defectErr = yield* Effect.flip(
               invoke(CHAT_CONNECT_CHANNEL, authorizedEvent, {
-                environmentId: "env-fail-defect.example",
+                environmentId: "00000000-0000-4000-8000-0000000e0003",
               }),
             );
             assert.include(defectErr, "native chat bridge error: unexpected");
@@ -695,9 +705,11 @@ describe("NativeChatView strict IPC authorization and allowlisted zero-secret br
               environmentId: target.environmentId,
             });
 
-            assert.deepStrictEqual(subscribed, ["env-01.example:thread-1"]);
-            assert.deepStrictEqual(sentMessages, ["env-01.example:thread-1:hello"]);
-            assert.deepStrictEqual(disconnected, ["env-01.example:remove"]);
+            assert.deepStrictEqual(subscribed, ["00000000-0000-4000-8000-0000000e0001:thread-1"]);
+            assert.deepStrictEqual(sentMessages, [
+              "00000000-0000-4000-8000-0000000e0001:thread-1:hello",
+            ]);
+            assert.deepStrictEqual(disconnected, ["00000000-0000-4000-8000-0000000e0001:remove"]);
 
             const wireText = JSON.stringify({
               connected,

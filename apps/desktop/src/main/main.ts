@@ -18,6 +18,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Schedule from "effect/Schedule";
+import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
@@ -68,6 +69,7 @@ import * as NativeChatPanel from "./NativeChatPanel.ts";
 import * as NativeChatSession from "./NativeChatSession.ts";
 import * as NativeChatTransport from "./NativeChatTransport.ts";
 import * as NativeChatView from "./NativeChatView.ts";
+import { environmentOriginOf } from "./Navigation.ts";
 import * as NetworkDirectory from "./NetworkDirectory.ts";
 import type * as Tabs from "./Tabs.ts";
 import * as NodeKeys from "./NodeKeys.ts";
@@ -112,6 +114,11 @@ const systemNotice = (body: string) =>
 
 // End-to-end tests only, and never in a packaged app: a remote page to load, and an observer
 // that records instead of opening the system's browser.
+// The tests' Environment records for Native Chat, which testHooks reads behind its gate.
+const decodeTestRecords = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Array(Schema.Unknown)),
+);
+
 const testHooks = Effect.gen(function* () {
   const enabled =
     !Electron.app.isPackaged &&
@@ -137,7 +144,7 @@ const testHooks = Effect.gen(function* () {
       macPermissions: Option.none<MacPermissions.PermissionSystem>(),
       downloads: Option.none<string>(),
       revealFile: undefined,
-      nativeChatEnvironments: [] as ReadonlyArray<string>,
+      nativeChatEnvironments: [] as ReadonlyArray<unknown>,
       // The app's own restart (restartOnce); a test reads a line instead of a new process.
       restartApp: (args: ReadonlyArray<string>) => restartOnce(args),
       signInOffered: undefined as ((address: string) => void) | undefined,
@@ -152,13 +159,11 @@ const testHooks = Effect.gen(function* () {
   const nativeChatEnvironmentsRaw = yield* Config.option(
     Config.String("LAZURIO_APP_E2E_NATIVE_CHAT_ENVIRONMENTS"),
   );
+  // The tests' Environment records, as Auth's read would answer them (a JSON array).
   const nativeChatEnvironments = Option.match(nativeChatEnvironmentsRaw, {
-    onNone: () => [] as ReadonlyArray<string>,
+    onNone: () => [] as ReadonlyArray<unknown>,
     onSome: (value) =>
-      value
-        .split(",")
-        .map((entry) => entry.trim())
-        .filter((entry) => entry !== ""),
+      Option.getOrElse(decodeTestRecords(value), () => [] as ReadonlyArray<unknown>),
   });
   // A folder a download goes into without the Save dialog, which a test cannot click.
   const downloads = yield* Config.option(Config.String("LAZURIO_APP_E2E_DOWNLOADS"));
@@ -1528,20 +1533,11 @@ const program = Effect.gen(function* () {
       fixtures: hooks.fixtures,
       session: chatSession,
     });
-    const catalogSeeds: Array<NativeChatCatalog.CatalogSeed> = [
-      ...deviceEnvironments.origins().map((origin) => ({
-        origin,
-        names: deviceEnvironments.names(origin),
-      })),
-      ...joining.tailnets.flatMap((tailnet) =>
-        tailnet.domains.flatMap((domain) => {
-          const origin = NativeChatCatalog.launchpadOriginFromPersonalDomain(domain);
-          return origin === undefined ? [] : [{ origin }];
-        }),
-      ),
-      ...hooks.nativeChatEnvironments.map((origin) => ({ origin })),
-    ];
-    const catalog = NativeChatCatalog.makeCatalog(catalogSeeds);
+    // Only Lazurio Auth's records (NativeChatCatalog), and the tests' own records.
+    const catalog = NativeChatCatalog.makeCatalog(
+      [...NativeChatCatalog.noEnvironments.views(), ...hooks.nativeChatEnvironments],
+      (origin) => deviceEnvironments.names(origin),
+    );
     chatCatalog = Option.some(catalog);
     const chatTransport = NativeChatTransport.makeTransport({ proxyFor: tailnets.proxyFor });
     const chatManager = yield* NativeChatSession.make({
@@ -1847,26 +1843,25 @@ const program = Effect.gen(function* () {
         switches.pageShown(url);
         if (Option.isSome(chatCatalog)) {
           const catalog = chatCatalog.value;
-          const derived = NativeChatCatalog.targetFromLaunchpadOrigin(url);
-          if (derived !== undefined) {
-            catalog.observeUrl(
-              derived.launchpadOrigin,
-              deviceEnvironments.names(derived.launchpadOrigin),
-            );
-            if (!chatCatalogNamedOrigins.has(derived.launchpadOrigin)) {
-              chatCatalogNamedOrigins.add(derived.launchpadOrigin);
-              Effect.runForkWith(services)(
-                ShellNames.read(derived.launchpadOrigin, (fetchUrl, init) =>
-                  Electron.session.fromPartition(MainWindow.REMOTE_PARTITION).fetch(fetchUrl, init),
-                ).pipe(
-                  Effect.tap((names) =>
-                    Option.isSome(names)
-                      ? Effect.sync(() => catalog.updateNames(derived.launchpadOrigin, names.value))
-                      : Effect.void,
-                  ),
+          // A visited Launchpad only names an Environment Auth already listed; it adds none.
+          const launchpadOrigin = environmentOriginOf(url);
+          if (
+            launchpadOrigin !== undefined &&
+            catalog.knowsLaunchpad(launchpadOrigin) &&
+            !chatCatalogNamedOrigins.has(launchpadOrigin)
+          ) {
+            chatCatalogNamedOrigins.add(launchpadOrigin);
+            Effect.runForkWith(services)(
+              ShellNames.read(launchpadOrigin, (fetchUrl, init) =>
+                Electron.session.fromPartition(MainWindow.REMOTE_PARTITION).fetch(fetchUrl, init),
+              ).pipe(
+                Effect.tap((names) =>
+                  Option.isSome(names)
+                    ? Effect.sync(() => catalog.updateNames(launchpadOrigin, names.value))
+                    : Effect.void,
                 ),
-              );
-            }
+              ),
+            );
           }
         }
         if (NetworkDirectory.entersOverview(frontPage, url)) {

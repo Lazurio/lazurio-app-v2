@@ -110,8 +110,16 @@ describe("Native Chat feature flag and isolated window (E2E)", () => {
         LAZURIO_APP_E2E: "true",
         LAZURIO_APP_E2E_USER_DATA: userData,
         LAZURIO_APP_NATIVE_CHAT: "true",
-        LAZURIO_APP_E2E_NATIVE_CHAT_ENVIRONMENTS:
-          "https://launchpad.env-work-01.example.lazurio.io",
+        // One Environment as Lazurio Auth's read would describe it.
+        LAZURIO_APP_E2E_NATIVE_CHAT_ENVIRONMENTS: JSON.stringify([
+          {
+            id: "00000000-0000-4000-8000-0000000e0001",
+            kind: "work",
+            baseHost: "env-work-01.example.lazurio.io",
+            apps: ["launchpad", "t3code"],
+            state: "active",
+          },
+        ]),
       },
     });
     createdApps.push(app);
@@ -211,7 +219,9 @@ describe("Native Chat feature flag and isolated window (E2E)", () => {
       "subscribeThread",
     ]);
     assert.deepStrictEqual(isolation.globals.initial, {
-      environments: [{ environmentId: "env-work-01.example", name: "Env work 01" }],
+      environments: [
+        { environmentId: "00000000-0000-4000-8000-0000000e0001", name: "Env work 01" },
+      ],
       connections: [],
     });
 
@@ -235,19 +245,19 @@ describe("Native Chat feature flag and isolated window (E2E)", () => {
             }
             throw new Error("timed out waiting for DOM state");
           };
-          await waitFor(() => document.querySelector('[data-testid="native-chat-connect-env-work-01.example"]') !== null);
+          await waitFor(() => document.querySelector('[data-testid="native-chat-connect-00000000-0000-4000-8000-0000000e0001"]') !== null);
           const hasManualEnvInput = document.querySelector('[data-testid="native-chat-env-input"]') !== null;
           const hasManualOriginInput = document.querySelector('[data-testid="native-chat-origin-input"]') !== null;
           const initialText = document.body.textContent ?? "";
 
-          document.querySelector('[data-testid="native-chat-connect-env-work-01.example"]').click();
+          document.querySelector('[data-testid="native-chat-connect-00000000-0000-4000-8000-0000000e0001"]').click();
           await waitFor(() => document.querySelector('[data-phase="needs-sign-in"]') !== null);
           const cardText = document.body.textContent ?? "";
           const alertText = document.querySelector('[data-testid="native-chat-action-error"]')?.textContent ?? "";
-          const phase = document.querySelector('[data-environment-id="env-work-01.example"]')?.getAttribute("data-phase");
+          const phase = document.querySelector('[data-environment-id="00000000-0000-4000-8000-0000000e0001"]')?.getAttribute("data-phase");
 
-          document.querySelector('[data-testid="native-chat-disconnect-env-work-01.example"]').click();
-          await waitFor(() => document.querySelector('[data-testid="native-chat-connect-env-work-01.example"]') !== null);
+          document.querySelector('[data-testid="native-chat-disconnect-00000000-0000-4000-8000-0000000e0001"]').click();
+          await waitFor(() => document.querySelector('[data-testid="native-chat-connect-00000000-0000-4000-8000-0000000e0001"]') !== null);
           const stateAfterRemove = await window.lazurioChat.getState();
 
           return {

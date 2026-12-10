@@ -1,102 +1,199 @@
 import { assert, describe, it } from "@effect/vitest";
 import * as Option from "effect/Option";
 
-import {
-  launchpadOriginFromPersonalDomain,
-  makeCatalog,
-  targetFromLaunchpadOrigin,
-} from "./NativeChatCatalog.ts";
+import { chatTargetOf, makeCatalog, noEnvironments } from "./NativeChatCatalog.ts";
+
+// Record views as Lazurio Auth's person's read answers them, after the cases of Auth's table
+// (workspace/environment-directory-cases.json), with only the fields the app reads.
+const record = (
+  id: string,
+  kind: string,
+  baseHost: string,
+  apps: ReadonlyArray<string>,
+  state = "active",
+) => ({ id, kind, baseHost, apps, state, gatewayClientId: "ignored" });
+
+const TEAM = record("00000000-0000-4000-8000-0000000e0001", "team", "team-01.example.lazurio.io", [
+  "launchpad",
+  "t3code",
+]);
+const PERSONAL = record(
+  "00000000-0000-4000-8000-0000000e0101",
+  "personal",
+  "david.personal.lazurio.io",
+  ["buddy", "launchpad", "t3code"],
+);
 
 describe("NativeChatCatalog", () => {
-  it("derives validated Native Chat targets strictly from Launchpad origins under .lazurio.io", () => {
+  it("takes an active record that lists t3code: its id, and its Chat's origin by Auth's rule", () => {
+    assert.deepStrictEqual(Option.getOrUndefined(chatTargetOf(TEAM)), {
+      environmentId: "00000000-0000-4000-8000-0000000e0001",
+      chatOrigin: "https://t3code.team-01.example.lazurio.io",
+      launchpadOrigin: "https://launchpad.team-01.example.lazurio.io",
+    });
     assert.deepStrictEqual(
-      targetFromLaunchpadOrigin("https://launchpad.env-work-01.example.lazurio.io/apps/chat"),
-      {
-        environmentId: "env-work-01.example",
-        launchpadOrigin: "https://launchpad.env-work-01.example.lazurio.io",
-        chatOrigin: "https://t3code.env-work-01.example.lazurio.io",
-      },
+      Option.getOrUndefined(chatTargetOf(PERSONAL))?.chatOrigin,
+      "https://t3code.david.personal.lazurio.io",
     );
-    assert.deepStrictEqual(targetFromLaunchpadOrigin("https://launchpad.my-personal.lazurio.io/"), {
-      environmentId: "my-personal",
-      launchpadOrigin: "https://launchpad.my-personal.lazurio.io",
-      chatOrigin: "https://t3code.my-personal.lazurio.io",
-    });
-
-    // Rejects non-Launchpad, non-HTTPS, credentialed, ported, and external origins.
-    for (const invalid of [
-      "https://t3code.env-work-01.example.lazurio.io",
-      "https://evil.example.com",
-      "http://launchpad.env-work-01.example.lazurio.io",
-      "https://launchpad.lazurio.io",
-      "https://user:pass@launchpad.env-work-01.example.lazurio.io",
-      "https://launchpad.env-work-01.example.lazurio.io:8443",
-      "not-a-url",
-    ]) {
-      assert.isUndefined(targetFromLaunchpadOrigin(invalid), invalid);
-    }
   });
 
-  it("derives Launchpad origins only from personal tailnet base domains (<env>.lazurio.io)", () => {
-    assert.strictEqual(
-      launchpadOriginFromPersonalDomain("my-env.lazurio.io"),
-      "https://launchpad.my-env.lazurio.io",
-    );
-    assert.strictEqual(
-      launchpadOriginFromPersonalDomain(".My-Env.Lazurio.IO."),
-      "https://launchpad.my-env.lazurio.io",
-    );
-    // Rejects bare lazurio.io, multi-level org domains, and external domains.
-    assert.isUndefined(launchpadOriginFromPersonalDomain("lazurio.io"));
-    assert.isUndefined(launchpadOriginFromPersonalDomain("sub.org.lazurio.io"));
-    assert.isUndefined(launchpadOriginFromPersonalDomain("my-env.example.com"));
+  it.each([
+    [
+      "prepared",
+      record(
+        "00000000-0000-4000-8000-0000000e0003",
+        "work",
+        "work-07.example.lazurio.io",
+        ["launchpad", "t3code"],
+        "prepared",
+      ),
+    ],
+    [
+      "retired",
+      record(
+        "00000000-0000-4000-8000-0000000e0108",
+        "work",
+        "ota.example.lazurio.io",
+        ["launchpad", "t3code"],
+        "retired",
+      ),
+    ],
+    [
+      "an unknown state",
+      record(
+        "00000000-0000-4000-8000-0000000e000d",
+        "team",
+        "team-05.example.lazurio.io",
+        ["t3code"],
+        "suspended",
+      ),
+    ],
+    ["marked invalid by Auth", { id: "00000000-0000-4000-8000-0000000e0009", state: "invalid" }],
+    [
+      "without t3code",
+      record("00000000-0000-4000-8000-0000000e0005", "services", "services-01.example.lazurio.io", [
+        "launchpad",
+      ]),
+    ],
+    [
+      "an address written as an app",
+      record("00000000-0000-4000-8000-0000000e000f", "team", "team-06.example.lazurio.io", [
+        "https://t3code.team-06.example.lazurio.io",
+      ]),
+    ],
+    [
+      "unsorted apps",
+      record("00000000-0000-4000-8000-0000000e000c", "team", "team-04.example.lazurio.io", [
+        "t3code",
+        "launchpad",
+      ]),
+    ],
+    ["an id that is no UUID", record("team-08", "team", "team-08.example.lazurio.io", ["t3code"])],
+    [
+      "a personal record outside the personal zone",
+      record("00000000-0000-4000-8000-0000000e0102", "personal", "jana.example.lazurio.io", [
+        "t3code",
+      ]),
+    ],
+    [
+      "a work record in the personal zone",
+      record("00000000-0000-4000-8000-0000000e0106", "work", "eva.personal.lazurio.io", [
+        "launchpad",
+        "t3code",
+      ]),
+    ],
+    [
+      "a host outside lazurio.io",
+      record("00000000-0000-4000-8000-0000000e0010", "team", "team-01.example.example.com", [
+        "t3code",
+      ]),
+    ],
+    [
+      "a label after lazurio.io",
+      record("00000000-0000-4000-8000-0000000e0013", "team", "team-01.example.lazurio.io.example", [
+        "t3code",
+      ]),
+    ],
+    [
+      "a host of more labels",
+      record("00000000-0000-4000-8000-0000000e0011", "team", "a.team-01.example.lazurio.io", [
+        "t3code",
+      ]),
+    ],
+    [
+      "an unknown kind",
+      record("00000000-0000-4000-8000-0000000e0012", "guest", "guest-01.example.lazurio.io", [
+        "t3code",
+      ]),
+    ],
+  ] as const)("gives no Chat target for a record %s", (_case, view) => {
+    assert.isTrue(Option.isNone(chatTargetOf(view)));
   });
 
-  it("resolves human names and organizations, observes visited URLs, and updates names", () => {
-    const catalog = makeCatalog([
+  it("lists only the targets of the source's records, never one twice", () => {
+    const duplicate = record(
+      "00000000-0000-4000-8000-0000000e0001",
+      "team",
+      "team-07.example.lazurio.io",
+      ["t3code"],
+    );
+    const catalog = makeCatalog([TEAM, PERSONAL, duplicate]);
+    // Auth answers a read with an id twice as an error: the app lists neither.
+    assert.deepStrictEqual(
+      catalog.listAvailable().map((choice) => choice.environmentId),
+      ["00000000-0000-4000-8000-0000000e0101"],
+    );
+    assert.isTrue(Option.isNone(catalog.resolveTarget("00000000-0000-4000-8000-0000000e0001")));
+    assert.deepStrictEqual(
+      Option.getOrUndefined(catalog.resolveTarget("00000000-0000-4000-8000-0000000e0101")),
       {
-        origin: "https://launchpad.env-work-01.example.lazurio.io",
-        names: { name: "Pracovní stanice", organization: "Ukázková Organizace" },
+        environmentId: "00000000-0000-4000-8000-0000000e0101",
+        chatOrigin: "https://t3code.david.personal.lazurio.io",
       },
-      {
-        origin: "https://evil.example.com",
-        names: { name: "Should be ignored" },
-      },
-    ]);
+    );
+  });
 
-    assert.deepStrictEqual(catalog.listAvailable(), [
-      {
-        environmentId: "env-work-01.example",
-        name: "Pracovní stanice",
-        organization: "Ukázková Organizace",
-      },
-    ]);
+  it.each([
+    ["retired", { ...TEAM, state: "retired" }],
+    ["prepared", { ...TEAM, state: "prepared" }],
+    ["marked invalid by Auth", { id: TEAM.id, state: "invalid" }],
+    ["without t3code", { ...TEAM, apps: ["launchpad"] }],
+  ] as const)(
+    "lists no Environment whose id comes again in a record %s, which is no target itself",
+    (_case, duplicate) => {
+      const catalog = makeCatalog([TEAM, duplicate]);
+      assert.deepStrictEqual(catalog.listAvailable(), []);
+      assert.isTrue(Option.isNone(catalog.resolveTarget(TEAM.id)));
+    },
+  );
 
-    const resolved = catalog.resolveTarget("env-work-01.example");
-    assert.isTrue(Option.isSome(resolved));
-    if (Option.isSome(resolved)) {
-      assert.deepStrictEqual(resolved.value, {
-        environmentId: "env-work-01.example",
-        chatOrigin: "https://t3code.env-work-01.example.lazurio.io",
-      });
-    }
-    assert.isTrue(Option.isNone(catalog.resolveTarget("unknown-env")));
+  it("knows no Environment while Auth has no read for the app", () => {
+    const catalog = makeCatalog(noEnvironments.views());
+    assert.deepStrictEqual(catalog.listAvailable(), []);
+    assert.isFalse(catalog.knowsLaunchpad("https://launchpad.team-01.example.lazurio.io"));
+  });
 
-    // Visiting another Environment's Launchpad adds it with readable fallback names, then updates
-    // once shell.json provides human names.
-    assert.isFalse(catalog.observeUrl("https://evil.example.com/"));
-    assert.isTrue(catalog.observeUrl("https://launchpad.team-alpha.acme.lazurio.io/overview"));
-    assert.deepStrictEqual(catalog.labelOf("team-alpha.acme"), {
-      name: "Team alpha",
-    });
-
-    catalog.updateNames("https://launchpad.team-alpha.acme.lazurio.io", {
+  it("names a listed Environment from its Launchpad, and a visited Launchpad adds none", () => {
+    const catalog = makeCatalog([TEAM], (origin) =>
+      origin === "https://launchpad.team-01.example.lazurio.io"
+        ? { name: "Tým Alfa", organization: "Ukázková Organizace" }
+        : undefined,
+    );
+    assert.deepStrictEqual(catalog.labelOf("00000000-0000-4000-8000-0000000e0001"), {
       name: "Tým Alfa",
-      organization: "Acme s.r.o.",
+      organization: "Ukázková Organizace",
     });
-    assert.deepStrictEqual(catalog.labelOf("team-alpha.acme"), {
-      name: "Tým Alfa",
-      organization: "Acme s.r.o.",
-    });
+    catalog.updateNames("https://launchpad.team-01.example.lazurio.io", { name: "Tým Beta" });
+    assert.strictEqual(catalog.labelOf("00000000-0000-4000-8000-0000000e0001").name, "Tým Beta");
+
+    // An Environment Auth did not list stays out, however its Launchpad was seen.
+    const visited = "https://launchpad.team-alpha.acme.lazurio.io";
+    assert.isFalse(catalog.knowsLaunchpad(visited));
+    catalog.updateNames(visited, { name: "Not listed" });
+    assert.deepStrictEqual(
+      catalog.listAvailable().map((choice) => choice.environmentId),
+      ["00000000-0000-4000-8000-0000000e0001"],
+    );
+    assert.deepStrictEqual(catalog.labelOf("unknown"), { name: "unknown" });
   });
 });

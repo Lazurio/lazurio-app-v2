@@ -17,7 +17,7 @@ This document states the binding architectural boundary for **`Lazurio/lazurio-a
    - `persist:lazurio-remote` / per-Environment right-panel partitions: Launchpad, MausBot, and Module applications, isolated from DEV `PreviewTunnel` origins and from temporary ephemeral in-memory service views.
    - Public internet right-panel partition: socket-level isolated with zero `tsnet` access, zero tailnet DNS resolution, and zero Lazurio cookies.
 2. **Main-process secret custody:** Refresh tokens, single-scope pairing tokens (`lazurio-native-chat-pairing`), DPoP private keys, tailnet node keys, and Device keys stay exclusively in the main process / OS keystore — never exposed to any renderer or web view.
-3. **Authoritative Environment resolution:** Never construct `t3code.<env>` from a string template; resolve Environment origins from Lazurio Auth's Environment directory, validate TLS hostname and exact origin, and bind credentials to that exact Environment identity.
+3. **Authoritative Environment resolution:** Never derive an Environment's origin from visited URLs, tailnet domains or other client-side guesses. Resolve it from the Lazurio Auth Environment record (`lazurio.environment-record.v1`): the Chat origin is `https://t3code.<baseHost>` (decision 0146) for an `active` record whose `apps` lists `t3code`, with the TLS hostname and origin checked exactly, and credentials bound to the record's `id`. An `id` that comes twice in a read gives no Environment. Until Lazurio Auth has a read of the catalog for the app's own client (HumanAndMachine-ai/Auth#291), the app's source of records is empty. Decided by the Lazurio App coordinator (HumanAndMachine-ai/Machines#1959, 2026-12-10).
 
 ## 3. Helper-Backed Tailnet Transport & `0252` Revocation
 

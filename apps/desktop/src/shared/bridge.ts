@@ -1,5 +1,4 @@
 import type { NetworksProblem } from "./networkBar.ts";
-import type { TabTitle } from "./tabTitle.ts";
 
 // The one contract between the app's local windows and its main process. Remote pages never see
 // it: only the local windows get the preload that exposes it.
@@ -333,23 +332,17 @@ export interface AppStatus {
   readonly statusFullWidth?: boolean;
 }
 
-// The strip of the main window's tabs, as the main process gives it: no address, only each
-// tab's name from its address (tabTitle.ts).
+// The main window's top bar state, as the main process gives it: single-page navigation,
+// microphone-refused notice, download sentence, and bubble clearance.
 export interface TabsView {
-  readonly tabs: ReadonlyArray<{
-    readonly id: number;
-    readonly title: TabTitle;
-    readonly loading: boolean;
-    // Its page asked for the microphone, which the app refused (main/PagePermissions.ts).
-    readonly microphone?: true;
-  }>;
-  readonly active: number;
-  // Whether a tab can close; the window keeps one tab at least.
-  readonly canClose: boolean;
-  // Where the tab in front can go in its history.
+  readonly hasPage: boolean;
+  readonly loading: boolean;
+  // The page asked for the microphone, which the app refused (main/PagePermissions.ts).
+  readonly microphone?: true;
+  // Where the page can go in its history.
   readonly canGoBack: boolean;
   readonly canGoForward: boolean;
-  // A download a page started, said in one sentence beside the tabs (main/Downloads.ts).
+  // A download a page started, said in one sentence in the strip (main/Downloads.ts).
   readonly download?: DownloadNote;
   // The height under the strip, where its bubble may lie over the page.
   readonly bubbleRoom?: number;
@@ -365,11 +358,6 @@ export interface DownloadNote {
 
 // What the strip asks for; the main process decodes it (TabCommandSchema in MainWindow).
 export type TabCommand =
-  | { readonly _tag: "Activate"; readonly id: number }
-  | { readonly _tag: "Close"; readonly id: number }
-  // A tab dropped at a place in the order, from 0 at the left.
-  | { readonly _tag: "Move"; readonly id: number; readonly to: number }
-  | { readonly _tag: "New" }
   | { readonly _tag: "Back" }
   | { readonly _tag: "Forward" }
   // Shows the file of the download the strip speaks of in the system's file manager.

@@ -76,25 +76,16 @@ export interface MainFrameRefusal {
 }
 const refusalListeners = new WeakMap<Electron.WebContents, (refusal: MainFrameRefusal) => void>();
 
-// Who opens a tab for a window a view's page opens (MainWindow). Electron gives the new page's
-// web contents in the options, already created and so already guarded; the opener puts it in a
-// view of its own and registers it as a page of Lazurio before it loads anything.
-export interface TabRequest {
-  readonly address: string;
-  // A middle click opens the tab behind the one in front.
-  readonly background: boolean;
-  readonly options: Electron.BrowserWindowConstructorOptions;
-}
-const tabOpeners = new WeakMap<
-  Electron.WebContents,
-  (request: TabRequest) => Electron.WebContents
->();
+// When a Lazurio page opens another Lazurio page (e.g. a Module app via target=_blank or
+// window.open), the single-page host loads that address in the same remote view instead of
+// spawning a second tab or popup window.
+const sameViewOpeners = new WeakMap<Electron.WebContents, (address: string) => void>();
 
-export const onOpenTab = (
+export const onOpenInView = (
   contents: Electron.WebContents,
-  opener: (request: TabRequest) => Electron.WebContents,
+  opener: (address: string) => void,
 ): void => {
-  tabOpeners.set(contents, opener);
+  sameViewOpeners.set(contents, opener);
 };
 
 export const onMainFrameRefused = (
@@ -190,7 +181,7 @@ export const hardenSession = (
   });
 
 const guard = (observer: NavigationObserver) => (contents: Electron.WebContents) => {
-  contents.setWindowOpenHandler(({ url, disposition }) => {
+  contents.setWindowOpenHandler(({ url }) => {
     const open = windowOpenOf(views.get(contents)?.shown, url);
     if (open === "SystemBrowser") observer.openExternally(url);
     if (open === "SignInProvider") {
@@ -209,15 +200,11 @@ const guard = (observer: NavigationObserver) => (contents: Electron.WebContents)
       );
       return { action: "deny" };
     }
-    const opener = tabOpeners.get(contents);
-    if (open !== "Tab" || opener === undefined) return { action: "deny" };
-    return {
-      action: "allow",
-      // The tab lives on when its opener's tab closes, as in a browser.
-      outlivesOpener: true,
-      createWindow: (options) =>
-        opener({ address: url, background: disposition === "background-tab", options }),
-    };
+    const opener = sameViewOpeners.get(contents);
+    if (open === "Tab" && opener !== undefined && url !== "" && url !== "about:blank") {
+      opener(url);
+    }
+    return { action: "deny" };
   });
   const frameOf = (isMainFrame: boolean): Frame => (isMainFrame ? "main" : "sub");
   // Moves the view's state on by one of Electron's reports and says whether it may proceed.

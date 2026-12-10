@@ -1,15 +1,8 @@
 import { assert, describe, it } from "@effect/vitest";
 
-import { choiceMade, closesTab, nextShown, noteOf, type DownloadShown } from "./Downloads.ts";
+import { choiceMade, nextShown, noteOf, type DownloadShown } from "./Downloads.ts";
 
 describe("Downloads", () => {
-  it("closes only a tab a page opened that never showed a page", () => {
-    assert.isTrue(closesTab({ fromPage: true, shown: false }));
-    assert.isFalse(closesTab({ fromPage: true, shown: true }));
-    assert.isFalse(closesTab({ fromPage: false, shown: false }));
-    assert.isFalse(closesTab(undefined));
-  });
-
   it("names the file and the folder the person chose, renamed or not, by their names only", () => {
     // Saved as report.md though the page suggested notes.md: the chosen path says it.
     assert.deepStrictEqual(noteOf("progressing", "/Users/a/Downloads/report.md"), {

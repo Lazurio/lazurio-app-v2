@@ -18,14 +18,6 @@ export interface AppMenuActions {
   // by a person, 2026-11-20): functions at hand before the window gets buttons of its own (#82).
   readonly goBack: () => void;
   readonly goForward: () => void;
-  // The window's tabs (#82): their keys act in the views (Tabs.tabKeyOf), the menu shows them.
-  readonly newTab: () => void;
-  readonly closeTab: () => void;
-  readonly nextTab: () => void;
-  readonly previousTab: () => void;
-  // The tab in front one place left or right in the strip.
-  readonly moveTabLeft: () => void;
-  readonly moveTabRight: () => void;
   readonly about: () => void;
   // Looks for an update now and shows the app's status at Updates, or installs the ready one.
   readonly checkUpdates: () => void;
@@ -72,8 +64,6 @@ export const menuTemplate = (options: {
   // Whether the page has somewhere to go back or forward to.
   readonly canGoBack: boolean;
   readonly canGoForward: boolean;
-  // Whether the window has tabs: it has them once it shows a page.
-  readonly tabsOpen: boolean;
   // The version of the update that is ready to install, if one is.
   readonly readyVersion: string | null;
   readonly actions: AppMenuActions;
@@ -147,47 +137,6 @@ export const menuTemplate = (options: {
         },
         // F5 as well: MainWindow catches it in the views, since an item has one accelerator.
         { label: text.reload, accelerator: "CmdOrCtrl+R", click: actions.reloadPage },
-        ...(options.tabsOpen
-          ? [
-              separator,
-              {
-                label: text.newTab,
-                accelerator: "CmdOrCtrl+T",
-                registerAccelerator: false,
-                click: actions.newTab,
-              },
-              {
-                label: text.closeTab,
-                accelerator: "CmdOrCtrl+W",
-                registerAccelerator: false,
-                click: actions.closeTab,
-              },
-              {
-                label: text.nextTab,
-                accelerator: "Ctrl+Tab",
-                registerAccelerator: false,
-                click: actions.nextTab,
-              },
-              {
-                label: text.previousTab,
-                accelerator: "Ctrl+Shift+Tab",
-                registerAccelerator: false,
-                click: actions.previousTab,
-              },
-              {
-                label: text.moveTabLeft,
-                accelerator: "Ctrl+Shift+PageUp",
-                registerAccelerator: false,
-                click: actions.moveTabLeft,
-              },
-              {
-                label: text.moveTabRight,
-                accelerator: "Ctrl+Shift+PageDown",
-                registerAccelerator: false,
-                click: actions.moveTabRight,
-              },
-            ]
-          : []),
       ],
     },
     ...(mac

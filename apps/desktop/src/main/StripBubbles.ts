@@ -26,11 +26,11 @@ export const takeBubble = (
 // The strip a page's bubble belongs to, none for the main window's own.
 export const bubbleOf = (senderId: number): Strip | undefined => strips.get(senderId);
 
-// The tabs' state of a strip without tabs: only the room its bubble has.
+// The strip state of a strip without a remote page: only the room its bubble has.
 export const roomView = (room: number): TabsView => ({
-  tabs: [],
-  active: 0,
-  canClose: false,
+  hasPage: false,
+  loading: false,
+  microphone: false,
   canGoBack: false,
   canGoForward: false,
   bubbleRoom: Math.max(0, Math.round(room)),

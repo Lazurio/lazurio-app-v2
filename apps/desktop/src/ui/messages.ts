@@ -4,7 +4,6 @@
 import type { NetworksProblemCode } from "../shared/networkBar.ts";
 import { APP_NAME } from "../shared/appName.ts";
 import type { FailureReason, PageKind } from "../shared/pageProblem.ts";
-import type { TabApp } from "../shared/tabTitle.ts";
 
 // What to do about a node that did not start (ADR 0003): the lead before the files it names, and
 // what follows.
@@ -197,14 +196,9 @@ interface StatusText {
 // {module} is a module's name in its address. A tab's place (its Environment or Organization)
 // follows its app's name.
 export interface TabsText {
-  readonly strip: string;
   readonly back: string;
   readonly forward: string;
   readonly reload: string;
-  readonly newTab: string;
-  // {title} is the tab's whole name.
-  readonly close: string;
-  readonly apps: Readonly<Record<Exclude<TabApp, "module">, string>>;
   // A download a page started (main/Downloads.ts): {name} is the file's name, {folder} the name
   // of the folder the person chose. The folder comes first, so a long name never hides it.
   readonly download: {
@@ -288,12 +282,6 @@ export interface MenuText {
   readonly back: string;
   readonly forward: string;
   readonly reload: string;
-  readonly newTab: string;
-  readonly closeTab: string;
-  readonly nextTab: string;
-  readonly previousTab: string;
-  readonly moveTabLeft: string;
-  readonly moveTabRight: string;
   readonly help: string;
   readonly about: string;
   // "{version}" is the whole version, "{statusKey}" the status column's key on this system.
@@ -906,12 +894,9 @@ const cs: Text = {
     openInBrowser: "Otevřít v prohlížeči",
   },
   tabs: {
-    strip: "Záložky",
     back: "Zpět",
     forward: "Vpřed",
     reload: "Obnovit",
-    newTab: "Nová záložka",
-    close: "Zavřít záložku {title}",
     download: {
       saving: "Stahuje se do složky {folder}: {name}",
       saved: "Staženo do složky {folder}: {name}",
@@ -959,16 +944,6 @@ const cs: Text = {
       updateReady: "Lazurio App {version} se nainstaluje, až aplikaci ukončíte.",
       updateReadyAtStart: `Lazurio App {version} se nainstaluje při příštím spuštění ${APP_NAME}.`,
     },
-    apps: {
-      apps: "Aplikace",
-      settings: "Nastavení",
-      chat: "Chat",
-      automations: "Automatizace",
-      overview: "Přehled Organizace",
-      "sign-in": "Přihlášení",
-      new: "Nová záložka",
-      lazurio: "Lazurio",
-    },
   },
   menu: {
     edit: "Úpravy",
@@ -986,12 +961,6 @@ const cs: Text = {
     back: "Zpět",
     forward: "Vpřed",
     reload: "Znovu načíst stránku",
-    newTab: "Nová záložka",
-    closeTab: "Zavřít záložku",
-    nextTab: "Další záložka",
-    previousTab: "Předchozí záložka",
-    moveTabLeft: "Přesunout záložku doleva",
-    moveTabRight: "Přesunout záložku doprava",
     help: "Nápověda",
     about: `O aplikaci ${APP_NAME}`,
     aboutDetail: "Verze {version}. Stav aplikace ukáže Zobrazit → Stav aplikace ({statusKey}).",
@@ -1401,12 +1370,9 @@ const en: Text = {
     openInBrowser: "Open in browser",
   },
   tabs: {
-    strip: "Tabs",
     back: "Back",
     forward: "Forward",
     reload: "Reload",
-    newTab: "New tab",
-    close: "Close tab {title}",
     download: {
       saving: "Downloading to {folder}: {name}",
       saved: "Downloaded to {folder}: {name}",
@@ -1454,16 +1420,6 @@ const en: Text = {
       updateReady: "Lazurio App {version} installs when you quit the app.",
       updateReadyAtStart: `Lazurio App {version} installs the next time ${APP_NAME} starts.`,
     },
-    apps: {
-      apps: "Apps",
-      settings: "Settings",
-      chat: "Chat",
-      automations: "Automations",
-      overview: "Organization overview",
-      "sign-in": "Sign-in",
-      new: "New tab",
-      lazurio: "Lazurio",
-    },
   },
   menu: {
     edit: "Edit",
@@ -1481,12 +1437,6 @@ const en: Text = {
     back: "Back",
     forward: "Forward",
     reload: "Reload page",
-    newTab: "New tab",
-    closeTab: "Close tab",
-    nextTab: "Next tab",
-    previousTab: "Previous tab",
-    moveTabLeft: "Move tab left",
-    moveTabRight: "Move tab right",
     help: "Help",
     about: `About ${APP_NAME}`,
     aboutDetail: "Version {version}. View → App status ({statusKey}) shows the app's status.",

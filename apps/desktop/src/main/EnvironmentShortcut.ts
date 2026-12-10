@@ -6,7 +6,7 @@ import * as Electron from "electron";
 // elsewhere, E for Environment. The main process takes it before any page: in Chat, T3 Code binds
 // it to its composer's effort and its terminal swallows it (LZD-0070, the shortcut's risk note).
 
-export interface KeyInput {
+interface KeyInput {
   readonly type: string;
   readonly key: string;
   readonly control: boolean;

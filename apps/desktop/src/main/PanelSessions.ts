@@ -40,7 +40,7 @@ export interface PanelSessionsOptions {
 export interface PanelSessions {
   readonly sessionFor: (environment: PanelEnvironment) => Effect.Effect<Electron.Session>;
   // At a sign-out: everything of the panel's sessions goes, storage, cache, HTTP credentials and
-  // the folders of the persistent ones.
+  // the folders of the persistent ones; a folder still locked (Windows) goes at the next start.
   readonly clearAll: Effect.Effect<void>;
 }
 
@@ -182,7 +182,8 @@ export const make = Effect.fn("PanelSessions.make")(function* (options: PanelSes
       );
     }),
     // First the sessions this run opened, through Electron, then every persistent panel partition's
-    // folder, as a start without a sign-in removes them: nothing of the panel outlives a sign-out.
+    // folder, as a start without a sign-in removes them. On Windows an open session's folder may be
+    // locked: it is logged, stays out of every later sign-in's reach, and goes at the next start.
     clearAll: Effect.promise(() =>
       Promise.all(
         [...made].map((session) =>

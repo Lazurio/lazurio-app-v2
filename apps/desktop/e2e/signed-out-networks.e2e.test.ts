@@ -263,7 +263,10 @@ describe("Lazurio App GEN4's networks without a signed-in account", () => {
     // The next start is signed in, so its networks would run.
     leaveNetworks();
     await launch();
-    assert.isTrue(networksLeft());
+    assert.isTrue(
+      networksLeft(),
+      `expected networks to remain after signed-in launch:\n${output.join("")}`,
+    );
     revocationAsked = Promise.withResolvers<void>();
     revocationAnswer = Promise.withResolvers<void>();
     const ended = new Promise<void>((resolve) => child.once("exit", () => resolve()));

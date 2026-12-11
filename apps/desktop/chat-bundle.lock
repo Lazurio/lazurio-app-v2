@@ -4,7 +4,7 @@
   "commit": "8e57a07d87569b338d038938d374af6331a6c673",
   "bundleSchema": "lazurio.chat-bundle.v1",
   "bridgeContract": "lazurio.remote-desktop-bridge.v2",
-  "manifestSha256": "959cee9c61132db427a1cdbee30d2afb2f07792f05f77d0a71dfa198277ccd6c",
+  "manifestSha256": "831a443465fc29bc36af0ea03e6eaef1522788dc4cec89ee87ca78b49ee62411",
   "inlineScriptHashes": [
     "sha256-kQQukOWY52YTDT9vVm/Fa2ynB5Tblvn2R/MIUVyyt+Y=",
     "sha256-x5+4NvzyVMgn7/N/JAsse02vaxf3BFR+Lxrb8Mez7Do=",

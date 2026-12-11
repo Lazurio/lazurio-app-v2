@@ -45,7 +45,9 @@ const layoutState = () =>
     );
     const local = children[0];
     const remote = children[1];
-    const tabs = children.find((child) => child.webContents.getURL().includes("view=tabs"));
+    const tabs = children.find((child) =>
+      child.webContents.getURL().includes("view=unified-topbar"),
+    );
     if (local === undefined || remote === undefined || tabs === undefined) {
       throw new Error("missing views");
     }
@@ -105,7 +107,7 @@ beforeAll(async () => {
   });
   await app.firstWindow();
   column = await columnPage(app);
-  strip = await localPage(app, "view=tabs");
+  strip = await localPage(app, "view=unified-topbar");
   await column.locator('main[data-status="live"]').waitFor({ state: "attached" });
 });
 
@@ -336,7 +338,7 @@ describe("Lazurio App GEN4 in a narrow window", () => {
       });
       try {
         await localeApp.firstWindow();
-        const localeStrip = await localPage(localeApp, "view=tabs");
+        const localeStrip = await localPage(localeApp, "view=unified-topbar");
         await localeStrip.locator('[data-action="networks-sign-in"]').click();
         await localeStrip
           .locator('[data-strip-label="network"] [data-action="networks-copy-sign-in"]')
@@ -427,7 +429,7 @@ describe("Lazurio App GEN4 in a narrow window", () => {
                 ) ?? [];
               const local = children[0];
               const tabs = children.find((child) =>
-                child.webContents.getURL().includes("view=tabs"),
+                child.webContents.getURL().includes("view=unified-topbar"),
               );
               return {
                 localVisible: local?.getVisible() ?? false,

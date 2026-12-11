@@ -61,7 +61,7 @@ afterAll(async () => {
 describe("Lazurio App GEN4's label after an update that could not install", () => {
   it("says once that an update waits, until its ? opened the app's status", async () => {
     app = await launch();
-    const bar = await localPage(app, "view=tabs");
+    const bar = await localPage(app, "view=unified-topbar");
     const update = bar.locator('[data-strip-label="update"][data-update-reason="administrator"]');
     await update.waitFor();
     assert.match(await update.locator(".tabs__state").innerText(), /Lazurio App 99\.0\.0/u);
@@ -94,7 +94,7 @@ describe("Lazurio App GEN4's label after an update that could not install", () =
   it("stays quiet at the next start of the same build", async () => {
     await app?.close();
     app = await launch();
-    const bar = await localPage(app, "view=tabs");
+    const bar = await localPage(app, "view=unified-topbar");
     const status = await bar.evaluate(() => window.lazurio.status());
     assert.isNull(status.updateWaits);
     assert.strictEqual(await bar.locator('[data-strip-label="update"]').count(), 0);
@@ -136,7 +136,7 @@ describe("Lazurio App GEN4's label after an update that could not install, in a 
 
   it("says it again at the start after a hidden one, and marks it once the label shows", async () => {
     hidden = await launchWith(["--hidden"]);
-    const hiddenBar = await localPage(hidden, "view=tabs");
+    const hiddenBar = await localPage(hidden, "view=unified-topbar");
     await hiddenBar
       .locator('[data-strip-label="update"][data-update-reason="failed"]')
       .waitFor({ state: "attached" });
@@ -144,7 +144,7 @@ describe("Lazurio App GEN4's label after an update that could not install, in a 
     hidden = undefined;
     assert.isFalse(noticed());
     hidden = await launchWith([]);
-    const bar = await localPage(hidden, "view=tabs");
+    const bar = await localPage(hidden, "view=unified-topbar");
     const update = bar.locator('[data-strip-label="update"][data-update-reason="failed"]');
     await update.waitFor();
     assert.match(await update.locator(".tabs__state").innerText(), /Lazurio App 99\.0\.1/u);

@@ -220,7 +220,9 @@ describe("the unified window", () => {
       );
       await new Promise<void>((resolve) => {
         window.once("closed", () => resolve());
-        window.close();
+        // The single main window hides on close (Lifecycle.closeStep); destroy() exercises its
+        // real "closed" teardown so panel and Waiting views must end cleanly.
+        window.destroy();
       });
       // A page closes on its own time: the panel and its cover must end, or the test times out.
       await ended;

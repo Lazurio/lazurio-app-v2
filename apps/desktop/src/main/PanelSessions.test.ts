@@ -196,9 +196,9 @@ describe("PanelSessions", () => {
     ),
   );
 
-  // main.ts's wiring, which a unit test does not reach: the flag is off by default, and the app's
-  // sign-out clears the panel's sessions.
-  it.effect("is off by default in main.ts, and the app's sign-out clears it", () =>
+  // main.ts's wiring, which a unit test does not reach: panel sessions follow Native Chat (off by
+  // default), and the app's sign-out clears them.
+  it.effect("is gated behind Native Chat (off by default) in main.ts, and sign-out clears it", () =>
     Effect.gen(function* () {
       const path = yield* Path.Path;
       const source = yield* (yield* FileSystem.FileSystem).readFileString(
@@ -206,8 +206,9 @@ describe("PanelSessions", () => {
       );
       assert.match(
         source,
-        /Config\.Boolean\(PanelSessions\.RIGHT_PANEL_FLAG_ENV\)\.pipe\(\s*Config\.withDefault\(false\)/u,
+        /const nativeChatEnabled = yield\* Config\.Boolean\(NativeChatView\.NATIVE_CHAT_FLAG_ENV\)\.pipe\(\s*Config\.withDefault\(false\)/u,
       );
+      assert.match(source, /const panelSessions =\s*nativeChatEnabled\s*\?/u);
       const signOut = source.slice(
         source.indexOf("const signOutApp = Effect.suspend("),
         source.indexOf("}).pipe(", source.indexOf("const signOutApp = Effect.suspend(")),

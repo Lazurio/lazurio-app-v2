@@ -5,7 +5,7 @@ import * as Electron from "electron";
 
 import { registerView } from "./Hardening.ts";
 import { LOCAL_ENTRY } from "./LocalScheme.ts";
-import { localViewOptions } from "./MainWindow.ts";
+import { localViewOptions } from "./UnifiedWindow.ts";
 
 // The Agent Desktop window (docs/adr/0006, point 5): a small native window of the app's own page
 // `?view=agent-desktop`, with the Environments, their switches, the account and Stop. One at a time;

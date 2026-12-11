@@ -10,9 +10,6 @@ import * as Path from "effect/Path";
 // or one whose access is unknown, gets an in-memory partition per opening. Each takes the remote
 // views' hardening and tailnet routing, and its views get no preload.
 
-// Only with this flag the app makes the panel's sessions; the window shows the panel later (round 6).
-export const RIGHT_PANEL_FLAG_ENV = "LAZURIO_APP_RIGHT_PANEL";
-
 // Electron keeps a `persist:<name>` partition in `<userData>/Partitions/<name>`.
 const PANEL = "lazurio-panel-";
 const MEMORY = "lazurio-panel-memory-";

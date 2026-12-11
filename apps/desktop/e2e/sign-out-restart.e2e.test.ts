@@ -203,7 +203,7 @@ const launch = async () => {
   });
   child = app.process();
   child.stdout?.on("data", (chunk: Buffer) => output.push(chunk.toString("utf8")));
-  await localPage(app, "view=tabs");
+  await localPage(app, "view=unified-topbar");
 };
 
 beforeAll(async () => {
@@ -245,7 +245,7 @@ const count = (line: string) => output.join("").split(line).length - 1;
 // An agent works, a sign-in brings a new list whose restart waits for it, then the sign-out stops
 // the agent while Lazurio Auth holds the revocation: the list's restart waits for the sign-out.
 const signOutWhileARestartWaits = async () => {
-  const strip = await localPage(app, "view=tabs");
+  const strip = await localPage(app, "view=unified-topbar");
   // An agent takes the computer.
   const file = NodePath.join(userData, "agent");
   NodeFS.writeFileSync(`${file}.new`, "https://launchpad.bob.e2e.lazurio.io|Bob");

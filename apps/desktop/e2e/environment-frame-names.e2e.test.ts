@@ -135,8 +135,15 @@ describe("the 0248 frame's label in a window already open", () => {
   it("follows the names a Launchpad gives after the window showed the address's", async () => {
     app = await launch();
     const fromAddress = await labelWhen(app, (label) => label !== "");
-    await readHeld(app);
     assert.notInclude(fromAddress, ENVIRONMENT_NAME);
+    // Open the right panel on the Environment's Launchpad, which triggers ShellNames.read.
+    await app.evaluate(async ({ webContents }) => {
+      const bar = webContents
+        .getAllWebContents()
+        .find((each) => each.getURL().includes("view=unified-topbar") && !each.isLoading());
+      await bar?.executeJavaScript(`window.lazurio.shell.command({ _tag: "PanelToggle" })`, true);
+    });
+    await readHeld(app);
     for (const release of heldReads.splice(0)) release();
     const named = await labelWhen(app, (label) => label.includes(ENVIRONMENT_NAME));
     assert.strictEqual(named, `${ENVIRONMENT_NAME} · ${ORGANIZATION_NAME}`);

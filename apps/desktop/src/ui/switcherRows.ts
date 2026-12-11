@@ -5,7 +5,7 @@ import type { Text } from "./messages.ts";
 // What the top bar's Environment switcher (EnvironmentSwitch.tsx) says of its rows, apart from
 // drawing them: the main process holds the dialog's state and chooses by its cursor (ShellBridge.ts).
 
-type Switcher = ShellView["switcher"];
+type Switcher = NonNullable<ShellView["switcher"]>;
 type Row = Switcher["sections"][number]["rows"][number];
 type Title = Switcher["sections"][number]["title"];
 

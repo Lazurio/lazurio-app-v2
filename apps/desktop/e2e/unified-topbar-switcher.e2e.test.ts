@@ -104,6 +104,19 @@ const chatFocused = (running: ElectronApplication) =>
       .some((each) => each.session === chatSession && each.isFocused());
   });
 
+// Whether the window gave the keys to the top bar's page and took them from Chat's, as
+// `switcherShown` does (UnifiedWindow.ts): a page's own `document.hasFocus()` does not tell.
+const keysInBar = (running: ElectronApplication) =>
+  running.evaluate(({ session, webContents }) => {
+    const chatSession = session.fromPartition("persist:lazurio-chat");
+    const all = webContents.getAllWebContents();
+    const bar = all.find((each) => each.getURL().includes("view=unified-topbar"));
+    return (
+      bar?.isFocused() === true &&
+      !all.some((each) => each.session === chatSession && each.isFocused())
+    );
+  });
+
 const DIALOG_OPEN = `document.querySelector('[data-bubble="switcher"]') !== null`;
 const SEARCH_FOCUSED = `document.hasFocus() && document.activeElement?.classList.contains("switcher__search") === true`;
 const ROWS = `[...document.querySelectorAll(".switcher__row-name")].map((each) => each.textContent)`;
@@ -145,6 +158,7 @@ describe("the unified window's Environment switcher", () => {
             ROWS,
           )) as ReadonlyArray<string>;
           assert.strictEqual(rows.length, 2);
+          assert.isTrue(await keysInBar(running));
           const second = rows[1] ?? "";
           // Down and Enter choose the second row: the dialog closes and the button names it.
           await press(running, "bar", "Down");
@@ -194,6 +208,33 @@ describe("the unified window's Environment switcher", () => {
             }
           });
           await inBarWhen(running, "window.innerWidth === 390", "true");
+          // With both controls drawn the bar still fits: the strip keeps its 96 px, and the switcher
+          // and the panel's toggle stay in reach (unified-topbar-narrow holds it with "?" too).
+          const bar = await inBarWhen(
+            running,
+            "true",
+            `(() => {
+              const reached = (selector) => {
+                const element = document.querySelector(selector);
+                if (element === null) return false;
+                const at = element.getBoundingClientRect();
+                const hit = document.elementFromPoint(at.left + at.width / 2, at.top + at.height / 2);
+                return hit !== null && element.contains(hit) && at.left >= 0 && at.right <= window.innerWidth;
+              };
+              return {
+                overflow: document.documentElement.scrollWidth > window.innerWidth,
+                strip: document.querySelector(".tabs__strip").getBoundingClientRect().width >= 96,
+                switcher: reached('[data-action="environment-switcher"]'),
+                toggle: reached('[data-action="panel-toggle"]'),
+              };
+            })()`,
+          );
+          assert.deepStrictEqual(bar, {
+            overflow: false,
+            strip: true,
+            switcher: true,
+            toggle: true,
+          });
           await inBarWhen(
             running,
             "true",

@@ -201,7 +201,7 @@ export const shownOf = (
 export const switcherViewOf = (
   environments: ReadonlyArray<SwitcherEnvironment>,
   state: SwitcherState,
-): ShellView["switcher"] => {
+): NonNullable<ShellView["switcher"]> => {
   const current = shownOf(environments, state);
   const shownId = Option.map(current, (environment) => environment.environmentId);
   const named = (environment: SwitcherEnvironment) =>
@@ -237,7 +237,7 @@ export interface EnvironmentSwitcher {
   // The Environment chosen under the cursor, none where no row is.
   readonly choose: Effect.Effect<Option.Option<string>>;
   readonly state: Effect.Effect<SwitcherState>;
-  readonly view: Effect.Effect<ShellView["switcher"]>;
+  readonly view: Effect.Effect<NonNullable<ShellView["switcher"]>>;
   readonly onChange: (listener: () => void) => () => void;
 }
 

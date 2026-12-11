@@ -752,10 +752,12 @@ export const open = Effect.fn("UnifiedWindow.open")(function* (options: UnifiedW
   }
 
   const panelState = (): ShellView["panel"] => {
+    const toggles = openings === undefined ? {} : { toggles: true as const };
     const active = activePage();
-    if (active === undefined) return { open: false };
+    if (active === undefined) return { open: false, ...toggles };
     const shown = liveContents(active.view);
     return {
+      ...toggles,
       open: true,
       loading: shown?.isLoading() ?? false,
       canGoBack: shown?.navigationHistory.canGoBack() ?? false,

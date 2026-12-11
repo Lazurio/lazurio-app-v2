@@ -361,8 +361,8 @@ export interface DownloadNote {
   readonly folder: string;
 }
 
-// What the strip asks for; the main process decodes it (TabCommandSchema in MainWindow).
-export type TabCommand =
+// Legacy tab-strip command shape kept for LazurioBridge.tabs until Kolo 7.4 removes TABS_* from preload.
+type TabCommand =
   | { readonly _tag: "Back" }
   | { readonly _tag: "Forward" }
   // Shows the file of the download the strip speaks of in the system's file manager.

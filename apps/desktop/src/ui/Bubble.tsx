@@ -19,6 +19,7 @@ export function Bubble({
   place,
   toggle,
   name,
+  width = 320,
   onBubble,
   onClose,
   children,
@@ -33,6 +34,8 @@ export function Bubble({
   // Another button that toggles it too names it in data-bubble-toggle.
   readonly toggle: string;
   readonly name: string;
+  // Its width at most, in px: a narrower window takes it down to 8 px from either edge.
+  readonly width?: number;
   // Reports the bubble's needed height over the page; defaults to the legacy tab strip channel.
   readonly onBubble?: ((height: number) => void) | undefined;
   readonly onClose: () => void;
@@ -82,11 +85,13 @@ export function Bubble({
       window.removeEventListener("blur", onClose);
     };
   }, [onClose, toggle]);
+  // The same width clamps its left edge, so it never reaches past the window's right side.
+  const wide = `min(${width}px, calc(100vw - 16px))`;
   const position =
     "end" in place
       ? { right: 8 }
       : {
-          left: `clamp(8px, ${place.left}px, calc(100vw - min(320px, 100vw - 16px) - 8px))`,
+          left: `clamp(8px, ${place.left}px, calc(100vw - ${wide} - 8px))`,
           right: "auto",
           transformOrigin: "top left",
         };
@@ -99,7 +104,7 @@ export function Bubble({
       tabIndex={-1}
       data-bubble={name}
       {...(name === "status" ? { "data-status-bubble": "" } : {})}
-      style={{ maxHeight, ...position }}
+      style={{ maxHeight, width: wide, ...position }}
     >
       <header>
         <strong>{title}</strong>

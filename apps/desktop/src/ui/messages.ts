@@ -130,6 +130,9 @@ export interface Text {
   readonly tabs: TabsText;
   // The unified window's 0248 frame (EnvironmentFrame.ts): what its label says before the name.
   readonly frame: { readonly shared: string; readonly serviced: string };
+  // The unified window's Environment switcher (EnvironmentSwitch.tsx) and its right panel's toggle.
+  readonly switcher: SwitcherText;
+  readonly panelToggle: string;
   // The system could not open an address in the browser.
   readonly browser: { readonly failed: string; readonly copy: string; readonly close: string };
   // The menu of a right-click on a page (ContextMenu.ts).
@@ -504,8 +507,54 @@ export interface UpdatesText {
   readonly channelNotSaved: string;
 }
 
+// The Environment switcher of the unified window's top bar (EnvironmentSwitch.tsx).
+interface SwitcherText {
+  // The button's name when no Environment is chosen yet.
+  readonly none: string;
+  readonly open: string;
+  readonly title: string;
+  // "{keys}" stands for the shortcut, as the system writes it.
+  readonly shortcut: string;
+  // What the choice changes: the right panel and the window's frame, never Chat (v2#48).
+  readonly scope: string;
+  readonly search: string;
+  readonly close: string;
+  readonly current: string;
+  readonly empty: string;
+  readonly recent: string;
+  readonly home: string;
+  readonly withoutOrganization: string;
+  // The kinds a person knows (decision 0207): Osobní, Pracovní, Týmové; one with automations is a
+  // Work Environment. The catalog's "services" has no name for people yet, so its row says none.
+  readonly kinds: {
+    readonly personal: string;
+    readonly work: string;
+    readonly team: string;
+  };
+}
+
 const cs: Text = {
   frame: { shared: "Sdílené", serviced: "Cizí Prostředí" },
+  switcher: {
+    none: "Prostředí",
+    open: "Prostředí pravého panelu",
+    title: "Prostředí pravého panelu",
+    shortcut: "Zkratka: {keys}",
+    scope: "Volba změní pravý panel a rámeček okna. Chat dál ukazuje vlákna všech Prostředí.",
+    search: "Hledat Prostředí",
+    close: "Zavřít",
+    current: "V panelu",
+    empty: "Hledání neodpovídá žádné Prostředí.",
+    recent: "Naposledy",
+    home: "Domů (vaše Prostředí)",
+    withoutOrganization: "Bez Organizace",
+    kinds: {
+      personal: "Osobní Prostředí",
+      work: "Pracovní Prostředí",
+      team: "Týmové Prostředí",
+    },
+  },
+  panelToggle: "Aplikace",
   generation: "Generace",
   version: "Verze",
   helpers: "Pomocné programy",
@@ -987,6 +1036,27 @@ const cs: Text = {
 
 const en: Text = {
   frame: { shared: "Shared", serviced: "Someone else's Environment" },
+  switcher: {
+    none: "Environment",
+    open: "Right panel's Environment",
+    title: "Right panel's Environment",
+    shortcut: "Shortcut: {keys}",
+    scope:
+      "The choice changes the right panel and the window's frame. Chat keeps showing every Environment's threads.",
+    search: "Search Environments",
+    close: "Close",
+    current: "In the panel",
+    empty: "No Environment matches the search.",
+    recent: "Recent",
+    home: "Home (your Environments)",
+    withoutOrganization: "Without an Organization",
+    kinds: {
+      personal: "Personal Environment",
+      work: "Work Environment",
+      team: "Team Environment",
+    },
+  },
+  panelToggle: "Apps",
   generation: "Generation",
   version: "Version",
   helpers: "Helper programs",

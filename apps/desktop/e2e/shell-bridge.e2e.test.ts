@@ -174,12 +174,12 @@ describe("the shell's bridge", () => {
       }, `({ bridge: typeof window.lazurio, chatBridge: typeof window.lazurioChat })`);
     }
     assert.deepStrictEqual(chat, { bridge: "undefined", chatBridge: "undefined" });
-    // The top bar opens the right panel on the first Environment's Launchpad: loaded, at that
-    // origin, without the bridge.
+    // The top bar's toggle opens the right panel on the first Environment's Launchpad: loaded, at
+    // that origin, without the bridge.
     await inPage(
       app,
       "view=unified-topbar",
-      `window.lazurio.shell.command({ _tag: "PanelToggle" }).then(() => "asked")`,
+      `(document.querySelector('[data-action="panel-toggle"]').click(), "asked")`,
     );
     assert.deepStrictEqual(await inPage(app, `https://${A}/`, PAGE), {
       origin: `https://${A}`,
@@ -191,6 +191,15 @@ describe("the shell's bridge", () => {
       switcher: "object",
       panel: true,
     });
+    // The toggle says the panel shows once the bar has its state.
+    for (;;) {
+      const pressed = await inPage(
+        app,
+        "view=unified-topbar",
+        `document.querySelector('[data-action="panel-toggle"]').getAttribute("aria-pressed")`,
+      );
+      if (pressed === "true") break;
+    }
     // Choosing the other Environment (Domů: Env a, then Env b) moves the open panel to its page.
     await inPage(
       app,
@@ -221,7 +230,7 @@ describe("the shell's bridge", () => {
     );
   });
 
-  it("answers only the unified top bar with empty switcher when Native Chat's flag is off, and refuses the column", async () => {
+  it("answers only the unified top bar without switcher or panel toggle when Native Chat's flag is off, and refuses the column", async () => {
     app = await launch(false);
     await columnPage(app);
     assert.strictEqual(await askFromColumn(app), "refused");
@@ -229,9 +238,18 @@ describe("the shell's bridge", () => {
       await inPage(
         app,
         "view=unified-topbar",
-        `window.lazurio.shell.getState().then((state) => ({ current: state.switcher.current, sections: state.switcher.sections.length, panel: state.panel.open, frame: state.frame }))`,
+        `window.lazurio.shell.getState().then((state) => ({ switcher: "switcher" in state, panel: state.panel.open, toggles: "toggles" in state.panel, frame: state.frame }))`,
       ),
-      { current: null, sections: 0, panel: false, frame: null },
+      { switcher: false, panel: false, toggles: false, frame: null },
+    );
+    // The bar draws neither control, which would do nothing here.
+    assert.deepStrictEqual(
+      await inPage(
+        app,
+        "view=unified-topbar",
+        `({ switcher: document.querySelector('[data-action="environment-switcher"]') !== null, toggle: document.querySelector('[data-action="panel-toggle"]') !== null })`,
+      ),
+      { switcher: false, toggle: false },
     );
   });
 });

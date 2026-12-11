@@ -1,7 +1,7 @@
-// The right panel's openings in the unified window (NativeChatPanel.ts): each is a request, its page
-// had asynchronously. Only the latest request still waiting may show its page or end in a failure;
-// a toggle while it waits calls it off, and a window that closes calls off whatever waits, so an
-// earlier request's late answer opens nothing and cancels nothing.
+// The right panel's openings in the unified window (UnifiedWindow.ts), each a request whose page
+// comes asynchronously. Only the latest waiting request may show its page or end the wait; a toggle
+// or a closing window calls off what waits, so a late answer opens and cancels nothing. Every
+// failure is logged, also one of a request called off.
 
 import * as Option from "effect/Option";
 
@@ -68,7 +68,7 @@ export interface PanelOpenings {
   readonly reset: () => void;
 }
 
-// The right panel's openings apart from Electron's views (NativeChatPanel.ts), so that their order
+// The right panel's openings apart from Electron's views (UnifiedWindow.ts), so that their order
 // can be tested with pages that answer when a test says.
 export const makePanelOpenings = <Page>(options: PanelOpeningsOptions<Page>): PanelOpenings => {
   const requests = makePanelRequests();

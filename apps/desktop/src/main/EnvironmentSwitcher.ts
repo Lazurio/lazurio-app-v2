@@ -185,15 +185,25 @@ export const withCatalog = (
   return { ...kept, dialog: { ...kept.dialog, cursor: Math.min(kept.dialog.cursor, last) } };
 };
 
+// The Environment of the right panel and the 0248 frame: the one chosen, else the catalog's first.
+// Chat is not told of it; it shows every Environment's threads (v2#48, the coordinator's variant 1).
+export const shownOf = (
+  environments: ReadonlyArray<SwitcherEnvironment>,
+  state: SwitcherState,
+): Option.Option<SwitcherEnvironment> =>
+  Option.match(state.current, {
+    onNone: () => Option.fromUndefinedOr(environments[0]),
+    onSome: (id) => Option.fromUndefinedOr(environments.find((each) => each.environmentId === id)),
+  });
+
 // What the top bar draws of the switcher (ShellBridge.ts): names, kinds and the cursor, never an
-// Environment's id; the bar chooses by the cursor.
+// Environment's id; the bar chooses by the cursor. Its current one is the right panel's and frame's.
 export const switcherViewOf = (
   environments: ReadonlyArray<SwitcherEnvironment>,
   state: SwitcherState,
-): ShellView["switcher"] => {
-  const current = Option.flatMap(state.current, (id) =>
-    Option.fromUndefinedOr(environments.find((each) => each.environmentId === id)),
-  );
+): NonNullable<ShellView["switcher"]> => {
+  const current = shownOf(environments, state);
+  const shownId = Option.map(current, (environment) => environment.environmentId);
   const named = (environment: SwitcherEnvironment) =>
     environment.organization === undefined
       ? { name: environment.name }
@@ -210,7 +220,7 @@ export const switcherViewOf = (
       rows: section.environments.map((environment) => ({
         ...named(environment),
         kind: environment.kind,
-        current: Option.contains(state.current, environment.environmentId),
+        current: Option.contains(shownId, environment.environmentId),
       })),
     })),
     current: Option.match(current, { onNone: () => null, onSome: named }),
@@ -227,7 +237,7 @@ export interface EnvironmentSwitcher {
   // The Environment chosen under the cursor, none where no row is.
   readonly choose: Effect.Effect<Option.Option<string>>;
   readonly state: Effect.Effect<SwitcherState>;
-  readonly view: Effect.Effect<ShellView["switcher"]>;
+  readonly view: Effect.Effect<NonNullable<ShellView["switcher"]>>;
   readonly onChange: (listener: () => void) => () => void;
 }
 

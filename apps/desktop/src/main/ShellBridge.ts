@@ -59,16 +59,8 @@ const ShellCommandSchema = Schema.Union([
 ]);
 export const decodeShellCommand = Schema.decodeUnknownOption(ShellCommandSchema);
 
-const EMPTY_SWITCHER: ShellView["switcher"] = {
-  open: false,
-  query: "",
-  cursor: 0,
-  sections: [],
-  current: null,
-};
-
 export interface ShellBridgeOptions {
-  // Absent while Native Chat is off: switcher state stays empty and switcher commands are no-ops.
+  // Absent while Native Chat is off: the view has no switcher and switcher commands are no-ops.
   readonly switcher?: EnvironmentSwitcher;
   // The 0248 frame around the Environment shown.
   readonly frame: Effect.Effect<ShellView["frame"]>;
@@ -95,14 +87,13 @@ interface ShellBridge {
 export const serve = Effect.fn("ShellBridge.serve")(function* (options: ShellBridgeOptions) {
   const run = Effect.runPromiseWith(yield* Effect.context<never>());
   const topbars = new Set<number>();
-  const switcherView =
-    options.switcher === undefined ? Effect.succeed(EMPTY_SWITCHER) : options.switcher.view;
+  const switcherView = options.switcher === undefined ? Effect.undefined : options.switcher.view;
   const viewFor = (senderId: number) =>
     Effect.map(Effect.all([switcherView, options.frame]), ([switcher, frame]): ShellView => {
       const room = options.bubbleRoom?.(senderId);
       const download = options.download?.();
       return {
-        switcher,
+        ...(switcher === undefined ? {} : { switcher }),
         panel: options.panelState(),
         frame,
         ...(room === undefined ? {} : { bubbleRoom: Math.max(0, Math.round(room)) }),

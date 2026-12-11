@@ -64,14 +64,14 @@ export const closeOrTell = async (
 ): Promise<void> => {
   const within = options.within ?? 45_000;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  // The timer ends with the race, also when the close fails.
   const closed = await Promise.race([
     app.close().then(() => true),
     new Promise<false>((resolve) => {
       // @effect-diagnostics-next-line globalTimers:off - Playwright's close, a plain promise, is bounded.
       timer = setTimeout(() => resolve(false), within);
     }),
-  ]);
-  clearTimeout(timer);
+  ]).finally(() => clearTimeout(timer));
   if (closed) return;
   const last = options.output.join("").split("\n").slice(-60).join("\n");
   process.stderr.write(

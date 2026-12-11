@@ -1,8 +1,6 @@
-// Whether a release Environment protects its publication (docs/adr/0005, point 3; docs/signing.md),
-// failing closed: GitHub creates an unknown Environment unprotected, accepts any one required
-// reviewer, lets administrators bypass by default, and accepts a custom deployment policy of "*".
-// Stable needs the approver as its only reviewer and no bypass; signing, nightly and stable each
-// need custom deployment policies allowing only their exact refs.
+// Release Environment guard (docs/adr/0005, point 3; docs/signing.md), failing closed:
+// unknown Environments, extra reviewers, admin bypass, and wildcard "*" policies are refused.
+// Stable requires the single approver; signing, nightly, and stable require their exact refs.
 import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";

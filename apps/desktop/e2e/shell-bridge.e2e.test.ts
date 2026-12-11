@@ -221,9 +221,17 @@ describe("the shell's bridge", () => {
     );
   });
 
-  it("answers nobody without Native Chat's flag", async () => {
+  it("answers only the unified top bar with empty switcher when Native Chat's flag is off, and refuses the column", async () => {
     app = await launch(false);
     await columnPage(app);
     assert.strictEqual(await askFromColumn(app), "refused");
+    assert.deepStrictEqual(
+      await inPage(
+        app,
+        "view=unified-topbar",
+        `window.lazurio.shell.getState().then((state) => ({ current: state.switcher.current, sections: state.switcher.sections.length, panel: state.panel.open, frame: state.frame }))`,
+      ),
+      { current: null, sections: 0, panel: false, frame: null },
+    );
   });
 });

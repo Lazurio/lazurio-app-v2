@@ -4,8 +4,8 @@ import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
 // the strip's end, or a tab's microphone under its tab. The strip's view grows by its height while
 // it is open (TabCommand "Bubble"); a press elsewhere, Escape or leaving the strip closes it.
 
-// The strip's own height (MainWindow.STRIP_HEIGHT); the bubble lies under it, over the page.
-const STRIP_HEIGHT = 40;
+// The top bar's own height (UnifiedLayout.TOPBAR_HEIGHT); the bubble lies under it, over the page.
+const STRIP_HEIGHT = 46;
 // Room for the bubble's shadow below it, and its gap under the strip (styles.css, top: 46px).
 const SHADOW = 24;
 const GAP = 6;
@@ -46,7 +46,7 @@ export function Bubble({
     if (element === null) return;
     const send = (height: number) => {
       if (onBubble !== undefined) onBubble(height);
-      else void window.lazurio.tabs.command({ _tag: "Bubble", height });
+      else void window.lazurio.shell.command({ _tag: "Bubble", height });
     };
     const report = () => {
       const height = Math.ceil(element.getBoundingClientRect().bottom) - STRIP_HEIGHT + SHADOW;

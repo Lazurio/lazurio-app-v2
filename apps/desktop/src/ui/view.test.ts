@@ -18,6 +18,7 @@ describe("viewOf", () => {
     assert.strictEqual(viewOf("?view=elsewhere", ""), "column");
     assert.strictEqual(viewOf("?view=native-chat", ""), "column");
     assert.strictEqual(viewOf("?view=native-chat-fixtures", ""), "column");
+    assert.strictEqual(viewOf("?view=tabs", ""), "column");
     assert.strictEqual(viewOf("?view=", ""), "column");
   });
 });

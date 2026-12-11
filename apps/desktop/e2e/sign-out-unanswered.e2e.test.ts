@@ -152,7 +152,7 @@ const launch = async () => {
   });
   child = app.process();
   child.stdout?.on("data", (chunk: Buffer) => output.push(chunk.toString("utf8")));
-  await localPage(app, "view=tabs");
+  await localPage(app, "view=unified-topbar");
 };
 
 // Resolves once the app's output has the line, after the mark.
@@ -168,7 +168,7 @@ const printed = (line: string, from = 0): Promise<void> =>
   });
 
 const signInThroughBrowser = async () => {
-  const strip = await localPage(app, "view=tabs");
+  const strip = await localPage(app, "view=unified-topbar");
   const from = output.join("").length;
   // The page may close before the call answers, as the app quits right after.
   void strip.evaluate(() => window.lazurio.signIn()).catch(() => undefined);
@@ -256,7 +256,7 @@ describe("Lazurio App GEN4's sign-out while Lazurio Auth does not answer", () =>
     step = "starting again while Auth does not answer";
     await launch();
     assert.isTrue(NodeFS.existsSync(sessionFile()));
-    const strip = await localPage(app, "view=tabs");
+    const strip = await localPage(app, "view=unified-topbar");
     const from = output.join("").length;
     void strip.evaluate(() => window.lazurio.signOut()).catch(() => undefined);
     // Before, the sign-out waited here for as long as Auth did not answer.

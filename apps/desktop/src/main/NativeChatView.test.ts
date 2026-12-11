@@ -7,7 +7,7 @@ import type * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 import type * as Electron from "electron";
 
-import { REMOTE_PARTITION } from "./MainWindow.ts";
+import { REMOTE_PARTITION } from "./UnifiedWindow.ts";
 import {
   authorizeChatSender,
   CHAT_PARTITION,
@@ -352,18 +352,18 @@ describe("Option 1 no-local-backend and feature-flagged boundary contract", () =
           "lazurio:chat-socket-open",
         ]);
 
-        // main.ts defaults LAZURIO_APP_NATIVE_CHAT to false and gates partition/bundle/panel behind it.
+        // main.ts defaults LAZURIO_APP_NATIVE_CHAT to false and gates partition/relay/bundle behind it.
         const mainSource = yield* fileSystem.readFileString(path.join(srcRoot, "main/main.ts"));
         const flagIndex = mainSource.indexOf("Config.Boolean(NativeChatView.NATIVE_CHAT_FLAG_ENV)");
         const gateIndex = mainSource.indexOf("if (nativeChatEnabled) {");
         const hardenIndex = mainSource.indexOf("NativeChatView.hardenChatSession()");
+        const relayIndex = mainSource.indexOf("NativeChatRelay.serveNativeChatRelay(");
         const bundleIndex = mainSource.indexOf("LocalScheme.serveChatBundle(");
-        const panelIndex = mainSource.indexOf("NativeChatPanel.make(");
         assert.isAbove(flagIndex, 0);
         assert.isAbove(gateIndex, flagIndex);
         assert.isAbove(hardenIndex, gateIndex);
-        assert.isAbove(bundleIndex, hardenIndex);
-        assert.isAbove(panelIndex, bundleIndex);
+        assert.isAbove(relayIndex, hardenIndex);
+        assert.isAbove(bundleIndex, relayIndex);
 
         const files = yield* collectTsFiles(fileSystem, path, srcRoot);
         assert.isAbove(files.length, 20);

@@ -1,7 +1,7 @@
 {
   "schema": "lazurio.chat-bundle-lock.v1",
   "repository": "Lazurio/t3code",
-  "commit": "c769c4bfdc9a3d077a458334217f233495b61a29",
+  "commit": "8e57a07d87569b338d038938d374af6331a6c673",
   "bundleSchema": "lazurio.chat-bundle.v1",
   "bridgeContract": "lazurio.remote-desktop-bridge.v2",
   "manifestSha256": "959cee9c61132db427a1cdbee30d2afb2f07792f05f77d0a71dfa198277ccd6c",

@@ -13,7 +13,7 @@ import { afterAll, afterEach, assert, beforeAll, describe, it } from "@effect/vi
 import { _electron, type ElectronApplication } from "playwright-core";
 
 import { localPage } from "./local-page.ts";
-import { processState, quitSteps } from "./quit-state.ts";
+import { closeOrTell, processState, quitSteps } from "./quit-state.ts";
 import { removeUserData, temporaryUserData } from "./user-data.ts";
 
 // Nothing serves it: the page of a network the app does not have.
@@ -195,17 +195,21 @@ beforeAll(async () => {
   await launch();
 });
 
-afterAll(async () => {
-  discoveryGate?.resolve();
-  if (child?.exitCode === null && child.signalCode === null) await app.close();
-  removeUserData(userData);
-  auth?.closeAllConnections();
-  await new Promise<void>((resolve) => auth?.close(() => resolve()));
-});
-
 // The step the test is at: a failure, such as a timeout, names it with the app's last lines, which
 // carry no token, so a failure in CI says which wait did not end.
 let step = "";
+
+// Each close is bounded well inside the test's 60 s, which takes about 7 s in CI: a close that
+// does not end prints where the quit stopped, ends the app's process and fails (#26).
+const close = () =>
+  closeOrTell(app, {
+    name: `sign-out-unanswered (${step})`,
+    child,
+    userData,
+    output,
+    within: 20_000,
+  });
+
 afterEach((context) => {
   if (context.task.result?.state !== "fail") return;
   const last = output.join("").split("\n").slice(-60).join("\n");
@@ -214,12 +218,23 @@ afterEach((context) => {
   );
 });
 
+afterAll(async () => {
+  discoveryGate?.resolve();
+  try {
+    if (child?.exitCode === null && child.signalCode === null) await close();
+  } finally {
+    removeUserData(userData);
+    auth?.closeAllConnections();
+    await new Promise<void>((resolve) => auth?.close(() => resolve()));
+  }
+});
+
 describe("Lazurio App GEN4's sign-out while Lazurio Auth does not answer", () => {
   it("signs out at once, and revokes after a quit once Auth answers", async () => {
     step = "signing in through the browser";
     await signInThroughBrowser();
     step = "quitting after the sign-in";
-    await app.close();
+    await close();
     // From the next start on, Lazurio Auth answers nothing: the start's own calls wait.
     discoveryGate = Promise.withResolvers<void>();
     step = "starting again while Auth does not answer";
@@ -242,7 +257,7 @@ describe("Lazurio App GEN4's sign-out while Lazurio Auth does not answer", () =>
     assert.isTrue(NodeFS.existsSync(revocationsFile()));
     // The person quits while the revocation still waits.
     step = "quitting while the revocation waits";
-    await app.close();
+    await close();
     assert.isTrue(NodeFS.existsSync(revocationsFile()));
     assert.lengthOf(revocations, 0);
     // The next start is signed out; Auth still does not answer, then does.

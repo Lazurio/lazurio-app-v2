@@ -27,7 +27,11 @@ describe("main.ts's test hooks", () => {
       const gate = hooks.indexOf("if (!enabled) {");
       // The gate: never in a packaged app, only with LAZURIO_APP_E2E, and it returns first.
       assert.match(hooks.slice(0, gate), /!Electron\.app\.isPackaged &&/u);
-      assert.match(hooks.slice(0, gate), /Config\.Boolean\("LAZURIO_APP_E2E"\)/u);
+      // Off by default: without the variable, an unpackaged start is no test either.
+      assert.match(
+        hooks.slice(0, gate),
+        /Config\.Boolean\("LAZURIO_APP_E2E"\)\.pipe\(Config\.withDefault\(false\)\)/u,
+      );
       for (const limit of LIMITS) {
         const position = hooks.indexOf(limit);
         assert.isAbove(position, hooks.indexOf("return {", gate), limit);

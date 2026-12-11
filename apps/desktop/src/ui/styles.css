@@ -1478,8 +1478,9 @@ body:has(.tabs) {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  /* Clear of Lazurio's name on either side, also with a long Environment's name. */
-  max-width: calc(100% - 180px);
+  /* Clear of the bar's ends on either side, the switcher's 320 px button with Lazurio's name at
+     the start, also with a long Environment's name. */
+  max-width: calc(100% - 840px);
   padding: 2px 12px 3px;
   border-radius: 0 0 8px 8px;
   color: #ffffff;
@@ -1512,4 +1513,237 @@ body:has(.tabs) {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* A narrow bar has no room for the frame's label between its ends: the window's frame and the
+   switcher's dot keep the tone, and the switcher's name says the label (EnvironmentSwitch.tsx). */
+@media (max-width: 1060px) {
+  .unified-frame {
+    display: none;
+  }
+}
+
+/* The Environment switcher's button and the right panel's toggle, as the prototype's
+   `.context-chip` and `.panel-toggle` (screens 01, 06 and 09). */
+.unified-switch,
+.unified-panel-toggle {
+  display: inline-flex;
+  flex: 0 1 auto;
+  gap: 8px;
+  align-items: center;
+  box-sizing: border-box;
+  min-width: 0;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease-out,
+    color 120ms ease-out;
+}
+
+.unified-switch {
+  max-width: 320px;
+  padding-right: 8px;
+}
+
+.unified-panel-toggle {
+  flex: none;
+}
+
+@media (hover: hover) {
+  .unified-switch:hover,
+  .unified-panel-toggle:hover {
+    background: color-mix(in srgb, var(--text) 5%, var(--surface));
+  }
+}
+
+.unified-switch:focus-visible,
+.unified-panel-toggle:focus-visible,
+.switcher__search:focus-visible {
+  outline: 2px solid #3e63dd;
+  outline-offset: 2px;
+}
+
+/* The panel shows: the toggle is pressed, as screen 09's dark button. */
+.unified-panel-toggle[aria-pressed="true"],
+.unified-panel-toggle[aria-pressed="true"]:hover {
+  border-color: var(--text);
+  background: var(--text);
+  color: var(--surface);
+}
+
+.unified-switch__dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ok);
+}
+
+.unified-switch[data-tone="blue"] .unified-switch__dot {
+  background: #3e63dd;
+}
+
+.unified-switch[data-tone="red"] .unified-switch__dot {
+  background: #e5484d;
+}
+
+.unified-switch__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.unified-switch__keys {
+  flex: none;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--text) 7%, var(--surface));
+  color: var(--muted);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.unified-switch__chevron {
+  flex: none;
+  color: var(--muted);
+  transition: transform 160ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.unified-switch[aria-expanded="true"] .unified-switch__chevron {
+  transform: rotate(180deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .unified-switch__chevron {
+    transition: none;
+  }
+}
+
+/* A narrow bar keeps the strip's label and its "?" in reach, as the prototype's narrow screen 05:
+   no Lazurio name, no shortcut on the switcher, and the panel's toggle as its icon alone. */
+@media (max-width: 559px) {
+  .unified-topbar__brand,
+  .unified-switch__keys,
+  .unified-panel-toggle__text {
+    display: none;
+  }
+
+  /* The strip holds the microphone's notice alone here, no tabs to keep room for. */
+  .unified-topbar .tabs__strip {
+    min-width: 0;
+  }
+
+  .unified-panel-toggle {
+    padding: 0 7px;
+  }
+}
+
+/* The switcher's dialog in the bar's bubble (Bubble.tsx), as screen 06's popover. */
+.tabs__bubble[data-bubble="switcher"] {
+  width: min(360px, calc(100vw - 16px));
+}
+
+.switcher {
+  display: grid;
+  gap: 8px;
+  min-height: 0;
+}
+
+.switcher__shortcut {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.switcher__search {
+  box-sizing: border-box;
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  /* 16 px would keep a phone from zooming; a desktop window's search is 13 px as the bubble. */
+  font-size: 13px;
+}
+
+.switcher__list {
+  display: grid;
+  gap: 10px;
+}
+
+.switcher__section {
+  display: grid;
+  gap: 2px;
+}
+
+.switcher__title {
+  padding: 0 8px 2px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.switcher__row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  min-width: 0;
+  padding: 6px 8px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.switcher__row[data-cursor="true"] {
+  background: color-mix(in srgb, var(--text) 7%, var(--surface));
+}
+
+@media (hover: hover) {
+  .switcher__row:hover {
+    background: color-mix(in srgb, var(--text) 5%, var(--surface));
+  }
+}
+
+.switcher__row-text {
+  display: grid;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.switcher__row-name,
+.switcher__row-detail {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.switcher__row-name {
+  font-weight: 500;
+}
+
+.switcher__row-detail {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.switcher__check {
+  flex: none;
+}
+
+.switcher__empty {
+  margin: 0;
+  padding: 4px 8px;
+  color: var(--muted);
 }

@@ -169,6 +169,17 @@ describe("the Environment switcher's model", () => {
     for (const environment of ALL) assert.notInclude(said, `"${environment.environmentId}"`);
   });
 
+  it("names the Environment Chat shows before any choice: the catalog's first", () => {
+    const view = Switcher.switcherViewOf(ALL, Switcher.initial);
+    assert.strictEqual(view.current?.name, SERVICED.name);
+    const marked = view.sections.flatMap((section) => section.rows.filter((row) => row.current));
+    assert.deepStrictEqual(
+      marked.map((row) => row.name),
+      [SERVICED.name],
+    );
+    assert.strictEqual(Switcher.switcherViewOf([], Switcher.initial).current, null);
+  });
+
   it.effect("types, moves and chooses through the store, and tells each change", () =>
     Effect.gen(function* () {
       const switcher = yield* Switcher.make(() => ALL);

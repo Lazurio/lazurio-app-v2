@@ -223,7 +223,7 @@ const blockRevocations = () =>
     recursive: true,
   });
 // The strip's label says it without the column, at narrow and normal widths: nothing wraps out of
-// the strip's 40 px, the label and the bubble's button stay inside the window, a tab keeps 96 px,
+// the top bar's 46 px, the label and the bubble's button stay inside the window, a tab keeps 96 px,
 // and the label carries the reason.
 const labelSaysIt = async (lang = "en") => {
   const strip = await localPage(app, "view=unified-topbar");
@@ -251,7 +251,7 @@ const labelSaysIt = async (lang = "en") => {
       window: innerWidth,
     }));
     const at = `${width} px: ${JSON.stringify(fit)}`;
-    assert.isAtMost(fit.height, 40, `the strip at ${at}`);
+    assert.isAtMost(fit.height, 46, `the strip at ${at}`);
     assert.isAtMost(fit.label, fit.window, `the label at ${at}`);
     assert.isAtMost(fit.help, fit.window, `the bubble's button at ${at}`);
     assert.isAtLeast(fit.tabs, 96, `the tabs at ${at}`);

@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
 
-// A bubble under the tab strip, over the page (prototypes-lazurio#179, B): the label's "Status" at
-// the strip's end, or a tab's microphone under its tab. The strip's view grows by its height while
-// it is open (TabCommand "Bubble"); a press elsewhere, Escape or leaving the strip closes it.
+// A bubble under the top bar, over the page (prototypes-lazurio#179, B): the label's "Status" at
+// the bar's end, or the microphone notice. The top bar's view grows by its height while
+// it is open (ShellCommand "Bubble"); a press elsewhere, Escape or leaving the bar closes it.
 
 // The top bar's own height (UnifiedLayout.TOPBAR_HEIGHT); the bubble lies under it, over the page.
 const STRIP_HEIGHT = 46;
@@ -25,15 +25,15 @@ export function Bubble({
 }: {
   readonly title: string;
   readonly closeLabel: string;
-  // The height under the strip (TabsView.bubbleRoom or ShellView.bubbleRoom).
+  // The height under the top bar (ShellView.bubbleRoom).
   readonly room: number | undefined;
-  // At the strip's end, or from a point at the left (a tab's left edge).
+  // At the bar's end, or from a point at the left.
   readonly place: { readonly end: true } | { readonly left: number };
   // The data-action of the button that opens and closes it: a press there is no press elsewhere.
   // Another button that toggles it too names it in data-bubble-toggle.
   readonly toggle: string;
   readonly name: string;
-  // Reports the bubble's needed height over the page; defaults to the legacy tab strip channel.
+  // Reports the bubble's needed height over the page; defaults to ShellBridge "Bubble".
   readonly onBubble?: ((height: number) => void) | undefined;
   readonly onClose: () => void;
   readonly children: ReactNode;

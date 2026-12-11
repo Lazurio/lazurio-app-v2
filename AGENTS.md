@@ -9,7 +9,7 @@
 >   - consumes a pinned Chat renderer and narrow versioned runtime bridge from **`Lazurio/t3code`** (`→ Lazurio/lazurio-chat`). **Never** copy or fork T3 Code's server, web, or local-desktop backend code (`DesktopApp.ts`, `LoopbackTunnel.ts`, `BrowserImport.ts`) into this repository.
 > - **`Lazurio/lazurio-app`** is the **frozen legacy `Lazurio App (Alpha)`** web-wrapper repository (critical pilot maintenance only). Do **not** port Alpha browser/tab-strip polish or Alpha cover-page work into this repository.
 > - **`GEN5`** is reserved strictly for the **system architecture generation** — never use `GEN5` as the name of this application or repository.
-> - **Transitional Alpha UI scaffolding:** Inherited web-wrapper tab UI files (`Tabs.ts`, `TabStrip.tsx`, `Waiting.tsx`, and related Alpha e2e tests) are kept temporarily from the initial seed only to keep CI green while the unified T3 Code Chat + isolated Chromium right-panel shell replaces them. Do **not** add new features or UI polish to the legacy tab-strip web-wrapper.
+> - **Unified main window (`UnifiedWindow.ts`):** Inherited legacy tab-strip scaffolding (`Tabs.ts`, `TabStrip.tsx`, `MainWindow.ts`, `NativeChatPanel.ts`, `windowLayout.ts`, `LAZURIO_APP_RIGHT_PANEL`, and the three `lazurio:tabs*` preload IPC channels) has been removed in favor of `UnifiedWindow.ts`, `UnifiedTopBar.tsx`, and `ShellBridge.ts` (`Waiting.tsx` remains the shared remote-page cover). Do **not** reintroduce legacy multi-tab web-wrapper features.
 
 Read [docs/architecture/v2-boundary.md](docs/architecture/v2-boundary.md) before changing the two-repo seam, transport, or session boundaries; [docs/adr/0001](docs/adr/0001-technological-foundation.md) before changing tools, versions, or dependency boundaries; and [docs/adr/0002](docs/adr/0002-sign-in-pages.md) before changing which pages a remote view shows.
 
@@ -64,7 +64,7 @@ Node 26.12.1, pnpm 12.14.0, Go 1.27.4 and Rust 1.99.1 (`helpers/device/rust-tool
 - **Pages hold no power.**
   - Only the app's local windows get the preload.
   - A remote page, and above all a module's application, never gets IPC, a key or a tailnet node.
-  - Native Chat runs in its own isolated Electron partition (`persist:lazurio-chat`), strictly separated from web tabs (`persist:lazurio-remote`), public internet pages, and temporary service views.
+  - Native Chat runs in its own isolated Electron partition (`persist:lazurio-chat`), strictly separated from remote views (`persist:lazurio-remote` and per-Environment right-panel partitions), public internet pages, and temporary service views.
   - Switching a Device capability on happens only in a native window.
   - A change that weakens a boundary needs a decision first, and the end-to-end tests must keep refusing it.
 - **The helper protocol never breaks.**

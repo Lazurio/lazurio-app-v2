@@ -703,6 +703,10 @@ const program = Effect.fn("main.program")(function* (
         openBrowser: openInSystemBrowserFor(identity.displayName),
         notice: systemNoticeFor(identity.displayName),
       };
+  // A quit's step as each part of the program ends, in the reverse order of its start (#26): it
+  // runs right before that part's own end, so the last one a hanging quit wrote names the part.
+  const releasing = (part: string) =>
+    Effect.addFinalizer(() => Effect.sync(() => hooks.quitStep(`ending ${part}`)));
   // Released last of the program's scope: a quit's step once every other finalizer ran.
   yield* Effect.addFinalizer(() => Effect.sync(() => hooks.quitStep("finalizers ended")));
   // Electron quits by itself when the last window closes with no listener. Parts end last-started
@@ -1025,6 +1029,7 @@ const program = Effect.fn("main.program")(function* (
   }
   yield* Hardening.hardenSession(Electron.session.defaultSession);
   yield* LocalScheme.serve(path.join(appPath, "dist-ui"), { fixtures: hooks.fixtures });
+  yield* releasing("the app's local scheme");
 
   // The helpers live in a scope of their own, which the updater closes before it installs: on
   // Windows a running helper keeps its .exe locked (docs/adr/0005, point 5).
@@ -1032,6 +1037,7 @@ const program = Effect.fn("main.program")(function* (
   const helpers = yield* Helpers.startAll(
     yield* helperBinaries(hooks.tailnetHelper, hooks.deviceHelper),
   ).pipe(Scope.provide(helpersScope));
+  yield* releasing("the helpers");
   for (const helper of helpers) {
     if (Option.isSome(helper.connection)) {
       hooks.helperStarted(helper.status.name, helper.connection.value.pid);
@@ -1088,6 +1094,7 @@ const program = Effect.fn("main.program")(function* (
     Effect.repeat(Schedule.spaced(AuthClient.REVOKE_AGAIN_EVERY)),
     Effect.forkScoped,
   );
+  yield* releasing("the revocation left over");
   // Networks belong to the signed-in account (SignedOutNetworks): a packaged app that starts
   // signed out removes their list and states and starts no network, so no node signs in through
   // the browser's single sign-on. Development keeps its own tailnets for its tests.
@@ -1120,6 +1127,7 @@ const program = Effect.fn("main.program")(function* (
             ),
         })
       : Tailnet.noTailnets;
+  yield* releasing("the tailnets");
   // The right panel's sessions (PanelSessions), active with Native Chat (round 7.3).
   const panelSessions = nativeChatEnabled
     ? Option.some(
@@ -1139,6 +1147,7 @@ const program = Effect.fn("main.program")(function* (
         }),
       )
     : Option.none<PanelSessions.PanelSessions>();
+  yield* releasing("the panel sessions");
   // Agent Desktop (docs/adr/0006): the Device helper of the helpers list, if this build has it.
   // Its service reads the helper outside the helpers' scope, so the helper's last message after
   // Shutdown reaches the updater; without the helper the computer is always idle.
@@ -1167,12 +1176,14 @@ const program = Effect.fn("main.program")(function* (
     ),
     offer: PERMISSION_GUIDE_AT_FIRST_START,
   });
+  yield* releasing("the Mac permissions");
   // Its switches (contract v3): the Environments the person added, the app's own sign-in with
   // Lazurio Auth and a hand-over for each channel. A switch the person left on goes on again at the
   // start (docs/adr/0006, consent until revoked).
   const deviceEnvironments = yield* DeviceEnvironments.open(
     path.join(Electron.app.getPath("userData"), "agent-desktop-environments.json"),
   );
+  yield* releasing("the Device Environments");
   const switchNotice = (origin: string, problem: DeviceSwitchProblem | "permissions") => {
     const { name } = namedEnvironment(origin, deviceEnvironments.names(origin));
     const words = messages[localeOf(Electron.app.getLocale())].device;
@@ -1203,6 +1214,7 @@ const program = Effect.fn("main.program")(function* (
         auth,
         environments: deviceEnvironments,
       });
+  yield* releasing("the Device switches");
   // Without a Device helper no switch can go on: each the person left on says so.
   if (Option.isNone(device)) {
     for (const origin of deviceEnvironments.origins()) {
@@ -1317,6 +1329,7 @@ const program = Effect.fn("main.program")(function* (
   yield* Effect.suspend(() =>
     Option.isSome(devicePanel) && devicePanel.value.visible() ? permissions.refresh : Effect.void,
   ).pipe(Effect.repeat(Schedule.spaced("2 seconds")), Effect.forkScoped);
+  yield* releasing("the permissions' refresh");
   // The updater's view of the computer: the configured helper's, or the default (always idle).
   const idleByDefault = yield* DeviceActivity;
   const deviceActivity = Option.getOrElse(
@@ -1340,6 +1353,7 @@ const program = Effect.fn("main.program")(function* (
     }),
     (forUpdate) => Effect.sync(() => Electron.autoUpdater.off("before-quit-for-update", forUpdate)),
   );
+  yield* releasing("the update's own quit");
   const updateBoundary = yield* selfUpdateBoundaryFor(identity, appPackageJson);
   // The update feed's GitHub repository, from the packaged app's own app-update.yml; none in
   // development, macOS Beta, or a trial build's local feed, so Beta never queries public GitHub.
@@ -1414,6 +1428,7 @@ const program = Effect.fn("main.program")(function* (
     Effect.provide(ElectronUpdater.layer),
     Effect.provideService(DeviceActivity, deviceActivity),
   );
+  yield* releasing("the updates");
   // Windows: the ready update installs by itself while nobody uses the app (QuietInstall.ts). One
   // quiet install per version in a run; one that did not apply is remembered by the updater
   // (quietNotApplied) and left to the person in later starts too.
@@ -1532,6 +1547,7 @@ const program = Effect.fn("main.program")(function* (
     Effect.sync(() => tailnets.subscribe(broadcastStatus)),
     (stop) => Effect.sync(stop),
   );
+  yield* releasing("the menus' update");
   // The menus offer the ready update by its version (AppMenu.readyVersion): they follow its changes.
   const updateListeners = new Set<() => void>();
   let menuReadyVersion: string | null = null;
@@ -1545,6 +1561,7 @@ const program = Effect.fn("main.program")(function* (
     ),
     Effect.forkScoped,
   );
+  yield* releasing("the updates' changes");
   // Check for updates in the menus: installs the ready update as the window's Restart does,
   // otherwise looks for one now and shows the app's status, where Updates says what it found.
   const checkUpdates = () => {
@@ -1612,6 +1629,7 @@ const program = Effect.fn("main.program")(function* (
     ),
     Effect.forkScoped,
   );
+  yield* releasing("the sign-in's changes");
   // Each time the window's front page enters the Overview, one at most waiting: a moment for the
   // directory to read the person's networks again (NetworkDirectory.entersOverview).
   const overviewEntered = yield* Queue.sliding<void>(1);
@@ -1671,6 +1689,7 @@ const program = Effect.fn("main.program")(function* (
       ),
     ),
   );
+  yield* releasing("the sign-in's IPC");
   // The window follows AuthClient, a cheap read each second: a later attempt in this run that
   // revokes the token ends the warning, whenever that came.
   yield* unrevokedNow.pipe(
@@ -1684,10 +1703,13 @@ const program = Effect.fn("main.program")(function* (
     Effect.repeat(Schedule.spaced("1 second")),
     Effect.forkScoped,
   );
+  yield* releasing("the unrevoked sign-out's notice");
   // Only the app's local windows may pick the channel or install (UpdatesIpc.ts).
   yield* UpdatesIpc.serve(updates);
+  yield* releasing("the updates' IPC");
   // Only the app's local windows see Agent Desktop's state and may press Stop (DeviceIpc.ts).
   yield* DeviceIpc.serve(deviceControls);
+  yield* releasing("the Device's IPC");
   // Feature-flagged Native Chat (default off): only when LAZURIO_APP_NATIVE_CHAT=true does the app
   // harden persist:lazurio-chat, serve the pinned Chat bundle, build the known-Environments
   // catalog, start the session manager, and open the isolated Native Chat panel. Without the flag,
@@ -1869,6 +1891,7 @@ const program = Effect.fn("main.program")(function* (
       (stop) => Effect.sync(stop),
     );
   }
+  yield* releasing("Native Chat");
   // The app ends only when it quits: Quit in the tray, Cmd+Q on a Mac, a session that ends, or
   // opening the window failing. Closing the window hides it (Lifecycle.closeStep), so the app and
   // Agent Desktop run on.
@@ -1887,6 +1910,7 @@ const program = Effect.fn("main.program")(function* (
     }),
     () => Effect.sync(() => Electron.app.off("window-all-closed", endByLastWindow)),
   );
+  yield* releasing("the last window's end");
   yield* hooks.startGate;
   // Every quit while the program runs goes through its end (Lifecycle.beforeQuitStep): a
   // downloaded update installs first (on Windows at the next start instead), a quit while an install
@@ -1904,6 +1928,7 @@ const program = Effect.fn("main.program")(function* (
     Effect.sync(() => Electron.app.on("child-process-gone", childGone)),
     () => Effect.sync(() => Electron.app.off("child-process-gone", childGone)),
   );
+  yield* releasing("the child processes' watch");
   yield* Effect.acquireRelease(
     Effect.sync(() => {
       const beforeQuit = (event: Electron.Event) => {

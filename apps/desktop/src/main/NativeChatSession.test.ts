@@ -2392,6 +2392,27 @@ describe("NativeChatSession", () => {
             ]);
           }
 
+          // A hard 403 on the bounded retry after a transient 503 fails closed too: refused, and the
+          // credentials are wiped, with no call from outside the session.
+          yield* threadsManager.disconnect(TARGET.environmentId);
+          harness.state.listThreadsStatus = 503;
+          const connectedBeforeRefusal = yield* threadsManager.connect(TARGET);
+          assert.strictEqual(connectedBeforeRefusal.state.phase, "connected");
+          const refusalChanges = yield* threadsManager.changes(TARGET.environmentId);
+          const refusedOnRetryFiber = yield* refusalChanges.pipe(
+            Stream.filter((state: NativeChatState) => state.phase === "refused"),
+            Stream.runHead,
+            Effect.forkChild,
+          );
+          harness.state.listThreadsStatus = 403;
+          yield* TestClock.adjust("15 seconds");
+          const refusedOnRetry = yield* Fiber.join(refusedOnRetryFiber);
+          assert.isTrue(Option.isSome(refusedOnRetry));
+          if (Option.isSome(refusedOnRetry) && refusedOnRetry.value.phase === "refused") {
+            assert.strictEqual(refusedOnRetry.value.status, 403);
+          }
+          assert.strictEqual(NodeFS.readdirSync(storageDir).length, 0);
+
           // Hard refusals on initial connect listThreads (401, 403, 409) each fail closed and wipe.
           yield* threadsManager.disconnect(TARGET.environmentId);
           for (const hardStatus of [401, 403, 409] as const) {

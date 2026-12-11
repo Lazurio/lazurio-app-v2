@@ -185,8 +185,8 @@ export const withCatalog = (
   return { ...kept, dialog: { ...kept.dialog, cursor: Math.min(kept.dialog.cursor, last) } };
 };
 
-// The Environment Chat shows: the one chosen, else the catalog's first, as the 0248 frame and the
-// right panel take it (main.ts).
+// The Environment of the right panel and the 0248 frame: the one chosen, else the catalog's first.
+// Chat is not told of it; it shows every Environment's threads (v2#48, the coordinator's variant 1).
 export const shownOf = (
   environments: ReadonlyArray<SwitcherEnvironment>,
   state: SwitcherState,
@@ -197,7 +197,7 @@ export const shownOf = (
   });
 
 // What the top bar draws of the switcher (ShellBridge.ts): names, kinds and the cursor, never an
-// Environment's id; the bar chooses by the cursor. Its current one is the one Chat shows.
+// Environment's id; the bar chooses by the cursor. Its current one is the right panel's and frame's.
 export const switcherViewOf = (
   environments: ReadonlyArray<SwitcherEnvironment>,
   state: SwitcherState,

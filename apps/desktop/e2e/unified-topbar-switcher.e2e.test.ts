@@ -1,6 +1,6 @@
 // End-to-end: the unified window's Environment switcher (EnvironmentSwitch.tsx, round 6, screen 06).
 // Its shortcut, typed in Chat, opens the dialog in the top bar with the keys in its search; the
-// arrows and Enter choose an Environment, the button names it, and Chat gets the keys back. A
+// arrows and Enter choose the right panel's Environment, the button names it, and Chat gets the keys back. A
 // search without a match says so, and Escape closes the dialog.
 // @effect-diagnostics-next-line nodeBuiltinImport:off - The test resolves the app's path.
 import * as NodePath from "node:path";
@@ -183,6 +183,41 @@ describe("the unified window's Environment switcher", () => {
           );
           await press(running, "bar", "Escape");
           assert.strictEqual(await inBarWhen(running, `!(${DIALOG_OPEN})`, NAME), second);
+          // At the window's least width the dialog stays inside it, its close button and rows in reach,
+          // once its opening has run.
+          await running.evaluate(({ BaseWindow }) => {
+            for (const window of BaseWindow.getAllWindows()) {
+              if (window.contentView.children.length >= 2) {
+                window.setMinimumSize(100, 100);
+                window.setContentSize(390, 700);
+              }
+            }
+          });
+          await inBarWhen(running, "window.innerWidth === 390", "true");
+          await inBarWhen(
+            running,
+            "true",
+            `(document.querySelector(".unified-switch").click(), true)`,
+          );
+          const fits = await inBarWhen(
+            running,
+            `${DIALOG_OPEN} && document.getAnimations().length === 0`,
+            `(() => {
+              const box = document.querySelector('[data-bubble="switcher"]').getBoundingClientRect();
+              const reached = (selector) => {
+                const element = document.querySelector(selector);
+                const at = element.getBoundingClientRect();
+                const hit = document.elementFromPoint(at.left + at.width / 2, at.top + at.height / 2);
+                return hit !== null && element.contains(hit);
+              };
+              return {
+                inside: box.left >= 8 && box.right <= window.innerWidth - 8,
+                close: reached('[data-bubble="switcher"] [data-action="environment-switcher-close"]'),
+                row: reached('[data-switcher-index="1"]'),
+              };
+            })()`,
+          );
+          assert.deepStrictEqual(fits, { inside: true, close: true, row: true });
         }),
       ),
   );

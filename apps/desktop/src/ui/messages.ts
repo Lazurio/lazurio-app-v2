@@ -515,6 +515,8 @@ interface SwitcherText {
   readonly title: string;
   // "{keys}" stands for the shortcut, as the system writes it.
   readonly shortcut: string;
+  // What the choice changes: the right panel and the window's frame, never Chat (v2#48).
+  readonly scope: string;
   readonly search: string;
   readonly close: string;
   readonly current: string;
@@ -535,12 +537,13 @@ const cs: Text = {
   frame: { shared: "Sdílené", serviced: "Cizí Prostředí" },
   switcher: {
     none: "Prostředí",
-    open: "Přepnout Prostředí",
-    title: "Přepnout Prostředí",
+    open: "Prostředí pravého panelu",
+    title: "Prostředí pravého panelu",
     shortcut: "Zkratka: {keys}",
+    scope: "Volba změní pravý panel a rámeček okna. Chat dál ukazuje vlákna všech Prostředí.",
     search: "Hledat Prostředí",
     close: "Zavřít",
-    current: "Zobrazené",
+    current: "V panelu",
     empty: "Hledání neodpovídá žádné Prostředí.",
     recent: "Naposledy",
     home: "Domů (vaše Prostředí)",
@@ -1035,12 +1038,14 @@ const en: Text = {
   frame: { shared: "Shared", serviced: "Someone else's Environment" },
   switcher: {
     none: "Environment",
-    open: "Switch Environment",
-    title: "Switch Environment",
+    open: "Right panel's Environment",
+    title: "Right panel's Environment",
     shortcut: "Shortcut: {keys}",
+    scope:
+      "The choice changes the right panel and the window's frame. Chat keeps showing every Environment's threads.",
     search: "Search Environments",
     close: "Close",
-    current: "Shown",
+    current: "In the panel",
     empty: "No Environment matches the search.",
     recent: "Recent",
     home: "Home (your Environments)",

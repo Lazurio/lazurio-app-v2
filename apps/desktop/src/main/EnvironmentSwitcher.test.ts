@@ -169,7 +169,7 @@ describe("the Environment switcher's model", () => {
     for (const environment of ALL) assert.notInclude(said, `"${environment.environmentId}"`);
   });
 
-  it("names the Environment Chat shows before any choice: the catalog's first", () => {
+  it("names the right panel's Environment before any choice: the catalog's first", () => {
     const view = Switcher.switcherViewOf(ALL, Switcher.initial);
     assert.strictEqual(view.current?.name, SERVICED.name);
     const marked = view.sections.flatMap((section) => section.rows.filter((row) => row.current));

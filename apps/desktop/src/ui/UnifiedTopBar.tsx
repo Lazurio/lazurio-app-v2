@@ -143,13 +143,15 @@ export function UnifiedTopBar() {
         </div>
       ) : null}
       <div className="unified-topbar__brand">Lazurio</div>
-      <EnvironmentSwitch
-        text={words}
-        switcher={shell?.switcher}
-        frame={frame}
-        room={shell?.bubbleRoom}
-        onBubble={reportBubble}
-      />
+      {shell?.switcher === undefined ? null : (
+        <EnvironmentSwitch
+          text={words}
+          switcher={shell.switcher}
+          frame={frame}
+          room={shell.bubbleRoom}
+          onBubble={reportBubble}
+        />
+      )}
       <div className="tabs__strip">
         {shell?.panel.microphone === true ? (
           <button
@@ -186,31 +188,33 @@ export function UnifiedTopBar() {
         />
       )}
       <StripLabel text={words} room={shell?.bubbleRoom} onBubble={reportBubble} />
-      <button
-        type="button"
-        className="unified-panel-toggle"
-        data-action="panel-toggle"
-        aria-label={words.panelToggle}
-        aria-pressed={panelOpen}
-        onClick={() => void window.lazurio.shell.command({ _tag: "PanelToggle" })}
-      >
-        <svg width={16} height={16} viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-          <rect
-            x="2"
-            y="2.75"
-            width="12"
-            height="10.5"
-            rx="1.75"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.4"
-          />
-          <path d="M9.5 3v10" stroke="currentColor" strokeWidth="1.4" />
-        </svg>
-        <span className="unified-panel-toggle__text" aria-hidden="true">
-          {words.panelToggle}
-        </span>
-      </button>
+      {shell?.panel.toggles === true ? (
+        <button
+          type="button"
+          className="unified-panel-toggle"
+          data-action="panel-toggle"
+          aria-label={words.panelToggle}
+          aria-pressed={panelOpen}
+          onClick={() => void window.lazurio.shell.command({ _tag: "PanelToggle" })}
+        >
+          <svg width={16} height={16} viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+            <rect
+              x="2"
+              y="2.75"
+              width="12"
+              height="10.5"
+              rx="1.75"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.4"
+            />
+            <path d="M9.5 3v10" stroke="currentColor" strokeWidth="1.4" />
+          </svg>
+          <span className="unified-panel-toggle__text" aria-hidden="true">
+            {words.panelToggle}
+          </span>
+        </button>
+      ) : null}
       {microphoneLeft !== null ? (
         <Bubble
           title={text.microphone.title}

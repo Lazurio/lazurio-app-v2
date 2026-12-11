@@ -11,7 +11,7 @@ import { indexed, movesTo, rowDetail, sectionTitle, shortcutKeys } from "./switc
 // it. The main process holds the dialog's state (EnvironmentSwitcher.ts); the bar draws it and asks
 // for each step over the shell's bridge (ShellBridge.ts).
 
-type Switcher = ShellView["switcher"];
+type Switcher = NonNullable<ShellView["switcher"]>;
 
 const MAC = navigator.userAgent.includes("Mac");
 const command = (asked: Parameters<typeof window.lazurio.shell.command>[0]) =>
@@ -25,7 +25,7 @@ export function EnvironmentSwitch({
   onBubble,
 }: {
   readonly text: Text;
-  readonly switcher: Switcher | undefined;
+  readonly switcher: Switcher;
   readonly frame: ShellView["frame"];
   readonly room: number | undefined;
   // The bar's report of its bubble's height (Bubble.tsx).
@@ -34,11 +34,11 @@ export function EnvironmentSwitch({
   const words = text.switcher;
   const button = useRef<HTMLButtonElement>(null);
   const [left, setLeft] = useState(8);
-  const open = switcher?.open === true;
+  const open = switcher.open;
   useEffect(() => {
     if (open) setLeft(button.current?.getBoundingClientRect().left ?? 8);
   }, [open]);
-  const current = switcher?.current ?? null;
+  const current = switcher.current;
   // As the prototype's button says it: the Environment and its Organization.
   const name =
     current === null
@@ -83,7 +83,7 @@ export function EnvironmentSwitch({
           />
         </svg>
       </button>
-      {open && switcher !== undefined ? (
+      {open ? (
         <Bubble
           title={words.title}
           closeLabel={words.close}

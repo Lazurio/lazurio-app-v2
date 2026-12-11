@@ -586,7 +586,9 @@ describe("unified right panel host (Round 7.2)", () => {
       const shellState = await bar.evaluate(() => window.lazurio.shell.getState());
       assert.strictEqual(shellState.panel.open, true);
       assert.isNull(shellState.frame);
-      assert.strictEqual(shellState.switcher.sections.length, 0);
+      // Without Native Chat the bar gets neither a switcher nor the panel's toggle to draw.
+      assert.isUndefined(shellState.switcher);
+      assert.isUndefined(shellState.panel.toggles);
       const summary = await defaultApp.evaluate(({ BaseWindow, webContents }) => ({
         windows: BaseWindow.getAllWindows().length,
         hasChat: webContents

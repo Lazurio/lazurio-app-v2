@@ -1547,7 +1547,12 @@ body:has(.tabs) {
     color 120ms ease-out;
 }
 
+/* The switcher yields first, down to its dot and chevron (border, padding, dot, two gaps and the
+   chevron), so the strip's label and its "?" keep their room; its label still names the
+   Environment. */
 .unified-switch {
+  flex-shrink: 100;
+  min-width: 56px;
   max-width: 320px;
   padding-right: 8px;
 }
@@ -1628,8 +1633,9 @@ body:has(.tabs) {
   }
 }
 
-/* A narrow bar keeps the strip's label and its "?" in reach, as the prototype's narrow screen 05:
-   no Lazurio name, no shortcut on the switcher, and the panel's toggle as its icon alone. */
+/* A narrow bar keeps the strip's label (at least 96 px) and its "?" in reach, as the prototype's
+   narrow screen 05: no Lazurio name, no shortcut on the switcher, whose name yields first, and the
+   panel's toggle as its icon alone. */
 @media (max-width: 559px) {
   .unified-topbar__brand,
   .unified-switch__keys,
@@ -1637,9 +1643,10 @@ body:has(.tabs) {
     display: none;
   }
 
-  /* The strip holds the microphone's notice alone here, no tabs to keep room for. */
-  .unified-topbar .tabs__strip {
-    min-width: 0;
+  .unified-switch {
+    gap: 4px;
+    min-width: 42px;
+    padding: 0 6px;
   }
 
   .unified-panel-toggle {

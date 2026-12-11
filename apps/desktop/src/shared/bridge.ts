@@ -386,7 +386,8 @@ type ShellSectionTitle =
   | { readonly _tag: "Organization"; readonly name: string | null };
 
 export interface ShellView {
-  readonly switcher: {
+  // Absent while Native Chat is off: there is no switcher, so the bar draws none.
+  readonly switcher?: {
     readonly open: boolean;
     readonly query: string;
     readonly cursor: number;
@@ -403,6 +404,8 @@ export interface ShellView {
     readonly canGoForward?: boolean;
     // The current remote page asked for the microphone, which the app refused.
     readonly microphone?: true;
+    // The bar may open and close the right panel: only with Native Chat, whose panel it is.
+    readonly toggles?: true;
   };
   // The 0248 frame around the Environment shown (EnvironmentFrame.ts), none around one's own.
   readonly frame: { readonly tone: "blue" | "red"; readonly environment: string } | null;

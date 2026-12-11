@@ -241,6 +241,19 @@ describe("Lazurio App GEN4's sign-out while Lazurio Auth does not answer", () =>
     await signInThroughBrowser();
     step = "quitting after the sign-in";
     await close();
+    // A quit that ends writes each part's end, the last started first, and then the program's.
+    const ended = quitSteps(userData, stepsMark);
+    const order = [
+      "ending the child processes' watch",
+      "ending the helpers",
+      "finalizers ended",
+    ].map((part) => ended.indexOf(part));
+    assert.isAbove(order[0] ?? -1, -1, ended);
+    assert.deepStrictEqual(
+      [...order].sort((x, y) => x - y),
+      order,
+      ended,
+    );
     // From the next start on, Lazurio Auth answers nothing: the start's own calls wait.
     discoveryGate = Promise.withResolvers<void>();
     step = "starting again while Auth does not answer";

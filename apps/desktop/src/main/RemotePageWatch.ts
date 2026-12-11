@@ -53,6 +53,26 @@ class RemoteLoadError extends Schema.TaggedError<RemoteLoadError>()("RemoteLoadE
 // What the remote page's renderer sees, for the log (visibility, inner size, idle time).
 const PAGE_STATE = `({ visibility: document.visibilityState, width: innerWidth, height: innerHeight })`;
 
+interface PageShownRouting {
+  readonly source: "main" | "panel";
+  readonly url: string;
+  readonly frontPage: string | undefined;
+  readonly entersOverview: (previous: string | undefined, next: string) => boolean;
+  readonly onShellNames: () => void;
+  readonly onDevicePageShown: (url: string) => void;
+  readonly onOverviewEntered: () => void;
+}
+
+// Routes a committed remote-page load: ShellNames runs for both windows, while Agent Desktop's
+// addable offer and Overview network-directory refreshes stay scoped to the main window alone.
+export const routePageShown = (input: PageShownRouting): string | undefined => {
+  input.onShellNames();
+  if (input.source !== "main") return input.frontPage;
+  input.onDevicePageShown(input.url);
+  if (input.entersOverview(input.frontPage, input.url)) input.onOverviewEntered();
+  return input.url;
+};
+
 // A view's page while it lives; a destroyed view's webContents throws on access during quit.
 export const liveContents = (
   view: Electron.WebContentsView | undefined,

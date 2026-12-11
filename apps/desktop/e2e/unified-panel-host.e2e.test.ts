@@ -314,6 +314,8 @@ describe("unified right panel host (Round 7.2)", () => {
         await expect
           .poll(async () => (await mainStrip.evaluate(() => window.lazurio.status())).page.outcome)
           .toBe("shown");
+        // Opening an Environment in the right panel must not overwrite MainWindow's addable state.
+        assert.isNull((await mainStrip.evaluate(() => window.lazurio.device.getState())).addable);
         const overviewHitsBefore = requests.filter((entry) =>
           entry.startsWith("overview.example.lazurio.io/"),
         ).length;

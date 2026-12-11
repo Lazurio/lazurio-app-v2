@@ -64,7 +64,7 @@ Node 26.12.1, pnpm 12.14.0, Go 1.27.4 and Rust 1.99.1 (`helpers/device/rust-tool
 - **Pages hold no power.**
   - Only the app's local windows get the preload.
   - A remote page, and above all a module's application, never gets IPC, a key or a tailnet node.
-  - Native Chat runs in its own isolated Electron partition (`persist:lazurio-chat`), strictly separated from web tabs (`persist:lazurio-remote`), public internet pages, and temporary service views.
+  - Native Chat runs in its own isolated Electron partition (`persist:lazurio-chat`), strictly separated from remote views (`persist:lazurio-remote` and per-Environment right-panel partitions), public internet pages, and temporary service views.
   - Switching a Device capability on happens only in a native window.
   - A change that weakens a boundary needs a decision first, and the end-to-end tests must keep refusing it.
 - **The helper protocol never breaks.**

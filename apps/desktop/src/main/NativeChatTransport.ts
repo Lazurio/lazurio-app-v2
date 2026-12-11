@@ -2279,7 +2279,7 @@ export const makeTransport = (options: NativeChatTransportOptions): NativeChatTr
 
       // Try `?omitIdleSubagents=1` first under the 4 MiB cap, falling back once to
       // `omitOlderSettled=1` (fresh DPoP jti). If even the compact snapshot exceeds 4 MiB, return
-      // `snapshotTruncated: true` so the session uses bounded WS RPC paging and search.
+      // `snapshotTruncated: true` so the session pages older threads over bounded WS RPC.
       const primaryResult = yield* fetchShell(`${SHELL_SNAPSHOT_PATH}?omitIdleSubagents=1`).pipe(
         Effect.result,
       );

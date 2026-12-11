@@ -13,7 +13,7 @@ import { afterAll, afterEach, assert, beforeAll, describe, it } from "@effect/vi
 import { _electron, type ElectronApplication } from "playwright-core";
 
 import { localPage } from "./local-page.ts";
-import { closeOrTell, processState, quitSteps } from "./quit-state.ts";
+import { closeOrTell, processState, quitSteps, quitStepsMark } from "./quit-state.ts";
 import { removeUserData, temporaryUserData } from "./user-data.ts";
 
 // Nothing serves it: the page of a network the app does not have.
@@ -135,8 +135,13 @@ const serveAuth = async (request: NodeHttp.IncomingMessage, response: NodeHttp.S
 const sessionFile = () => NodePath.join(userData, "auth", "session.sealed");
 const revocationsFile = () => NodePath.join(userData, "auth", "revocations.sealed");
 
+// Where the app's steps file ended before the current launch: the test launches three times with
+// the same data, and a failure shows only the current launch's steps.
+let stepsMark = 0;
+
 const launch = async () => {
   output.length = 0;
+  stepsMark = quitStepsMark(userData);
   app = await _electron.launch({
     args: [NodePath.resolve(import.meta.dirname, "..")],
     chromiumSandbox: process.env["LAZURIO_APP_E2E_OS_SANDBOX"] === "true",
@@ -208,13 +213,14 @@ const close = () =>
     userData,
     output,
     within: 20_000,
+    since: stepsMark,
   });
 
 afterEach((context) => {
   if (context.task.result?.state !== "fail") return;
   const last = output.join("").split("\n").slice(-60).join("\n");
   process.stderr.write(
-    `sign-out-unanswered stopped at: ${step}\n${processState(child)}\nquit steps:\n${quitSteps(userData)}${last}\n`,
+    `sign-out-unanswered stopped at: ${step}\n${processState(child)}\nquit steps:\n${quitSteps(userData, stepsMark)}${last}\n`,
   );
 });
 

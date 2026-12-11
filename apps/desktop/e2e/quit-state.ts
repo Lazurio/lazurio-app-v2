@@ -42,12 +42,26 @@ export const processState = (child: AppProcess | undefined): string => {
   ].join("\n");
 };
 
-// The quit's steps the app wrote: none means the quit never reached the app's program.
-export const quitSteps = (userData: string | undefined): string => {
-  const file = userData === undefined ? undefined : NodePath.join(userData, "e2e-restarts");
-  return file !== undefined && NodeFS.existsSync(file)
-    ? NodeFS.readFileSync(file, "utf8")
-    : "(no quit step written)\n";
+const restartsFile = (userData: string | undefined) =>
+  userData === undefined ? undefined : NodePath.join(userData, "e2e-restarts");
+
+// Where the app's steps file ends now: taken right before a launch, so that the steps of that
+// launch alone can be read, apart from an earlier launch's with the same data.
+export const quitStepsMark = (userData: string | undefined): number => {
+  const file = restartsFile(userData);
+  return file !== undefined && NodeFS.existsSync(file) ? NodeFS.statSync(file).size : 0;
+};
+
+// The quit's steps the app wrote since the mark: none means this launch's quit never reached the
+// app's program, whatever an earlier launch with the same data wrote.
+export const quitSteps = (userData: string | undefined, since = 0): string => {
+  const file = restartsFile(userData);
+  const written =
+    file !== undefined && NodeFS.existsSync(file)
+      ? NodeFS.readFileSync(file).subarray(since).toString("utf8")
+      : "";
+  const label = since > 0 ? "since this launch" : "of this data";
+  return written === "" ? `(no quit step written ${label})\n` : `(${label})\n${written}`;
 };
 
 // Closes the app as app.close() does; a close still running after `within` prints where the quit
@@ -60,6 +74,8 @@ export const closeOrTell = async (
     readonly userData: string | undefined;
     readonly output: ReadonlyArray<string>;
     readonly within?: number;
+    // The steps file's end before this launch (quitStepsMark), when its data had a launch before.
+    readonly since?: number;
   },
 ): Promise<void> => {
   const within = options.within ?? 45_000;
@@ -76,7 +92,7 @@ export const closeOrTell = async (
   const last = options.output.join("").split("\n").slice(-60).join("\n");
   process.stderr.write(
     `${options.name}: app.close() did not end within ${within} ms\n` +
-      `${processState(options.child)}\nquit steps:\n${quitSteps(options.userData)}${last}\n`,
+      `${processState(options.child)}\nquit steps:\n${quitSteps(options.userData, options.since)}${last}\n`,
   );
   options.child?.kill("SIGKILL");
   throw new Error(`${options.name}: app.close() did not end within ${within} ms`);

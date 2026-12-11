@@ -4,6 +4,7 @@ import type { DownloadNote as DownloadNoteData, ShellView } from "../shared/brid
 
 import { Bubble } from "./Bubble.tsx";
 import { downloadSentence } from "./downloadSentence.ts";
+import { EnvironmentSwitch } from "./EnvironmentSwitch.tsx";
 import { followState } from "./followState.ts";
 import { localeOf, messages, type TabsText } from "./messages.ts";
 import { StripLabel } from "./StripLabel.tsx";
@@ -80,8 +81,8 @@ function DownloadNote({
 }
 
 // The unified main window's top bar (round 6 + round 7.3): Back/Forward/Reload when a remote page
-// is open, Lazurio's name, the 0248 frame label, microphone-refused notice, download sentence, and
-// the strip label with the agent's Stop (StripLabel.tsx), all over ShellBridge (lazurio:shell-*).
+// is open, Lazurio's name and the Environment switcher (screen 06), the 0248 frame label, notices,
+// the strip label with the agent's Stop, and the right panel's toggle, all over ShellBridge.
 export function UnifiedTopBar() {
   const words = messages[localeOf(navigator.language)];
   const text = words.tabs;
@@ -142,6 +143,13 @@ export function UnifiedTopBar() {
         </div>
       ) : null}
       <div className="unified-topbar__brand">Lazurio</div>
+      <EnvironmentSwitch
+        text={words}
+        switcher={shell?.switcher}
+        frame={frame}
+        room={shell?.bubbleRoom}
+        onBubble={reportBubble}
+      />
       <div className="tabs__strip">
         {shell?.panel.microphone === true ? (
           <button
@@ -178,6 +186,31 @@ export function UnifiedTopBar() {
         />
       )}
       <StripLabel text={words} room={shell?.bubbleRoom} onBubble={reportBubble} />
+      <button
+        type="button"
+        className="unified-panel-toggle"
+        data-action="panel-toggle"
+        aria-label={words.panelToggle}
+        aria-pressed={panelOpen}
+        onClick={() => void window.lazurio.shell.command({ _tag: "PanelToggle" })}
+      >
+        <svg width={16} height={16} viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+          <rect
+            x="2"
+            y="2.75"
+            width="12"
+            height="10.5"
+            rx="1.75"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.4"
+          />
+          <path d="M9.5 3v10" stroke="currentColor" strokeWidth="1.4" />
+        </svg>
+        <span className="unified-panel-toggle__text" aria-hidden="true">
+          {words.panelToggle}
+        </span>
+      </button>
       {microphoneLeft !== null ? (
         <Bubble
           title={text.microphone.title}

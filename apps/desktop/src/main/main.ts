@@ -929,14 +929,11 @@ const program = Effect.gen(function* () {
     });
   // The 0248 frame around the Environment shown: the switcher's choice, else the catalog's first.
   const shownFrame = (switcher: EnvironmentSwitcher.EnvironmentSwitcher) =>
-    Effect.map(switcher.state, (state) => {
-      const environments = switcherEnvironments();
-      const shown = Option.match(state.current, {
-        onNone: () => environments[0],
-        onSome: (id) => environments.find((each) => each.environmentId === id),
-      });
-      return EnvironmentFrame.frameOf(shown);
-    });
+    Effect.map(switcher.state, (state) =>
+      EnvironmentFrame.frameOf(
+        Option.getOrUndefined(EnvironmentSwitcher.shownOf(switcherEnvironments(), state)),
+      ),
+    );
   if (nativeChatEnabled) {
     const switcher = yield* EnvironmentSwitcher.make(switcherEnvironments);
     environmentSwitcher = Option.some(switcher);
@@ -1813,7 +1810,11 @@ const program = Effect.gen(function* () {
       Effect.runForkWith(panelServices)(
         Effect.all([shownFrame(switcher), switcher.state]).pipe(
           Effect.map(([frame, state]) => {
-            Option.map(windowControls, (controls) => controls.setFrame(frame?.tone ?? null));
+            Option.map(windowControls, (controls) => {
+              controls.setFrame(frame?.tone ?? null);
+              // The switcher's dialog takes the keys while it is open (UnifiedWindow.switcherShown).
+              controls.switcherShown(state.dialog._tag === "Open");
+            });
             if (Option.getOrNull(state.current) === Option.getOrNull(chosen)) return;
             chosen = state.current;
             Option.map(windowControls, (controls) => controls.environmentChanged());

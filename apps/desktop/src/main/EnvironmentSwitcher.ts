@@ -185,15 +185,25 @@ export const withCatalog = (
   return { ...kept, dialog: { ...kept.dialog, cursor: Math.min(kept.dialog.cursor, last) } };
 };
 
+// The Environment Chat shows: the one chosen, else the catalog's first, as the 0248 frame and the
+// right panel take it (main.ts).
+export const shownOf = (
+  environments: ReadonlyArray<SwitcherEnvironment>,
+  state: SwitcherState,
+): Option.Option<SwitcherEnvironment> =>
+  Option.match(state.current, {
+    onNone: () => Option.fromUndefinedOr(environments[0]),
+    onSome: (id) => Option.fromUndefinedOr(environments.find((each) => each.environmentId === id)),
+  });
+
 // What the top bar draws of the switcher (ShellBridge.ts): names, kinds and the cursor, never an
-// Environment's id; the bar chooses by the cursor.
+// Environment's id; the bar chooses by the cursor. Its current one is the one Chat shows.
 export const switcherViewOf = (
   environments: ReadonlyArray<SwitcherEnvironment>,
   state: SwitcherState,
 ): ShellView["switcher"] => {
-  const current = Option.flatMap(state.current, (id) =>
-    Option.fromUndefinedOr(environments.find((each) => each.environmentId === id)),
-  );
+  const current = shownOf(environments, state);
+  const shownId = Option.map(current, (environment) => environment.environmentId);
   const named = (environment: SwitcherEnvironment) =>
     environment.organization === undefined
       ? { name: environment.name }
@@ -210,7 +220,7 @@ export const switcherViewOf = (
       rows: section.environments.map((environment) => ({
         ...named(environment),
         kind: environment.kind,
-        current: Option.contains(state.current, environment.environmentId),
+        current: Option.contains(shownId, environment.environmentId),
       })),
     })),
     current: Option.match(current, { onNone: () => null, onSome: named }),

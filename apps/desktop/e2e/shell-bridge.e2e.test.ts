@@ -174,12 +174,12 @@ describe("the shell's bridge", () => {
       }, `({ bridge: typeof window.lazurio, chatBridge: typeof window.lazurioChat })`);
     }
     assert.deepStrictEqual(chat, { bridge: "undefined", chatBridge: "undefined" });
-    // The top bar opens the right panel on the first Environment's Launchpad: loaded, at that
-    // origin, without the bridge.
+    // The top bar's toggle opens the right panel on the first Environment's Launchpad: loaded, at
+    // that origin, without the bridge.
     await inPage(
       app,
       "view=unified-topbar",
-      `window.lazurio.shell.command({ _tag: "PanelToggle" }).then(() => "asked")`,
+      `(document.querySelector('[data-action="panel-toggle"]').click(), "asked")`,
     );
     assert.deepStrictEqual(await inPage(app, `https://${A}/`, PAGE), {
       origin: `https://${A}`,
@@ -191,6 +191,15 @@ describe("the shell's bridge", () => {
       switcher: "object",
       panel: true,
     });
+    // The toggle says the panel shows once the bar has its state.
+    for (;;) {
+      const pressed = await inPage(
+        app,
+        "view=unified-topbar",
+        `document.querySelector('[data-action="panel-toggle"]').getAttribute("aria-pressed")`,
+      );
+      if (pressed === "true") break;
+    }
     // Choosing the other Environment (Domů: Env a, then Env b) moves the open panel to its page.
     await inPage(
       app,

@@ -525,11 +525,13 @@ interface SwitcherText {
   readonly home: string;
   readonly withoutOrganization: string;
   // The kinds a person knows (decision 0207): Osobní, Pracovní, Týmové; one with automations is a
-  // Work Environment. The catalog's "services" has no name for people yet, so its row says none.
+  // Work Environment. The catalog's "services", someone else's Environment the person services, is
+  // marked as the 0248 frame names it (Matěj, 2026-12-11).
   readonly kinds: {
     readonly personal: string;
     readonly work: string;
     readonly team: string;
+    readonly serviced: string;
   };
 }
 
@@ -552,6 +554,7 @@ const cs: Text = {
       personal: "Osobní Prostředí",
       work: "Pracovní Prostředí",
       team: "Týmové Prostředí",
+      serviced: "Cizí Prostředí",
     },
   },
   panelToggle: "Aplikace",
@@ -1054,6 +1057,7 @@ const en: Text = {
       personal: "Personal Environment",
       work: "Work Environment",
       team: "Team Environment",
+      serviced: "Someone else's Environment",
     },
   },
   panelToggle: "Apps",

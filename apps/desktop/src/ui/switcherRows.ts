@@ -20,8 +20,8 @@ export const sectionTitle = (title: Title, words: Text["switcher"]): string => {
   }
 };
 
-// The kind as people name it (decision 0207), none for the catalog's "services".
-const kindOf = (kind: Row["kind"], words: Text["switcher"]): string | undefined => {
+// The kind as people name it (decision 0207); the catalog's "services" as someone else's.
+const kindOf = (kind: Row["kind"], words: Text["switcher"]): string => {
   switch (kind) {
     case "personal":
       return words.kinds.personal;
@@ -31,7 +31,7 @@ const kindOf = (kind: Row["kind"], words: Text["switcher"]): string | undefined 
     case "team":
       return words.kinds.team;
     case "services":
-      return undefined;
+      return words.kinds.serviced;
   }
 };
 

@@ -64,7 +64,7 @@ const MIN_HEIGHT = 420;
 const BUBBLE_MAX = 480;
 
 // What the right panel shows: the page, its session, and what its Waiting "First page" button targets.
-export interface PanelPage {
+interface PanelPage {
   readonly session: Electron.Session;
   readonly address: string;
   readonly firstTarget?: FirstPageTarget;

@@ -5,7 +5,8 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 
 // Test-only timing overrides, and the tests' Native Chat Environments, are read only inside
-// main.ts's testHooks, which a packaged app or a start without LAZURIO_APP_E2E leaves first.
+// main.ts's testHooks, which a packaged app or a start without LAZURIO_APP_E2E leaves first; the
+// hooks it returns there, the quit's steps among them, do nothing.
 const LIMITS = [
   "LAZURIO_APP_E2E_REVOCATION_WITHIN_MS",
   "LAZURIO_APP_E2E_STALL_MS",
@@ -33,6 +34,13 @@ describe("main.ts's test hooks", () => {
         // Nowhere else in main.ts.
         assert.strictEqual(source.split(limit).length - 1, 1, limit);
       }
+      // Behind the gate the quit's steps and the program's end do nothing: nothing is written
+      // to the disk or the output outside a test. Only the enabled hooks write.
+      const disabled = hooks.slice(gate, hooks.indexOf("\n  }\n", gate));
+      assert.include(disabled, "quitStep: (_step: string) => {},");
+      assert.include(disabled, "programEnds: (_how: string) => {},");
+      assert.notInclude(disabled, "appendFileSync");
+      assert.notInclude(disabled, "process.stdout.write");
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

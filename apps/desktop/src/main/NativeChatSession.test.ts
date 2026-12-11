@@ -2442,6 +2442,11 @@ describe("NativeChatSession", () => {
           const olderDataset = Array.from({ length: 75 }, (_, idx) => makeSettledRow(idx + 1));
           let datasetLength = 75;
           let countAuthRefuse = false;
+          // While set, the seed page's request gets no answer: the test answers it later.
+          let heldSeed:
+            | { readonly id: string; readonly reply: (raw: string) => void }
+            | null
+            | undefined;
           harness.state.onWsSend = (raw, reply) => {
             const parsed = JSON.parse(raw) as {
               _tag?: string;
@@ -2499,6 +2504,10 @@ describe("NativeChatSession", () => {
                     },
                   }),
                 );
+                return;
+              }
+              if (heldSeed === null) {
+                heldSeed = { id: parsed.id, reply };
                 return;
               }
               reply(
@@ -2573,6 +2582,45 @@ describe("NativeChatSession", () => {
           assert.strictEqual(countRefusedState.state.phase, "refused");
           assert.strictEqual(NodeFS.readdirSync(storageDir).length, 0);
           countAuthRefuse = false;
+
+          // A seed page that gets no answer times out after 15 s: connect ends connected with the
+          // older threads marked failed, and a late refusal of that request still fails closed
+          // (0252 wipe + WS close 1000).
+          yield* threadsManager.disconnect(TARGET.environmentId);
+          heldSeed = null;
+          const heldConnect = yield* threadsManager.connect(TARGET).pipe(Effect.forkChild);
+          while (heldSeed === null) yield* Effect.yieldNow;
+          const lateWs = harness.sockets.at(-1);
+          yield* TestClock.adjust("15 seconds");
+          const timedOutSnap = yield* Fiber.join(heldConnect);
+          assert.strictEqual(timedOutSnap.state.phase, "connected");
+          if (timedOutSnap.state.phase === "connected") {
+            assert.isTrue(timedOutSnap.state.olderThreadsLoadFailed);
+          }
+          assert.isAbove(NodeFS.readdirSync(storageDir).length, 0);
+          const refusedLate = yield* (yield* threadsManager.changes(TARGET.environmentId)).pipe(
+            Stream.filter((state: NativeChatState) => state.phase === "refused"),
+            Stream.runHead,
+            Effect.forkChild,
+          );
+          const late = heldSeed as { readonly id: string; readonly reply: (raw: string) => void };
+          late.reply(
+            JSON.stringify({
+              _tag: "Exit",
+              requestId: late.id,
+              exit: {
+                _tag: "Failure",
+                cause: [{ _tag: "Fail", error: { _tag: "EnvironmentAuthorizationError" } }],
+              },
+            }),
+          );
+          assert.isTrue(Option.isSome(yield* Fiber.join(refusedLate)));
+          assert.isDefined(lateWs);
+          if (lateWs !== undefined) {
+            assert.strictEqual((yield* lateWs.ws.awaitClose).code, 1000);
+          }
+          assert.strictEqual(NodeFS.readdirSync(storageDir).length, 0);
+          heldSeed = undefined;
 
           assert.isTrue(
             rpcRequests.some(

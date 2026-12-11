@@ -1,9 +1,20 @@
 // Unit tests for Hardening's `navigation refused` static diagnostic fields (#32).
-import { assert, describe, it, vi } from "@effect/vitest";
+import { assert, describe, it } from "@effect/vitest";
 import type * as Electron from "electron";
+import { vi } from "vite-plus/test";
+
+vi.mock("electron", () => ({
+  WebContentsView: class {
+    readonly webContents: unknown;
+    constructor(options: { readonly webContents?: unknown } = {}) {
+      this.webContents = options.webContents;
+    }
+  },
+}));
 
 import {
   guardWebContents,
+  onOpenInView,
   refusedNavigationLog,
   registerView,
   type NavigationObserver,
@@ -50,6 +61,7 @@ const makeFakeContents = (): FakeWebContents => {
       clear: () => {},
     },
     isDestroyed: () => false,
+    close: () => {},
   };
   return {
     contents: fake as unknown as Electron.WebContents,
@@ -298,5 +310,79 @@ describe("Hardening.guardWebContents refusal logging", () => {
     assert.notInclude(logged.serialized, "secret-google");
     assert.notInclude(logged.serialized, "/o/oauth2");
     assert.notInclude(logged.serialized, "#g");
+  });
+
+  it("logs static diagnostic fields on a refused Navigate through check() without leaking URL parts", async () => {
+    const fake = makeFakeContents();
+    registerView(fake.contents, "Local");
+    guardWebContents(silentObserver)(fake.contents);
+
+    let prevented = false;
+    const logged = await captureRefusedLog(() => {
+      fake.emit("will-frame-navigate", {
+        url: "https://auth.lazurio.ai/realms/workspace/secret?token=secret-nav#n",
+        isMainFrame: true,
+        preventDefault: () => {
+          prevented = true;
+        },
+      });
+    });
+
+    assert.isTrue(prevented);
+    assert.include(logged.message, "navigation refused");
+    assert.deepStrictEqual(logged.payload, {
+      host: "auth.lazurio.ai",
+      frame: "main",
+      step: "Navigate",
+      view: "Local",
+      underWay: "none",
+      destination: "Lazurio",
+    });
+    assert.notInclude(logged.serialized, "realms");
+    assert.notInclude(logged.serialized, "secret-nav");
+    assert.notInclude(logged.serialized, "#n");
+  });
+
+  it("logs static diagnostic fields on a refused blank-handoff WindowOpen without leaking query", async () => {
+    const source = makeFakeContents();
+    const child = makeFakeContents();
+    registerView(source.contents, "Lazurio");
+    onOpenInView(source.contents, () => {});
+    guardWebContents(silentObserver)(source.contents);
+    guardWebContents(silentObserver)(child.contents);
+
+    const decision = source.openWindow({ url: "about:blank" }) as {
+      readonly action: string;
+      readonly createWindow?: (options: Record<string, unknown>) => unknown;
+    };
+    assert.strictEqual(decision.action, "allow");
+    assert.isDefined(decision.createWindow);
+    decision.createWindow?.({ webContents: child.contents, webPreferences: {} });
+
+    let prevented = false;
+    const logged = await captureRefusedLog(() => {
+      child.emit("will-frame-navigate", {
+        url: "lazurio-app://shell/index.html?token=secret-local#w",
+        isMainFrame: true,
+        preventDefault: () => {
+          prevented = true;
+        },
+      });
+    });
+
+    assert.isTrue(prevented);
+    assert.include(logged.message, "navigation refused");
+    assert.deepStrictEqual(logged.payload, {
+      host: "shell",
+      frame: "main",
+      step: "WindowOpen",
+      view: "Lazurio",
+      underWay: "none",
+      destination: "Local",
+    });
+    assert.notInclude(logged.serialized, "lazurio-app://");
+    assert.notInclude(logged.serialized, "index.html");
+    assert.notInclude(logged.serialized, "secret-local");
+    assert.notInclude(logged.serialized, "#w");
   });
 });

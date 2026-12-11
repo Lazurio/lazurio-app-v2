@@ -6,10 +6,10 @@ import { Bubble } from "./Bubble.tsx";
 import type { Text } from "./messages.ts";
 import { indexed, movesTo, rowDetail, sectionTitle, shortcutKeys } from "./switcherRows.ts";
 
-// The unified window's Environment switcher (round 6, screen 06 of docs/prototype/unified-window):
-// the button with the Environment shown and the dialog of Cmd/Ctrl+Shift+E under it. The main
-// process holds the dialog's state, its search and cursor (EnvironmentSwitcher.ts); the bar draws
-// it and asks for each step over the shell's bridge (ShellBridge.ts).
+// The unified window's Environment switcher (round 6, screen 06): the button with the right panel's
+// and the 0248 frame's Environment, never Chat's (v2#48), and the dialog of Cmd/Ctrl+Shift+E under
+// it. The main process holds the dialog's state (EnvironmentSwitcher.ts); the bar draws it and asks
+// for each step over the shell's bridge (ShellBridge.ts).
 
 type Switcher = ShellView["switcher"];
 
@@ -91,6 +91,7 @@ export function EnvironmentSwitch({
           place={{ left }}
           toggle="environment-switcher"
           name="switcher"
+          width={360}
           onBubble={onBubble}
           onClose={() => void command({ _tag: "SwitcherClose" })}
         >
@@ -130,6 +131,7 @@ function SwitcherDialog({ text, switcher }: { readonly text: Text; readonly swit
   const optionId = (index: number) => `environment-switcher-${index}`;
   return (
     <div className="switcher">
+      <p className="switcher__scope">{words.scope}</p>
       <div className="switcher__shortcut">
         {words.shortcut.replace("{keys}", shortcutKeys(MAC))}
       </div>

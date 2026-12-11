@@ -78,6 +78,7 @@ import { environmentOriginOf } from "./Navigation.ts";
 import * as NetworkDirectory from "./NetworkDirectory.ts";
 import * as PanelSessions from "./PanelSessions.ts";
 import * as NodeKeys from "./NodeKeys.ts";
+import * as RemotePageWatch from "./RemotePageWatch.ts";
 import * as RemoteUrl from "./RemoteUrl.ts";
 import * as ShellNames from "./ShellNames.ts";
 import * as SignInAddress from "./SignInAddress.ts";
@@ -1546,7 +1547,6 @@ const program = Effect.gen(function* () {
   // directory to read the person's networks again (NetworkDirectory.entersOverview).
   const overviewEntered = yield* Queue.sliding<void>(1);
   let frontPage: string | undefined;
-  let panelFrontPage: string | undefined;
   // The person's networks after each sign-in and at the start of a signed-in app, then again a few
   // times while the Overview stores a new member's membership, unless IT's policy or the person's
   // setting names them. A new list starts the app again, fixed for its run.
@@ -1627,39 +1627,45 @@ const program = Effect.gen(function* () {
   const pageServices = yield* Effect.context<never>();
   const chatCatalogNamedOrigins = new Set<string>();
   const onRemotePageShown = (url: string, session: Electron.Session, source: "main" | "panel") => {
-    switches.pageShown(url);
-    if (Option.isSome(chatCatalog)) {
-      const catalog = chatCatalog.value;
-      // A visited Launchpad only names an Environment Auth already listed; it adds none.
-      const launchpadOrigin = environmentOriginOf(url);
-      if (
-        launchpadOrigin !== undefined &&
-        catalog.knowsLaunchpad(launchpadOrigin) &&
-        !chatCatalogNamedOrigins.has(launchpadOrigin)
-      ) {
-        chatCatalogNamedOrigins.add(launchpadOrigin);
-        Effect.runForkWith(pageServices)(
-          ShellNames.read(launchpadOrigin, (fetchUrl, init) => session.fetch(fetchUrl, init)).pipe(
-            Effect.tap((names) =>
-              Option.isSome(names)
-                ? Effect.sync(() => {
-                    catalog.updateNames(launchpadOrigin, names.value);
-                    if (Option.isSome(chatRelay)) {
-                      chatRelay.value.notifyEnvironmentsChanged();
-                    }
-                  })
-                : Effect.void,
+    frontPage = RemotePageWatch.routePageShown({
+      source,
+      url,
+      frontPage,
+      entersOverview: NetworkDirectory.entersOverview,
+      onShellNames: () => {
+        if (Option.isNone(chatCatalog)) return;
+        const catalog = chatCatalog.value;
+        // A visited Launchpad only names an Environment Auth already listed; it adds none.
+        const launchpadOrigin = environmentOriginOf(url);
+        if (
+          launchpadOrigin !== undefined &&
+          catalog.knowsLaunchpad(launchpadOrigin) &&
+          !chatCatalogNamedOrigins.has(launchpadOrigin)
+        ) {
+          chatCatalogNamedOrigins.add(launchpadOrigin);
+          Effect.runForkWith(pageServices)(
+            ShellNames.read(launchpadOrigin, (fetchUrl, init) =>
+              session.fetch(fetchUrl, init),
+            ).pipe(
+              Effect.tap((names) =>
+                Option.isSome(names)
+                  ? Effect.sync(() => {
+                      catalog.updateNames(launchpadOrigin, names.value);
+                      if (Option.isSome(chatRelay)) {
+                        chatRelay.value.notifyEnvironmentsChanged();
+                      }
+                    })
+                  : Effect.void,
+              ),
             ),
-          ),
-        );
-      }
-    }
-    const previous = source === "panel" ? panelFrontPage : frontPage;
-    if (NetworkDirectory.entersOverview(previous, url)) {
-      Queue.offerUnsafe(overviewEntered, undefined);
-    }
-    if (source === "panel") panelFrontPage = url;
-    else frontPage = url;
+          );
+        }
+      },
+      onDevicePageShown: (shown) => switches.pageShown(shown),
+      onOverviewEntered: () => {
+        Queue.offerUnsafe(overviewEntered, undefined);
+      },
+    });
   };
   const onMainPageOutcome = (outcome: PageOutcome) => {
     page = outcome;

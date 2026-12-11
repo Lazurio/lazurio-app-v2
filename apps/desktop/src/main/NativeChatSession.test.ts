@@ -2392,6 +2392,24 @@ describe("NativeChatSession", () => {
             ]);
           }
 
+          // A thread listed twice in the snapshot shows once, as first listed.
+          yield* threadsManager.disconnect(TARGET.environmentId);
+          const listedBefore = harness.state.listedThreads;
+          harness.state.listedThreads = [
+            { threadId: "thread-plan", title: "Quarterly planning" },
+            { threadId: "thread-plan", title: "Quarterly planning, again" },
+            { threadId: "thread-release", title: "Release preparation" },
+          ];
+          const dedupedSnap = yield* threadsManager.connect(TARGET);
+          assert.strictEqual(dedupedSnap.state.phase, "connected");
+          if (dedupedSnap.state.phase === "connected") {
+            assert.deepStrictEqual(dedupedSnap.state.availableThreads, [
+              { threadId: "thread-plan", title: "Quarterly planning" },
+              { threadId: "thread-release", title: "Release preparation" },
+            ]);
+          }
+          harness.state.listedThreads = listedBefore;
+
           // A hard 403 on the bounded retry after a transient 503 fails closed too: refused, and the
           // credentials are wiped, with no call from outside the session.
           yield* threadsManager.disconnect(TARGET.environmentId);
@@ -2447,6 +2465,9 @@ describe("NativeChatSession", () => {
             | { readonly id: string; readonly reply: (raw: string) => void }
             | null
             | undefined;
+          // Done with the held request once the seed page's request is held.
+          type HeldSeed = { readonly id: string; readonly reply: (raw: string) => void };
+          let seedHeld: Deferred.Deferred<HeldSeed> | undefined;
           harness.state.onWsSend = (raw, reply) => {
             const parsed = JSON.parse(raw) as {
               _tag?: string;
@@ -2508,6 +2529,7 @@ describe("NativeChatSession", () => {
               }
               if (heldSeed === null) {
                 heldSeed = { id: parsed.id, reply };
+                if (seedHeld !== undefined) Deferred.doneUnsafe(seedHeld, Effect.succeed(heldSeed));
                 return;
               }
               reply(
@@ -2573,6 +2595,29 @@ describe("NativeChatSession", () => {
           }
           datasetLength = 75;
 
+          // A thread in both the listed snapshot and the seed page shows once, as listed.
+          yield* threadsManager.disconnect(TARGET.environmentId);
+          harness.state.listedThreads = [
+            {
+              threadId: "thread-omitted-01",
+              title: "Listed first",
+              updatedAt: "2026-12-09T11:00:00Z",
+            },
+          ];
+          const overlapSnap = yield* threadsManager.connect(TARGET);
+          assert.strictEqual(overlapSnap.state.phase, "connected");
+          if (overlapSnap.state.phase === "connected") {
+            const ids = overlapSnap.state.availableThreads.map((thread) => thread.threadId);
+            assert.strictEqual(ids.filter((id) => id === "thread-omitted-01").length, 1);
+            assert.strictEqual(ids.length, new Set(ids).size);
+            assert.strictEqual(
+              overlapSnap.state.availableThreads.find((t) => t.threadId === "thread-omitted-01")
+                ?.title,
+              "Listed first",
+            );
+          }
+          harness.state.listedThreads = [];
+
           // Auth refusal on the `limit: 0` count read fails closed (0252 wipe + WS close 1000).
           yield* threadsManager.disconnect(TARGET.environmentId);
           countAuthRefuse = true;
@@ -2588,8 +2633,9 @@ describe("NativeChatSession", () => {
           // (0252 wipe + WS close 1000).
           yield* threadsManager.disconnect(TARGET.environmentId);
           heldSeed = null;
+          seedHeld = yield* Deferred.make<HeldSeed>();
           const heldConnect = yield* threadsManager.connect(TARGET).pipe(Effect.forkChild);
-          while (heldSeed === null) yield* Effect.yieldNow;
+          const late = yield* Deferred.await(seedHeld);
           const lateWs = harness.sockets.at(-1);
           yield* TestClock.adjust("15 seconds");
           const timedOutSnap = yield* Fiber.join(heldConnect);
@@ -2603,7 +2649,6 @@ describe("NativeChatSession", () => {
             Stream.runHead,
             Effect.forkChild,
           );
-          const late = heldSeed as { readonly id: string; readonly reply: (raw: string) => void };
           late.reply(
             JSON.stringify({
               _tag: "Exit",
@@ -2621,6 +2666,7 @@ describe("NativeChatSession", () => {
           }
           assert.strictEqual(NodeFS.readdirSync(storageDir).length, 0);
           heldSeed = undefined;
+          seedHeld = undefined;
 
           assert.isTrue(
             rpcRequests.some(

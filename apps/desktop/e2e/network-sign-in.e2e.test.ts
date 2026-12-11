@@ -214,7 +214,7 @@ const fitsAtWidths = async (strip: import("playwright-core").Page, name: string)
 
 describe("Lazurio App GEN4 at a first start without the Organization's network", () => {
   it("offers the account's sign-in in the strip's label and in the Environment's place", async () => {
-    const strip = await localPage(app, "view=tabs");
+    const strip = await localPage(app, "view=unified-topbar");
     const network = strip.locator('[data-strip-label="network"][data-network-step="sign-in"]');
     await network.waitFor();
     assert.match(
@@ -270,7 +270,7 @@ describe("Lazurio App GEN4 at a first start without the Organization's network",
   });
 
   it("signs in through the browser and reads the networks with exactly the directory's scope", async () => {
-    const bar = await localPage(app, "view=tabs");
+    const bar = await localPage(app, "view=unified-topbar");
     const shell = await columnPage(app);
     const from = output.join("").length;
     await bar.locator('[data-action="networks-sign-in"]').click();

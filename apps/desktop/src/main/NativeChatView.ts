@@ -4,7 +4,7 @@ import * as Schema from "effect/Schema";
 import * as Electron from "electron";
 
 import { hardenSession } from "./Hardening.ts";
-import { REMOTE_PARTITION } from "./MainWindow.ts";
+import { REMOTE_PARTITION } from "./UnifiedWindow.ts";
 import { destinationOf, LOCAL_ORIGIN } from "./Navigation.ts";
 
 // Isolated Native Chat partition (`persist:lazurio-chat`, verified distinct from

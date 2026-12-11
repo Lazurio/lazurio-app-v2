@@ -233,7 +233,6 @@ describe("unified right panel host (Round 7.2)", () => {
     });
     await expect.poll(() => unifiedWaitingCount(app)).toBe(1);
 
-    // MainWindow preloads a hidden `#waiting` view at startup; match the panel's failed cover.
     const cover = await localPage(app, "problem=failed");
     const firstButton = cover.locator('[data-action="page-first"]');
     await firstButton.waitFor({ state: "visible" });
@@ -303,19 +302,14 @@ describe("unified right panel host (Round 7.2)", () => {
         });
       try {
         const bar = await localPage(envApp, "view=unified-topbar");
-        const mainStrip = await localPage(envApp, "view=tabs");
         await expect
           .poll(() => bar.locator(".unified-topbar").getAttribute("data-frame"))
           .toBe(expectedFrame);
         await bar.evaluate(() => window.lazurio.shell.command({ _tag: "PanelToggle" }));
         await expect.poll(panelUrl).toBe(ENV_LAUNCHPAD);
 
-        // Wait for MainWindow's own Overview load to finish before counting Overview hits.
-        await expect
-          .poll(async () => (await mainStrip.evaluate(() => window.lazurio.status())).page.outcome)
-          .toBe("shown");
-        // Opening an Environment in the right panel must not overwrite MainWindow's addable state.
-        assert.isNull((await mainStrip.evaluate(() => window.lazurio.device.getState())).addable);
+        // Opening an Environment in the right panel must not overwrite the main addable state.
+        assert.isNull((await bar.evaluate(() => window.lazurio.device.getState())).addable);
         const overviewHitsBefore = requests.filter((entry) =>
           entry.startsWith("overview.example.lazurio.io/"),
         ).length;
@@ -353,14 +347,9 @@ describe("unified right panel host (Round 7.2)", () => {
         assert.match(await retryButton.innerText(), /Try again|Zkusit znovu/u);
         // Cover in an Environment panel must never promise Overview; it returns to the Environment.
         assert.match(await firstButton.innerText(), /Back to the Environment|Zpět na Prostředí/u);
-        // The panel's failed outcome must not overwrite MainWindow's own page outcome.
         assert.strictEqual(
           (await cover.evaluate(() => window.lazurio.status())).page.outcome,
           "failed",
-        );
-        assert.strictEqual(
-          (await mainStrip.evaluate(() => window.lazurio.status())).page.outcome,
-          "shown",
         );
 
         await firstButton.click();
@@ -371,7 +360,7 @@ describe("unified right panel host (Round 7.2)", () => {
           requests.filter((entry) => entry.startsWith("overview.example.lazurio.io/")).length,
           overviewHitsBefore,
         );
-        // The Environment panel's session must never hold Overview cookies; Overview keeps its own.
+        // The Environment panel's session must never hold Overview cookies.
         const cookieAudit = await envApp.evaluate(async ({ BaseWindow, session }, cookieName) => {
           const window = BaseWindow.getAllWindows().find((each) =>
             each.contentView.children.some(
@@ -392,20 +381,15 @@ describe("unified right panel host (Round 7.2)", () => {
             );
           const panelCookies =
             panel === undefined ? [] : await panel.webContents.session.cookies.get({});
-          const remoteCookies = await session
-            .fromPartition("persist:lazurio-remote")
-            .cookies.get({});
           return {
             panelHasOverviewCookie: panelCookies.some(
               (cookie) =>
                 cookie.name === cookieName ||
                 (cookie.domain ?? "").includes("overview.example.lazurio.io"),
             ),
-            remoteHasOverviewCookie: remoteCookies.some((cookie) => cookie.name === cookieName),
           };
         }, OVERVIEW_COOKIE_NAME);
         assert.isFalse(cookieAudit.panelHasOverviewCookie);
-        assert.isTrue(cookieAudit.remoteHasOverviewCookie);
       } finally {
         await envApp.close();
         removeUserData(envUserData);
@@ -491,11 +475,10 @@ describe("unified right panel host (Round 7.2)", () => {
       });
     try {
       const bar = await localPage(envApp, "view=unified-topbar");
-      const mainStrip = await localPage(envApp, "view=tabs");
       await expect
         .poll(
           async () =>
-            (await mainStrip.evaluate(() => window.lazurio.status())).tailnets.find(
+            (await bar.evaluate(() => window.lazurio.status())).tailnets.find(
               (each) => each.tailnet === "e2e",
             )?.state,
           { timeout: 10_000 },
@@ -573,6 +556,49 @@ describe("unified right panel host (Round 7.2)", () => {
       removeUserData(envUserData);
       control.closeAllConnections();
       await new Promise<void>((resolve) => control.close(() => resolve()));
+    }
+  });
+
+  it("starts directly on Overview in the single unified window when LAZURIO_APP_NATIVE_CHAT is off", async () => {
+    const defaultUserData = temporaryUserData();
+    const env = { ...process.env };
+    delete env["ELECTRON_RUN_AS_NODE"];
+    delete env["LAZURIO_APP_NATIVE_CHAT"];
+    const defaultApp = await _electron.launch({
+      args: [
+        NodePath.resolve(import.meta.dirname, ".."),
+        `--host-resolver-rules=${rules.join(", ")}`,
+        "--ignore-certificate-errors",
+      ],
+      chromiumSandbox: process.env["LAZURIO_APP_E2E_OS_SANDBOX"] === "true",
+      env: {
+        ...env,
+        LAZURIO_APP_E2E: "true",
+        LAZURIO_APP_E2E_USER_DATA: defaultUserData,
+        LAZURIO_APP_E2E_REMOTE_URL: OVERVIEW,
+      },
+    });
+    try {
+      const bar = await localPage(defaultApp, "view=unified-topbar");
+      await expect
+        .poll(async () => (await bar.evaluate(() => window.lazurio.status())).page.outcome)
+        .toBe("shown");
+      const shellState = await bar.evaluate(() => window.lazurio.shell.getState());
+      assert.strictEqual(shellState.panel.open, true);
+      assert.isNull(shellState.frame);
+      assert.strictEqual(shellState.switcher.sections.length, 0);
+      const summary = await defaultApp.evaluate(({ BaseWindow, webContents }) => ({
+        windows: BaseWindow.getAllWindows().length,
+        hasChat: webContents
+          .getAllWebContents()
+          .some((wc) =>
+            (wc.session.getStoragePath() ?? "").replaceAll("\\", "/").endsWith("/lazurio-chat"),
+          ),
+      }));
+      assert.deepStrictEqual(summary, { windows: 1, hasChat: false });
+    } finally {
+      await defaultApp.close();
+      removeUserData(defaultUserData);
     }
   });
 });

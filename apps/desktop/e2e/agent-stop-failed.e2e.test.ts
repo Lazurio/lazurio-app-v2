@@ -62,7 +62,7 @@ describe.each([
   });
 
   it("says the agent is not stopped in a wide and a narrow strip, with Stop to try again", async () => {
-    const strip = await localPage(app, "view=tabs");
+    const strip = await localPage(app, "view=unified-topbar");
     const file = NodePath.join(userData, "agent");
     NodeFS.writeFileSync(`${file}.new`, "https://launchpad.bob.e2e.lazurio.io|Bob");
     NodeFS.renameSync(`${file}.new`, file);

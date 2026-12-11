@@ -272,7 +272,7 @@ const fitsWithReason = async (strip: Page, lang: string) => {
 
 describe("Lazurio App GEN4's sign-in in another browser", () => {
   it("opens no browser here, copies the address, and finishes with the return address pasted from another computer", async () => {
-    const strip = await localPage(app, "view=tabs");
+    const strip = await localPage(app, "view=unified-topbar");
     const shell = await columnPage(app);
     await shell.locator('[data-action="networks-sign-in-elsewhere"]').click();
     const address = await offered();
@@ -304,7 +304,7 @@ describe("Lazurio App GEN4's sign-in in another browser", () => {
   });
 
   it("says in the strip's label that another account than last time signed in, with its name", async () => {
-    const strip = await localPage(app, "view=tabs");
+    const strip = await localPage(app, "view=unified-topbar");
     await strip.evaluate(() => window.lazurio.signOut());
     subject = "e2e-person-2";
     const shell = await columnPage(app);
@@ -337,7 +337,7 @@ describe("Lazurio App GEN4's sign-in in another browser", () => {
     // The longer Czech words fit too: a new start in Czech keeps the notice, sealed with the session.
     await app.close();
     await launch("cs");
-    const czech = await localPage(app, "view=tabs");
+    const czech = await localPage(app, "view=unified-topbar");
     const czechLabel = czech.locator(
       '[data-strip-label="network"][data-network-step="other-account"]',
     );

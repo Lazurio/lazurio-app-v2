@@ -1,6 +1,14 @@
 import { assert, describe, it } from "@effect/vitest";
 
-import { NARROW_BREAKPOINT, PANEL_WIDTH, TOPBAR_HEIGHT, unifiedLayout } from "./UnifiedLayout.ts";
+import {
+  NARROW_BREAKPOINT,
+  NARROW_STATUS_WIDTH,
+  PANEL_WIDTH,
+  STATUS_COLUMN_WIDTH,
+  TOPBAR_HEIGHT,
+  unifiedLayout,
+  unifiedWindowLayout,
+} from "./UnifiedLayout.ts";
 
 describe("the unified window's layout", () => {
   it("puts the top bar across the window and Chat below it while the panel is closed", () => {
@@ -122,5 +130,82 @@ describe("the unified window's layout", () => {
         }
       }
     }
+  });
+
+  it("places the Status column beside the workspace at >= 640 px and full-width below 640 px", () => {
+    const wide = unifiedWindowLayout({
+      width: 1280,
+      height: 800,
+      chatShown: false,
+      panelOpen: true,
+      statusShown: true,
+      labelShown: false,
+    });
+    assert.isTrue(wide.localVisible);
+    assert.isFalse(wide.statusFullWidth);
+    assert.deepStrictEqual(wide.local, { x: 0, y: 0, width: STATUS_COLUMN_WIDTH, height: 800 });
+    assert.deepStrictEqual(wide.topbar, {
+      x: STATUS_COLUMN_WIDTH,
+      y: 0,
+      width: 1280 - STATUS_COLUMN_WIDTH,
+      height: TOPBAR_HEIGHT,
+    });
+    assert.deepStrictEqual(wide.panel, {
+      x: STATUS_COLUMN_WIDTH,
+      y: TOPBAR_HEIGHT,
+      width: 1280 - STATUS_COLUMN_WIDTH,
+      height: 800 - TOPBAR_HEIGHT,
+    });
+
+    const narrow = unifiedWindowLayout({
+      width: NARROW_STATUS_WIDTH - 1,
+      height: 760,
+      chatShown: false,
+      panelOpen: true,
+      statusShown: true,
+      labelShown: false,
+    });
+    assert.isTrue(narrow.localVisible);
+    assert.isTrue(narrow.statusFullWidth);
+    assert.isFalse(narrow.topbarVisible);
+    assert.isFalse(narrow.panelVisible);
+    assert.deepStrictEqual(narrow.local, {
+      x: 0,
+      y: 0,
+      width: NARROW_STATUS_WIDTH - 1,
+      height: 760,
+    });
+  });
+
+  it("shows only the top bar over the full-width Status column when no page and no Chat exist", () => {
+    const quiet = unifiedWindowLayout({
+      width: 1000,
+      height: 700,
+      chatShown: false,
+      panelOpen: false,
+      statusShown: false,
+      labelShown: false,
+    });
+    assert.isTrue(quiet.localVisible);
+    assert.isFalse(quiet.topbarVisible);
+    assert.deepStrictEqual(quiet.local, { x: 0, y: 0, width: 1000, height: 700 });
+
+    const labeled = unifiedWindowLayout({
+      width: 1000,
+      height: 700,
+      chatShown: false,
+      panelOpen: false,
+      statusShown: false,
+      labelShown: true,
+    });
+    assert.isTrue(labeled.localVisible);
+    assert.isTrue(labeled.topbarVisible);
+    assert.deepStrictEqual(labeled.topbar, { x: 0, y: 0, width: 1000, height: TOPBAR_HEIGHT });
+    assert.deepStrictEqual(labeled.local, {
+      x: 0,
+      y: TOPBAR_HEIGHT,
+      width: 1000,
+      height: 700 - TOPBAR_HEIGHT,
+    });
   });
 });

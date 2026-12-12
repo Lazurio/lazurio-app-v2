@@ -141,72 +141,430 @@
         transform: scale(0.98);
       }
 
-      body { overflow: auto; }
-      .proto-bar { display:flex; gap:6px; padding:8px 12px; background:var(--lz-gray-900); overflow-x:auto; white-space:nowrap; }
-      .proto-bar button { border:1px solid rgb(255 255 255 / 0.2); background:transparent; color:rgb(255 255 255 / 0.85); border-radius:var(--lz-radius-pill); padding:4px 10px; font-size:11.5px; }
-      .proto-bar button[aria-pressed="true"] { background:var(--lz-white); color:var(--lz-ink); font-weight:600; }
-      body[data-capture="1"] .proto-bar { display:none; }
-      .proposal-tag { position:fixed; left:12px; bottom:12px; z-index:50; padding:3px 9px; border-radius:var(--lz-radius-pill); background:var(--lz-warning-bg); border:1px solid var(--lz-warning-border); color:var(--lz-warning); font-size:11px; font-weight:600; }
-      .page { min-height:100vh; min-height:100dvh; display:flex; flex-direction:column; background:var(--lz-paper); }
-      .webbar { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:12px 16px; padding-top:max(12px, env(safe-area-inset-top)); border-bottom:1px solid var(--lz-line); background:var(--lz-surface); }
-      .brand { display:inline-flex; align-items:center; gap:7px; font-weight:700; font-family:var(--lz-font-heading); min-width:0; }
-      .brand small { font-family:var(--lz-font-sans); font-weight:500; color:var(--lz-ink-muted); font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0; }
-      .who { display:inline-flex; align-items:center; gap:8px; font-size:12.5px; color:var(--lz-ink-muted); flex:none; }
-      .avatar { display:grid; place-items:center; width:26px; height:26px; border-radius:50%; background:var(--lz-ink); color:var(--lz-white); font-size:11px; font-weight:600; }
-      .main { flex:1; display:grid; place-items:start center; padding:28px 16px calc(28px + env(safe-area-inset-bottom)); }
-      .card { width:100%; max-width:480px; padding:24px; border:1px solid var(--lz-line); border-radius:var(--lz-radius-md); background:var(--lz-surface); display:flex; flex-direction:column; gap:14px; }
-      .card--warning { border-color:var(--lz-warning-border); }
-      .card--danger { border-color:var(--lz-danger-border); }
-      .badge { display:inline-flex; align-items:center; gap:6px; width:fit-content; padding:4px 10px; border-radius:var(--lz-radius-pill); font-size:12px; font-weight:600; background:var(--lz-info-bg); color:var(--lz-info); border:1px solid var(--lz-info-border); }
-      .badge--muted { background:var(--lz-gray-50); color:var(--lz-gray-700); border-color:var(--lz-line); }
-      .badge--warning { background:var(--lz-warning-bg); color:var(--lz-warning); border-color:var(--lz-warning-border); }
-      .badge--danger { background:var(--lz-danger-bg); color:var(--lz-danger); border-color:var(--lz-danger-border); }
-      .card h1 { margin:0; font-family:var(--lz-font-heading); font-size:21px; line-height:1.25; text-wrap:balance; }
-      .card p { margin:0; font-size:14px; line-height:1.55; color:var(--lz-gray-600); text-wrap:pretty; }
-      .note { font-size:12.5px; color:var(--lz-ink-muted); line-height:1.5; }
-      .target { display:grid; grid-template-columns:40px minmax(0,1fr); gap:12px; align-items:center; padding:12px; border:1px solid var(--lz-line-faint); border-radius:var(--lz-radius-sm); background:var(--lz-paper); }
-      .target__icon { display:grid; place-items:center; width:40px; height:40px; border-radius:var(--lz-radius-sm); background:var(--lz-accent-soft); color:var(--lz-accent-strong); font-weight:700; }
-      .target__name { font-weight:600; overflow-wrap:anywhere; }
-      .target__sub { font-size:12.5px; color:var(--lz-ink-muted); overflow-wrap:anywhere; }
-      .actions { display:flex; flex-wrap:wrap; gap:10px; }
-      .btn { min-height:44px; padding:10px 18px; border-radius:var(--lz-radius-pill); border:1px solid var(--lz-ink); background:var(--lz-ink); color:var(--lz-white); font-weight:600; }
-      .btn--outline { background:var(--lz-surface); color:var(--lz-ink); border-color:var(--lz-line); }
-      @media (hover:hover) and (pointer:fine) { .btn:hover { background:var(--lz-gray-800); } .btn--outline:hover { background:var(--lz-paper); } }
-      .list { display:flex; flex-direction:column; gap:8px; }
-      .group { margin-top:4px; font-size:11.5px; font-weight:600; letter-spacing:0.04em; text-transform:uppercase; color:var(--lz-ink-muted); }
-      .item { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:10px; align-items:center; padding:12px 14px; border:1px solid var(--lz-line); border-radius:var(--lz-radius-sm); background:var(--lz-surface); }
-      .item__name { font-weight:600; overflow-wrap:anywhere; }
-      .item__sub { font-size:12.5px; color:var(--lz-ink-muted); overflow-wrap:anywhere; }
-      .item__why { font-size:12px; font-weight:600; color:var(--lz-gray-700); }
-      .item__go { font-size:12.5px; font-weight:600; color:var(--lz-ink-muted); }
-      .item--off { opacity:0.7; }
-      .appbar { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:10px 16px; padding-top:max(10px, env(safe-area-inset-top)); background:var(--lz-surface); border-bottom:1px solid var(--lz-line); }
-      .appbar__title { font-weight:700; font-family:var(--lz-font-heading); }
-      .appbar__ctx { font-size:12px; color:var(--lz-ink-muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
-      .fin { flex:1; padding:16px; display:flex; flex-direction:column; gap:12px; max-width:960px; width:100%; margin:0 auto; }
-      .kpis { display:grid; grid-template-columns:repeat(auto-fit, minmax(140px,1fr)); gap:10px; }
-      .kpi { padding:12px; border:1px solid var(--lz-line); border-radius:var(--lz-radius-sm); background:var(--lz-surface); }
-      .kpi b { display:block; font-size:20px; font-variant-numeric:tabular-nums; }
-      .kpi span { font-size:12px; color:var(--lz-ink-muted); }
-      .row { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:10px; padding:12px; border:1px solid var(--lz-line); border-radius:var(--lz-radius-sm); background:var(--lz-surface); align-items:center; }
-      .row b { font-variant-numeric:tabular-nums; }
-      .chip { display:inline-block; padding:2px 8px; border-radius:var(--lz-radius-pill); font-size:11.5px; font-weight:600; background:var(--lz-warning-bg); color:var(--lz-warning); border:1px solid var(--lz-warning-border); }
-      .banner { margin:0 16px; padding:10px 12px; border-radius:var(--lz-radius-sm); border:1px solid var(--lz-danger-border); background:var(--lz-danger-bg); color:var(--lz-danger); font-size:13px; }
+      body {
+        overflow: auto;
+      }
+      .proto-bar {
+        display: flex;
+        gap: 6px;
+        padding: 8px 12px;
+        background: var(--lz-gray-900);
+        overflow-x: auto;
+        white-space: nowrap;
+      }
+      .proto-bar button {
+        border: 1px solid rgb(255 255 255 / 0.2);
+        background: transparent;
+        color: rgb(255 255 255 / 0.85);
+        border-radius: var(--lz-radius-pill);
+        padding: 4px 10px;
+        font-size: 11.5px;
+      }
+      .proto-bar button[aria-pressed="true"] {
+        background: var(--lz-white);
+        color: var(--lz-ink);
+        font-weight: 600;
+      }
+      body[data-capture="1"] .proto-bar {
+        display: none;
+      }
+      .proposal-tag {
+        position: fixed;
+        left: 12px;
+        bottom: 12px;
+        z-index: 50;
+        padding: 3px 9px;
+        border-radius: var(--lz-radius-pill);
+        background: var(--lz-warning-bg);
+        border: 1px solid var(--lz-warning-border);
+        color: var(--lz-warning);
+        font-size: 11px;
+        font-weight: 600;
+      }
+      .page {
+        min-height: 100vh;
+        min-height: 100dvh;
+        display: flex;
+        flex-direction: column;
+        background: var(--lz-paper);
+      }
+      .webbar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 12px 16px;
+        padding-top: max(12px, env(safe-area-inset-top));
+        border-bottom: 1px solid var(--lz-line);
+        background: var(--lz-surface);
+      }
+      .brand {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        font-weight: 700;
+        font-family: var(--lz-font-heading);
+        min-width: 0;
+      }
+      .brand small {
+        font-family: var(--lz-font-sans);
+        font-weight: 500;
+        color: var(--lz-ink-muted);
+        font-size: 13px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        min-width: 0;
+      }
+      .who {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 12.5px;
+        color: var(--lz-ink-muted);
+        flex: none;
+      }
+      .avatar {
+        display: grid;
+        place-items: center;
+        width: 26px;
+        height: 26px;
+        border-radius: 50%;
+        background: var(--lz-ink);
+        color: var(--lz-white);
+        font-size: 11px;
+        font-weight: 600;
+      }
+      .main {
+        flex: 1;
+        display: grid;
+        place-items: start center;
+        padding: 28px 16px calc(28px + env(safe-area-inset-bottom));
+      }
+      .card {
+        width: 100%;
+        max-width: 480px;
+        padding: 24px;
+        border: 1px solid var(--lz-line);
+        border-radius: var(--lz-radius-md);
+        background: var(--lz-surface);
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+      }
+      .card--warning {
+        border-color: var(--lz-warning-border);
+      }
+      .card--danger {
+        border-color: var(--lz-danger-border);
+      }
+      .badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        width: fit-content;
+        padding: 4px 10px;
+        border-radius: var(--lz-radius-pill);
+        font-size: 12px;
+        font-weight: 600;
+        background: var(--lz-info-bg);
+        color: var(--lz-info);
+        border: 1px solid var(--lz-info-border);
+      }
+      .badge--muted {
+        background: var(--lz-gray-50);
+        color: var(--lz-gray-700);
+        border-color: var(--lz-line);
+      }
+      .badge--warning {
+        background: var(--lz-warning-bg);
+        color: var(--lz-warning);
+        border-color: var(--lz-warning-border);
+      }
+      .badge--danger {
+        background: var(--lz-danger-bg);
+        color: var(--lz-danger);
+        border-color: var(--lz-danger-border);
+      }
+      .card h1 {
+        margin: 0;
+        font-family: var(--lz-font-heading);
+        font-size: 21px;
+        line-height: 1.25;
+        text-wrap: balance;
+      }
+      .card p {
+        margin: 0;
+        font-size: 14px;
+        line-height: 1.55;
+        color: var(--lz-gray-600);
+        text-wrap: pretty;
+      }
+      .note {
+        font-size: 12.5px;
+        color: var(--lz-ink-muted);
+        line-height: 1.5;
+      }
+      .target {
+        display: grid;
+        grid-template-columns: 40px minmax(0, 1fr);
+        gap: 12px;
+        align-items: center;
+        padding: 12px;
+        border: 1px solid var(--lz-line-faint);
+        border-radius: var(--lz-radius-sm);
+        background: var(--lz-paper);
+      }
+      .target__icon {
+        display: grid;
+        place-items: center;
+        width: 40px;
+        height: 40px;
+        border-radius: var(--lz-radius-sm);
+        background: var(--lz-accent-soft);
+        color: var(--lz-accent-strong);
+        font-weight: 700;
+      }
+      .target__name {
+        font-weight: 600;
+        overflow-wrap: anywhere;
+      }
+      .target__sub {
+        font-size: 12.5px;
+        color: var(--lz-ink-muted);
+        overflow-wrap: anywhere;
+      }
+      .actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px;
+      }
+      .btn {
+        min-height: 44px;
+        padding: 10px 18px;
+        border-radius: var(--lz-radius-pill);
+        border: 1px solid var(--lz-ink);
+        background: var(--lz-ink);
+        color: var(--lz-white);
+        font-weight: 600;
+      }
+      .btn--outline {
+        background: var(--lz-surface);
+        color: var(--lz-ink);
+        border-color: var(--lz-line);
+      }
+      @media (hover: hover) and (pointer: fine) {
+        .btn:hover {
+          background: var(--lz-gray-800);
+        }
+        .btn--outline:hover {
+          background: var(--lz-paper);
+        }
+      }
+      .list {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      .group {
+        margin-top: 4px;
+        font-size: 11.5px;
+        font-weight: 600;
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+        color: var(--lz-ink-muted);
+      }
+      .item {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        gap: 10px;
+        align-items: center;
+        padding: 12px 14px;
+        border: 1px solid var(--lz-line);
+        border-radius: var(--lz-radius-sm);
+        background: var(--lz-surface);
+      }
+      .item__name {
+        font-weight: 600;
+        overflow-wrap: anywhere;
+      }
+      .item__sub {
+        font-size: 12.5px;
+        color: var(--lz-ink-muted);
+        overflow-wrap: anywhere;
+      }
+      .item__why {
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--lz-gray-700);
+      }
+      .item__go {
+        font-size: 12.5px;
+        font-weight: 600;
+        color: var(--lz-ink-muted);
+      }
+      .item--off {
+        opacity: 0.7;
+      }
+      .appbar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 10px 16px;
+        padding-top: max(10px, env(safe-area-inset-top));
+        background: var(--lz-surface);
+        border-bottom: 1px solid var(--lz-line);
+      }
+      .appbar__title {
+        font-weight: 700;
+        font-family: var(--lz-font-heading);
+      }
+      .appbar__ctx {
+        font-size: 12px;
+        color: var(--lz-ink-muted);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        min-width: 0;
+      }
+      .fin {
+        flex: 1;
+        padding: 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        max-width: 960px;
+        width: 100%;
+        margin: 0 auto;
+      }
+      .kpis {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+        gap: 10px;
+      }
+      .kpi {
+        padding: 12px;
+        border: 1px solid var(--lz-line);
+        border-radius: var(--lz-radius-sm);
+        background: var(--lz-surface);
+      }
+      .kpi b {
+        display: block;
+        font-size: 20px;
+        font-variant-numeric: tabular-nums;
+      }
+      .kpi span {
+        font-size: 12px;
+        color: var(--lz-ink-muted);
+      }
+      .row {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        gap: 10px;
+        padding: 12px;
+        border: 1px solid var(--lz-line);
+        border-radius: var(--lz-radius-sm);
+        background: var(--lz-surface);
+        align-items: center;
+      }
+      .row b {
+        font-variant-numeric: tabular-nums;
+      }
+      .chip {
+        display: inline-block;
+        padding: 2px 8px;
+        border-radius: var(--lz-radius-pill);
+        font-size: 11.5px;
+        font-weight: 600;
+        background: var(--lz-warning-bg);
+        color: var(--lz-warning);
+        border: 1px solid var(--lz-warning-border);
+      }
+      .banner {
+        margin: 0 16px;
+        padding: 10px 12px;
+        border-radius: var(--lz-radius-sm);
+        border: 1px solid var(--lz-danger-border);
+        background: var(--lz-danger-bg);
+        color: var(--lz-danger);
+        font-size: 13px;
+      }
       /* Branching diagram */
-      .flow { padding:28px; display:grid; gap:18px; }
-      .flow h1 { margin:0; font-family:var(--lz-font-heading); font-size:22px; }
-      .flow-top { display:flex; align-items:center; gap:10px; flex-wrap:wrap; font-size:13px; }
-      .node { padding:10px 12px; border:1px solid var(--lz-line); border-radius:var(--lz-radius-sm); background:var(--lz-surface); font-size:13px; line-height:1.45; }
-      .node b { display:block; font-size:13.5px; }
-      .node--start { background:var(--lz-ink); color:var(--lz-white); border-color:var(--lz-ink); }
-      .node--q { background:var(--lz-info-bg); border-color:var(--lz-info-border); }
-      .arrow { color:var(--lz-ink-muted); }
-      .lanes { display:grid; grid-template-columns:repeat(4, minmax(0,1fr)); gap:12px; }
-      .lane { display:flex; flex-direction:column; gap:8px; padding:12px; border:1px dashed var(--lz-line); border-radius:var(--lz-radius-md); }
-      .lane h2 { margin:0; font-size:14px; }
-      .lane small { color:var(--lz-ink-muted); }
-      .side { display:grid; grid-template-columns:repeat(2, minmax(0,1fr)); gap:12px; }
-      @media (prefers-reduced-motion: reduce) { button { transition:none; } button:active { transform:none; } }
+      .flow {
+        padding: 28px;
+        display: grid;
+        gap: 18px;
+      }
+      .flow h1 {
+        margin: 0;
+        font-family: var(--lz-font-heading);
+        font-size: 22px;
+      }
+      .flow-top {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        flex-wrap: wrap;
+        font-size: 13px;
+      }
+      .node {
+        padding: 10px 12px;
+        border: 1px solid var(--lz-line);
+        border-radius: var(--lz-radius-sm);
+        background: var(--lz-surface);
+        font-size: 13px;
+        line-height: 1.45;
+      }
+      .node b {
+        display: block;
+        font-size: 13.5px;
+      }
+      .node--start {
+        background: var(--lz-ink);
+        color: var(--lz-white);
+        border-color: var(--lz-ink);
+      }
+      .node--q {
+        background: var(--lz-info-bg);
+        border-color: var(--lz-info-border);
+      }
+      .arrow {
+        color: var(--lz-ink-muted);
+      }
+      .lanes {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 12px;
+      }
+      .lane {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        padding: 12px;
+        border: 1px dashed var(--lz-line);
+        border-radius: var(--lz-radius-md);
+      }
+      .lane h2 {
+        margin: 0;
+        font-size: 14px;
+      }
+      .lane small {
+        color: var(--lz-ink-muted);
+      }
+      .side {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 12px;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        button {
+          transition: none;
+        }
+        button:active {
+          transform: none;
+        }
+      }
     </style>
   </head>
   <body>
@@ -216,7 +574,8 @@
     <script>
       const ME = { name: "Eva Malá", ini: "EM", mail: "eva@ukazkova.cz" };
       const ORG = "Ukázková Organizace";
-      const webbar = (signed) => `<header class="webbar"><span class="brand">Lazurio <small>${signed ? ORG : ""}</small></span>${signed ? `<span class="who"><span class="avatar">${ME.ini}</span></span>` : ""}</header>`;
+      const webbar = (signed) =>
+        `<header class="webbar"><span class="brand">Lazurio <small>${signed ? ORG : ""}</small></span>${signed ? `<span class="who"><span class="avatar">${ME.ini}</span></span>` : ""}</header>`;
       const finance = (extra = "") => `
         <div class="page">
           <header class="appbar"><div style="min-width:0"><div class="appbar__title">Finance</div><div class="appbar__ctx">${ORG} · Můžete číst a schvalovat</div></div><span class="who"><span class="avatar">${ME.ini}</span></span></header>
@@ -228,7 +587,9 @@
           </section>
         </div>`;
       const S = {
-        "vetveni": { label: "0 Větvení po přihlášení", html: () => `
+        vetveni: {
+          label: "0 Větvení po přihlášení",
+          html: () => `
           <div class="page"><section class="flow">
             <h1>Kam člověk dojde po přihlášení (návrh 2)</h1>
             <div class="flow-top"><div class="node node--start"><b>Přihlášení účtem Lazurio</b>web v telefonu, v prohlížeči nebo v Lazurio App</div><span class="arrow">→</span>
@@ -244,31 +605,52 @@
               <div class="lane"><h2>E1 · seznam teď nejde načíst</h2><div class="node">Řekne, že jde o nás, ne o práva; nic neukáže z paměti; zkusí znovu sám</div></div>
               <div class="lane"><h2>E2 · přístup odebrán</h2><div class="node">Zavře chráněný obsah, řekne proč, nabídne zbývající povolené cíle; starý odkaz roli neobnoví</div></div>
             </div>
-          </section></div>` },
-        "g1-pozvanka-telefon": { label: "G1 Telefon · pozvánka před přihlášením", w: 390, html: () => `
+          </section></div>`,
+        },
+        "g1-pozvanka-telefon": {
+          label: "G1 Telefon · pozvánka před přihlášením",
+          w: 390,
+          html: () => `
           <div class="page">${webbar(false)}<main class="main"><section class="card">
             <span class="badge">Pozvánka</span>
             <h1>Máte pozvánku do Aplikace</h1>
             <p>Přihlaste se účtem Lazurio. Po ověření, že pozvánka patří vám, uvidíte, o kterou Aplikaci jde. Data se otevřou až po ověření vaší role. Nic neinstalujete.</p>
             <div class="actions"><button class="btn" type="button">Přihlásit se</button></div>
             <p class="note">Neplatný, odvolaný nebo přeposlaný odkaz nic dalšího neprozradí. Co smí pozvánka ukázat před přihlášením, je zatím nejasné.</p>
-          </section></main></div>` },
-        "g1-finance-telefon": { label: "G1 Telefon · Finance po přihlášení", w: 390, html: () => finance() },
-        "g1-aplikace-desktop": { label: "G1 Počítač · obecný vstup", w: 1280, h: 800, html: () => `
+          </section></main></div>`,
+        },
+        "g1-finance-telefon": {
+          label: "G1 Telefon · Finance po přihlášení",
+          w: 390,
+          html: () => finance(),
+        },
+        "g1-aplikace-desktop": {
+          label: "G1 Počítač · obecný vstup",
+          w: 1280,
+          h: 800,
+          html: () => `
           <div class="page">${webbar(true)}<main class="main"><section class="card" style="max-width:560px">
             <span class="badge badge--muted">Aplikace</span>
             <h1>Vaše Aplikace</h1>
             <div class="list"><div class="item"><div><div class="item__name">Finance</div><div class="item__sub">${ORG} · vydaná Aplikace</div><div class="item__why">Můžete číst a schvalovat · role přidělená přímo</div></div><span class="item__go">Otevřít</span></div></div>
             <p class="note">Prostředí ani Chat nemáte, a nepotřebujete je. Kdyby vám Organizace přidělila další Aplikaci, objeví se tady.</p>
-          </section></main></div>` },
-        "g2-bez-pristupu-telefon": { label: "G2 Telefon · bez přístupu", w: 390, html: () => `
+          </section></main></div>`,
+        },
+        "g2-bez-pristupu-telefon": {
+          label: "G2 Telefon · bez přístupu",
+          w: 390,
+          html: () => `
           <div class="page">${webbar(true)}<main class="main"><section class="card">
             <span class="badge badge--muted">Bez přístupu</span>
             <h1>Zatím nemáte přístup k ničemu v Lazuriu</h1>
             <p>Jste přihlášeni jako <strong>${ME.mail}</strong>. Aplikace a Prostředí vám přiděluje Admin vaší Organizace. Jakmile to udělá, uvidíte je tady.</p>
             <div class="actions"><button class="btn btn--outline" type="button">Zkopírovat zprávu pro Admina</button><button class="btn btn--outline" type="button">Přihlásit se jiným účtem</button></div>
-          </section></main></div>` },
-        "g3-telefon": { label: "G3 Telefon · bez sítě Prostředí", w: 390, html: () => `
+          </section></main></div>`,
+        },
+        "g3-telefon": {
+          label: "G3 Telefon · bez sítě Prostředí",
+          w: 390,
+          html: () => `
           <div class="page">${webbar(true)}<main class="main"><section class="card">
             <span class="badge badge--muted">Telefon mimo síť Prostředí</span>
             <h1>Pracovní Prostředí tady neotevřete</h1>
@@ -276,8 +658,12 @@
             <div class="list"><div class="item"><div><div class="item__name">Finance</div><div class="item__why">Můžete číst a schvalovat</div></div><span class="item__go">Otevřít</span></div>
             <div class="item item--off"><div><div class="item__name">Pracovní Prostředí · Nákup</div><div class="item__sub">Přiděleno vám · na schváleném zařízení v síti Organizace</div></div></div></div>
             <p class="note">Telefon sám může být schváleným zařízením: dnes přes Tailscale a web, cílově v mobilní Lazurio App (T10).</p>
-          </section></main></div>` },
-        "g4-telefon": { label: "G4 Telefon · schválené zařízení v síti", w: 390, html: () => `
+          </section></main></div>`,
+        },
+        "g4-telefon": {
+          label: "G4 Telefon · schválené zařízení v síti",
+          w: 390,
+          html: () => `
           <div class="page">${webbar(true)}<main class="main"><section class="card">
             <h1>Kde chcete začít?</h1>
             <div class="group">Moje práce</div>
@@ -289,16 +675,24 @@
             <div class="group">Aplikace</div>
             <div class="list"><div class="item"><div><div class="item__name">Finance</div><div class="item__why">Můžete číst a schvalovat · role přidělená přímo</div></div><span class="item__go">Otevřít</span></div></div>
             <p class="note">Tento telefon je schválené zařízení v síti Organizace, proto se Prostředí otevřou přes HTTPS. Bez sítě by u nich stálo „na schváleném zařízení v síti Organizace“ (G3).</p>
-          </section></main></div>` },
-        "e1-seznam-nedostupny": { label: "E1 Seznam nedostupný", w: 390, html: () => `
+          </section></main></div>`,
+        },
+        "e1-seznam-nedostupny": {
+          label: "E1 Seznam nedostupný",
+          w: 390,
+          html: () => `
           <div class="page">${webbar(true)}<main class="main"><section class="card card--warning" role="status">
             <span class="badge badge--warning">Seznam se nenačetl</span>
             <h1>Teď nevíme, kam můžete</h1>
             <p>Lazurio teď neodpovídá. Vaše přístupy tím nezmizely. Z paměti nic neukazujeme, abychom vám neotevřeli nic, k čemu už přístup nemáte.</p>
             <div class="actions"><button class="btn" type="button">Zkusit znovu</button></div>
             <p class="note">Zkoušíme to samo každých 15 s.</p>
-          </section></main></div>` },
-        "e2-pristup-odebran": { label: "E2 Přístup odebrán", w: 390, html: () => `
+          </section></main></div>`,
+        },
+        "e2-pristup-odebran": {
+          label: "E2 Přístup odebrán",
+          w: 390,
+          html: () => `
           <div class="page"><header class="appbar"><div style="min-width:0"><div class="appbar__title">Finance</div><div class="appbar__ctx">${ORG}</div></div><span class="who"><span class="avatar">${ME.ini}</span></span></header>
           <main class="main"><section class="card card--danger" role="alert">
             <span class="badge badge--danger">Přístup skončil</span>
@@ -306,14 +700,27 @@
             <p>Admin Organizace vám roli v Aplikaci odebral. Obsah jsme zavřeli. Starý odkaz ani pozvánka roli neobnoví.</p>
             <div class="group">Zbývá vám</div>
             <div class="list"><div class="item"><div><div class="item__name">Sklad</div><div class="item__why">Můžete číst</div></div><span class="item__go">Otevřít</span></div></div>
-          </section></main></div>` },
+          </section></main></div>`,
+        },
       };
       function render(key) {
         const st = S[key] || S["vetveni"];
         document.getElementById("root").innerHTML = st.html();
         const bar = document.getElementById("bar");
-        bar.innerHTML = Object.entries(S).map(([k, v]) => `<button type="button" data-k="${k}" aria-pressed="${k === key}">${v.label}</button>`).join("");
-        bar.querySelectorAll("button").forEach((b) => b.addEventListener("click", () => { const u = new URL(location.href); u.searchParams.set("state", b.dataset.k); history.replaceState(null, "", u); render(b.dataset.k); }));
+        bar.innerHTML = Object.entries(S)
+          .map(
+            ([k, v]) =>
+              `<button type="button" data-k="${k}" aria-pressed="${k === key}">${v.label}</button>`,
+          )
+          .join("");
+        bar.querySelectorAll("button").forEach((b) =>
+          b.addEventListener("click", () => {
+            const u = new URL(location.href);
+            u.searchParams.set("state", b.dataset.k);
+            history.replaceState(null, "", u);
+            render(b.dataset.k);
+          }),
+        );
       }
       const q = new URLSearchParams(location.search);
       if (q.get("capture") === "1") document.body.dataset.capture = "1";

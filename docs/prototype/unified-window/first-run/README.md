@@ -6,23 +6,23 @@ Snímky jsou stavy prototypu `../index.html` (`?state=fr-…`). Schválené sní
 
 ## Snímky
 
-| Snímek | Stav | Co ukazuje |
-|---|---|---|
-| `P1-prihlaseni.png` | `fr-signin` | Krok 1 ze 3. Jedno přihlášení do Lazuria ve vašem prohlížeči (aplikace přihlašuje nativně, RFC 8252) a předem celá cesta: účet, schválení počítače, Prostředí. Odkaz pro jiný prohlížeč jako na snímku 10. |
-| `P2-schvaleni-pocitace.png` | `fr-device` | Krok 2 ze 3. Čeká se na Admina Organizace, okno se ptá samo a člověk nic nehledá. |
-| `P3-vic-prostredi.png` | `fr-choose` | Krok 3 ze 3 při víc Prostředích. Jedna volba místo Přehledu Organizace, doporučené Prostředí je vyznačené. |
-| `P4-pruvodce-prostredi.png` | `fr-guide` | Prostředí se otevře rovnou v průvodci jako první vlákno Chatu. Buddy se ukáže až teď a řekne jednu větu. |
-| `P5-zadne-prostredi.png` | `fr-empty` | Krok 3 ze 3, když zatím žádné Prostředí není. Řekne, kdo ho přidělí, a že se pak otevře samo. |
+| Snímek                      | Stav        | Co ukazuje                                                                                                                                                                                                 |
+| --------------------------- | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `P1-prihlaseni.png`         | `fr-signin` | Krok 1 ze 3. Jedno přihlášení do Lazuria ve vašem prohlížeči (aplikace přihlašuje nativně, RFC 8252) a předem celá cesta: účet, schválení počítače, Prostředí. Odkaz pro jiný prohlížeč jako na snímku 10. |
+| `P2-schvaleni-pocitace.png` | `fr-device` | Krok 2 ze 3. Čeká se na Admina Organizace, okno se ptá samo a člověk nic nehledá.                                                                                                                          |
+| `P3-vic-prostredi.png`      | `fr-choose` | Krok 3 ze 3 při víc Prostředích. Jedna volba místo Přehledu Organizace, doporučené Prostředí je vyznačené.                                                                                                 |
+| `P4-pruvodce-prostredi.png` | `fr-guide`  | Prostředí se otevře rovnou v průvodci jako první vlákno Chatu. Buddy se ukáže až teď a řekne jednu větu.                                                                                                   |
+| `P5-zadne-prostredi.png`    | `fr-empty`  | Krok 3 ze 3, když zatím žádné Prostředí není. Řekne, kdo ho přidělí, a že se pak otevře samo.                                                                                                              |
 
 ## Průchod a počet kliknutí
 
-| | Alpha (podle v2#5) | Návrh |
-|---|---|---|
-| Přihlášení v okně | Tři různá přihlášení (účet Lazurio, potvrzení sítě, Přehled), u žádného není jasné, k čemu je | Jedno přihlášení s krokem „1 ze 3“, potvrzení sítě je krok 2 bez přihlášení |
-| Po přihlášení | Přehled Organizace: najít Organizaci, případně obnovit seznam, otevřít Prostředí, v něm najít průvodce | Jedno Prostředí se otevře samo v průvodci, víc Prostředí znamená jednu volbu |
-| Kliknutí v okně do průvodce | Odhadem 4–6 (Organizace, Obnovit, Prostředí, Začínáme), přesný průchod Alphy zatím nikdo nezapsal | 1 (Přihlásit se), při víc Prostředích 2 |
-| Čekání na něco mimo okno | Bez vysvětlení | Jedna věta, kdo to udělá a že okno pokračuje samo (P2, P5) |
-| Účet AI | Další přihlášení, které vypadá jako přihlášení do Lazuria | Krok průvodce „Připojte svůj účet AI“, okno předem řekne, že se otevře stránka poskytovatele AI |
+|                             | Alpha (podle v2#5)                                                                                     | Návrh                                                                                           |
+| --------------------------- | ------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------- |
+| Přihlášení v okně           | Tři různá přihlášení (účet Lazurio, potvrzení sítě, Přehled), u žádného není jasné, k čemu je          | Jedno přihlášení s krokem „1 ze 3“, potvrzení sítě je krok 2 bez přihlášení                     |
+| Po přihlášení               | Přehled Organizace: najít Organizaci, případně obnovit seznam, otevřít Prostředí, v něm najít průvodce | Jedno Prostředí se otevře samo v průvodci, víc Prostředí znamená jednu volbu                    |
+| Kliknutí v okně do průvodce | Odhadem 4–6 (Organizace, Obnovit, Prostředí, Začínáme), přesný průchod Alphy zatím nikdo nezapsal      | 1 (Přihlásit se), při víc Prostředích 2                                                         |
+| Čekání na něco mimo okno    | Bez vysvětlení                                                                                         | Jedna věta, kdo to udělá a že okno pokračuje samo (P2, P5)                                      |
+| Účet AI                     | Další přihlášení, které vypadá jako přihlášení do Lazuria                                              | Krok průvodce „Připojte svůj účet AI“, okno předem řekne, že se otevře stránka poskytovatele AI |
 
 Kliknutí na stránkách přihlášení samotných (například dvoufázové ověření) se nepočítají, ty jsou stejné všude.
 

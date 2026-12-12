@@ -1648,7 +1648,8 @@
         align-self: flex-start;
         max-width: 88%;
         padding: 9px 12px;
-        border-radius: var(--lz-radius-md) var(--lz-radius-md) var(--lz-radius-md) var(--lz-radius-xs);
+        border-radius: var(--lz-radius-md) var(--lz-radius-md) var(--lz-radius-md)
+          var(--lz-radius-xs);
         background: var(--lz-gray-50);
         color: var(--lz-ink);
         font-size: 13px;
@@ -1961,7 +1962,9 @@
         color: var(--lz-ink);
         text-align: left;
         font: inherit;
-        transition: border-color 150ms ease, background-color 150ms ease;
+        transition:
+          border-color 150ms ease,
+          background-color 150ms ease;
       }
 
       @media (hover: hover) and (pointer: fine) {
@@ -2109,7 +2112,8 @@
         max-width: 196px;
         padding: 10px 12px;
         border: 1px solid var(--lz-line);
-        border-radius: var(--lz-radius-md) var(--lz-radius-md) var(--lz-radius-xs) var(--lz-radius-md);
+        border-radius: var(--lz-radius-md) var(--lz-radius-md) var(--lz-radius-xs)
+          var(--lz-radius-md);
         background: var(--lz-surface);
         box-shadow: var(--lz-shadow-float);
         color: var(--lz-ink);
@@ -2416,7 +2420,8 @@
           updateReady: false,
           chatMode: "fr-device",
           noBuddy: true,
-          sidebarNote: "Vaše Prostředí se tu objeví, jakmile Admin Organizace schválí tento počítač.",
+          sidebarNote:
+            "Vaše Prostředí se tu objeví, jakmile Admin Organizace schválí tento počítač.",
         },
         "fr-choose": {
           label: "P3 První spuštění · víc Prostředí",
@@ -2445,7 +2450,8 @@
           agentWorking: false,
           updateReady: false,
           chatMode: "fr-guide",
-          buddySays: "Jsem Buddy, váš pomocník v Lazuriu. Klikněte na mě, kdykoli nebudete vědět kudy kam.",
+          buddySays:
+            "Jsem Buddy, váš pomocník v Lazuriu. Klikněte na mě, kdykoli nebudete vědět kudy kam.",
           sidebarHtml: "guide",
         },
         "fr-empty": {
@@ -2699,7 +2705,12 @@
       }
 
       function renderFirstRun(cfg) {
-        const account = { name: "Účet Lazurio", sub: "bob@ukazkova.cz", state: "done", tag: "Hotovo" };
+        const account = {
+          name: "Účet Lazurio",
+          sub: "bob@ukazkova.cz",
+          state: "done",
+          tag: "Hotovo",
+        };
         if (cfg.chatMode === "fr-signin") {
           return `
             <div class="state-stage">
@@ -2709,7 +2720,11 @@
                 <p>Jedno přihlášení otevře celou aplikaci: Chat, vaše Prostředí i Aplikace Organizace. Otevře se ve vašem prohlížeči a po přihlášení se vrátíte sem.</p>
                 ${frProgress([
                   { name: "Účet Lazurio", sub: "Teď · přihlášení do Lazuria", state: "now" },
-                  { name: "Schválení tohoto počítače", sub: "Jen poprvé · udělá Admin Organizace", state: "next" },
+                  {
+                    name: "Schválení tohoto počítače",
+                    sub: "Jen poprvé · udělá Admin Organizace",
+                    state: "next",
+                  },
                   { name: "Vaše Prostředí a jeho průvodce", sub: "Otevře se samo", state: "next" },
                 ])}
                 <div class="state-actions">
@@ -2730,8 +2745,17 @@
                 <p>Počítač <strong>macbook-bob</strong> se jednou musí schválit v Organizaci <strong>Ukázková Organizace</strong>. Nemusíte nic dělat: okno to pozná samo a otevře vaše Prostředí.</p>
                 ${frProgress([
                   account,
-                  { name: "Schválení tohoto počítače", sub: "Schvaluje Admin Organizace v Přehledu Organizace", state: "wait", tag: "Čeká" },
-                  { name: "Vaše Prostředí a jeho průvodce", sub: "Otevře se samo po schválení", state: "next" },
+                  {
+                    name: "Schválení tohoto počítače",
+                    sub: "Schvaluje Admin Organizace v Přehledu Organizace",
+                    state: "wait",
+                    tag: "Čeká",
+                  },
+                  {
+                    name: "Vaše Prostředí a jeho průvodce",
+                    sub: "Otevře se samo po schválení",
+                    state: "next",
+                  },
                 ])}
                 <div class="state-actions">
                   <button class="btn-outline" type="button">Zkopírovat zprávu pro Admina</button>
@@ -2807,8 +2831,18 @@
                 <p>Přihlášení i schválení počítače jsou hotové. Prostředí přiděluje Admin Organizace <strong>Ukázková Organizace</strong>. Jakmile to udělá, okno ho samo otevře i s průvodcem.</p>
                 ${frProgress([
                   account,
-                  { name: "Schválení tohoto počítače", sub: "macbook-bob", state: "done", tag: "Hotovo" },
-                  { name: "Přidělení Prostředí", sub: "Udělá Admin Organizace", state: "wait", tag: "Čeká" },
+                  {
+                    name: "Schválení tohoto počítače",
+                    sub: "macbook-bob",
+                    state: "done",
+                    tag: "Hotovo",
+                  },
+                  {
+                    name: "Přidělení Prostředí",
+                    sub: "Udělá Admin Organizace",
+                    state: "wait",
+                    tag: "Čeká",
+                  },
                 ])}
                 <div class="state-actions">
                   <button class="btn-outline" type="button">Zkopírovat zprávu pro Admina</button>
@@ -3274,7 +3308,14 @@
         figure.addEventListener("pointerdown", (event) => {
           const box = figure.getBoundingClientRect();
           const outer = windowBox.getBoundingClientRect();
-          drag = { id: event.pointerId, x: event.clientX, y: event.clientY, left: box.left - outer.left, top: box.top - outer.top, moved: false };
+          drag = {
+            id: event.pointerId,
+            x: event.clientX,
+            y: event.clientY,
+            left: box.left - outer.left,
+            top: box.top - outer.top,
+            moved: false,
+          };
           figure.setPointerCapture(event.pointerId);
         });
         figure.addEventListener("pointermove", (event) => {
@@ -3351,9 +3392,9 @@
             </div>
           `
             : emptySidebar
-          ? `<div style="padding:14px 8px;font-size:12.5px;color:var(--lz-ink-muted);">Po přihlášení a připojení Prostředí se zde zobrazí vaše vlákna z Osobního, Pracovního a Týmového Prostředí.</div>`
-          : cfg.chatMode === "other"
-            ? `
+              ? `<div style="padding:14px 8px;font-size:12.5px;color:var(--lz-ink-muted);">Po přihlášení a připojení Prostředí se zde zobrazí vaše vlákna z Osobního, Pracovního a Týmového Prostředí.</div>`
+              : cfg.chatMode === "other"
+                ? `
             <div class="env-group">
               <div class="env-group__head">
                 <span class="env-group__title"><span class="env-group__dot env-group__dot--danger"></span><span>Jana Nováková · Pracovní</span></span>
@@ -3369,8 +3410,8 @@
               Zobrazena jsou pouze vlákna servisovaného Prostředí. Vaše vlastní Prostředí zůstávají oddělená v <strong>Domů</strong>.
             </div>
           `
-            : cfg.chatMode === "shared"
-              ? `
+                : cfg.chatMode === "shared"
+                  ? `
             <div class="env-group">
               <div class="env-group__head">
                 <span class="env-group__title"><span class="env-group__dot env-group__dot--shared"></span><span>Týmové · Ukázková Org.</span></span>
@@ -3383,7 +3424,7 @@
               </ul>
             </div>
           `
-              : `
+                  : `
             <div class="env-group">
               <div class="env-group__head">
                 <span class="env-group__title"><span class="env-group__dot"></span><span>Osobní Prostředí</span></span>

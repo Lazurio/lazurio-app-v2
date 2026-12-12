@@ -574,8 +574,8 @@
     <script>
       const ME = { name: "Eva Malá", ini: "EM", mail: "eva@ukazkova.cz" };
       const ORG = "Ukázková Organizace";
-      const webbar = (signed) =>
-        `<header class="webbar"><span class="brand">Lazurio <small>${signed ? ORG : ""}</small></span>${signed ? `<span class="who"><span class="avatar">${ME.ini}</span></span>` : ""}</header>`;
+      const webbar = (signed, org = ORG) =>
+        `<header class="webbar"><span class="brand">Lazurio <small>${signed ? org : ""}</small></span>${signed ? `<span class="who"><span class="avatar">${ME.ini}</span></span>` : ""}</header>`;
       const finance = (extra = "") => `
         <div class="page">
           <header class="appbar"><div style="min-width:0"><div class="appbar__title">Finance</div><div class="appbar__ctx">${ORG} · Můžete číst a schvalovat</div></div><span class="who"><span class="avatar">${ME.ini}</span></span></header>
@@ -586,43 +586,64 @@
             <div class="row"><div><div class="item__name">Faktura 2026-1187 · Doprava</div><div class="item__sub">Splatnost 16. 12. · 18 900 Kč</div></div><span class="chip">Ke schválení</span></div>
           </section>
         </div>`;
+      const ORG2 = "Ukázková Organizace pro zkoušku nejdelších názvů a zalamování s.r.o.";
+      // The direct link's sign-in leads, in this prototype only, to the fictitious Finance: no
+      // network call and no real sign-in. The browser's Back returns to the link's page.
+      const signInButton = (to) =>
+        `<button class="btn" type="button" data-go="${to}">Přihlásit se</button>`;
+      const generic = (to) => `
+          <div class="page">${webbar(false)}<main class="main"><section class="card">
+            <h1>Přihlaste se do Lazuria</h1>
+            <p>Pokračujte přihlášením svým účtem Lazurio.</p>
+            <div class="actions">${signInButton(to)}</div>
+          </section></main></div>`;
+      const item = (name, why, sub = "", off = false) =>
+        `<div class="item${off ? " item--off" : ""}"><div><div class="item__name">${name}</div>${sub ? `<div class="item__sub">${sub}</div>` : ""}${why ? `<div class="item__why">${why}</div>` : ""}</div>${off ? "" : '<span class="item__go">Otevřít</span>'}</div>`;
       const S = {
         vetveni: {
           label: "0 Větvení po přihlášení",
           html: () => `
           <div class="page"><section class="flow">
             <h1>Kam člověk dojde po přihlášení (návrh 2)</h1>
-            <div class="flow-top"><div class="node node--start"><b>Přihlášení účtem Lazurio</b>web v telefonu, v prohlížeči nebo v Lazurio App</div><span class="arrow">→</span>
+            <div class="flow-top"><div class="node node--start"><b>Přihlášení účtem Lazurio</b>web v telefonu, v prohlížeči nebo v Lazurio App; do ověření bez názvů Organizace a Aplikace</div><span class="arrow">→</span>
               <div class="node node--q"><b>Ověření z Auth</b>členství v Organizaci, účinné role v Aplikacích, přidělená Prostředí (Auth#291)</div><span class="arrow">→</span>
-              <div class="node node--q"><b>Přišel přímým odkazem?</b>ano: cíl odkazu se zachová a ověří role k němu</div></div>
+              <div class="node node--q"><b>Odkud přišel?</b>přímý odkaz do přidělené Aplikace, pozvánka ke členství, nebo obecný vstup</div></div>
             <div class="lanes">
-              <div class="lane"><h2>G1 · jen vydaná Aplikace</h2><small>host, žádné Prostředí</small><div class="node">Odkaz do přidělené Aplikace → po ověření role rovnou do ní (Finance). Pozvánka ke členství zakládá jen žádost (Auth B1)</div><div class="node">Obecný vstup → Aplikace: jen povolené, s rolí</div><div class="node">Bez schválení zařízení, Buddyho, GitHubu, instalace i Tailscale</div></div>
-              <div class="lane"><h2>G2 · bez přístupu</h2><small>účet ano, role a Prostředí ne</small><div class="node">„Zatím nemáte přístup k ničemu“, bez cizích dat</div><div class="node">Kdo přístup dává (Admin Organizace) a zpráva pro něj</div></div>
-              <div class="lane"><h2>G3 · jedno Pracovní, bez Buddyho</h2><small>Lazurio App na počítači</small><div class="node">Otevře se rovnou Chat v tom Prostředí</div><div class="node">Aplikace přes Pracovat, návrat do stejného vlákna</div><div class="node">Telefon mimo síť Prostředí: „otevřete na schváleném zařízení připojeném k síti Organizace“ a povolené Aplikace (0245)</div></div>
-              <div class="lane"><h2>G4 · víc Prostředí a Aplikací</h2><small>s Buddym</small><div class="node">Jedna volba: Moje práce a Aplikace, u každé důvod („Přiděleno vám“, role)</div><div class="node">Přepnutí znovu ověří práva a oddělí vlákna</div></div>
+              <div class="lane"><h2>G1 · vydaná Aplikace</h2><small>host, žádné Prostředí</small><div class="node"><b>Přímý odkaz do přidělené Aplikace</b>po ověření role rovnou do ní (Finance)</div><div class="node"><b>Pozvánka ke členství</b>po přihlášení jen žádost Adminovi, žádná role (Auth B1)</div><div class="node"><b>Obecný vstup</b>jen povolené Aplikace s rolí</div><div class="node">Bez schválení zařízení, Buddyho, GitHubu, instalace i Tailscale</div></div>
+              <div class="lane"><h2>G2 · bez přístupu</h2><small>účet ano, Aplikace a Prostředí ne</small><div class="node">Zatím nemá přidělenou žádnou Aplikaci ani Prostředí</div><div class="node">Obecná žádost o přístup ke zkopírování pro vlastního Admina, nic se neodesílá</div></div>
+              <div class="lane"><h2>G3 · jedno Pracovní, bez Buddyho</h2><small>Lazurio App na počítači</small><div class="node">Otevře se rovnou Chat v tom Prostředí</div><div class="node">Aplikace tlačítkem Aplikace vpravo nahoře, návrat do stejného vlákna</div><div class="node">Telefon mimo síť Prostředí: nejdřív to, co jde otevřít hned; u Prostředí, kde ho otevřít</div></div>
+              <div class="lane"><h2>G4 · víc Prostředí a Aplikací</h2><small>s Buddym, i víc Organizací</small><div class="node">Jedna volba: Moje práce a Aplikace, u každé důvod a Organizace</div><div class="node">Přepnutí znovu ověří práva a oddělí vlákna</div></div>
             </div>
             <div class="side">
-              <div class="lane"><h2>E1 · seznam teď nejde načíst</h2><div class="node">Řekne, že jde o nás, ne o práva; nic neukáže z paměti; zkusí znovu sám</div></div>
-              <div class="lane"><h2>E2 · přístup odebrán</h2><div class="node">Zavře chráněný obsah, řekne proč, nabídne zbývající povolené cíle; starý odkaz roli neobnoví</div></div>
+              <div class="lane"><h2>E1 · seznam teď nejde načíst</h2><div class="node">Řekne jen, že se seznam nepodařilo načíst, a nabídne zkusit znovu; samostatně ověřené Aplikace zůstanou dostupné</div></div>
+              <div class="lane"><h2>E2 · přístup skončil</h2><div class="node">Zavře chráněný obsah, nabídne zbývající povolené cíle; starý odkaz přístup neobnoví; netvrdí, kdo přístup odebral</div></div>
             </div>
           </section></div>`,
         },
-        "g1-pozvanka-telefon": {
-          label: "G1 Telefon · pozvánka před přihlášením",
+        "g1-odkaz-telefon": {
+          label: "G1 Telefon · přímý odkaz do Aplikace",
           w: 390,
-          html: () => `
-          <div class="page">${webbar(false)}<main class="main"><section class="card">
-            <span class="badge">Pozvánka</span>
-            <h1>Máte pozvánku do Aplikace</h1>
-            <p>Přihlaste se účtem Lazurio. Po ověření, že pozvánka patří vám, uvidíte, o kterou Aplikaci jde. Data se otevřou až po ověření vaší role. Nic neinstalujete.</p>
-            <div class="actions"><button class="btn" type="button">Přihlásit se</button></div>
-            <p class="note">Neplatný, odvolaný nebo přeposlaný odkaz nic dalšího neprozradí. Co smí pozvánka ukázat před přihlášením, je zatím nejasné.</p>
-          </section></main></div>`,
+          html: () => generic("g1-finance-telefon"),
         },
         "g1-finance-telefon": {
-          label: "G1 Telefon · Finance po přihlášení",
+          label: "G1 Telefon · Finance po ověření role",
           w: 390,
           html: () => finance(),
+        },
+        "g1-pozvanka-telefon": {
+          label: "G1 Telefon · pozvánka ke členství",
+          w: 390,
+          html: () => generic("g1-zadost-telefon"),
+        },
+        "g1-zadost-telefon": {
+          label: "G1 Telefon · po pozvánce jen žádost",
+          w: 390,
+          html: () => `
+          <div class="page">${webbar(true)}<main class="main"><section class="card" role="status">
+            <span class="badge badge--muted">Žádost o členství</span>
+            <h1>Žádost o členství je zapsaná</h1>
+            <p>Pozvánka do Organizace <strong>${ORG}</strong> vám zatím žádný přístup nedává. O členství a roli rozhodne Admin Organizace. Až rozhodne, uvidíte své Aplikace tady.</p>
+          </section></main></div>`,
         },
         "g1-aplikace-desktop": {
           label: "G1 Počítač · obecný vstup",
@@ -632,49 +653,45 @@
           <div class="page">${webbar(true)}<main class="main"><section class="card" style="max-width:560px">
             <span class="badge badge--muted">Aplikace</span>
             <h1>Vaše Aplikace</h1>
-            <div class="list"><div class="item"><div><div class="item__name">Finance</div><div class="item__sub">${ORG} · vydaná Aplikace</div><div class="item__why">Můžete číst a schvalovat · role přidělená přímo</div></div><span class="item__go">Otevřít</span></div></div>
-            <p class="note">Prostředí ani Chat nemáte, a nepotřebujete je. Kdyby vám Organizace přidělila další Aplikaci, objeví se tady.</p>
+            <div class="list">${item("Finance", "Můžete číst a schvalovat · role přidělená přímo", `${ORG} · vydaná Aplikace`)}</div>
           </section></main></div>`,
         },
         "g2-bez-pristupu-telefon": {
           label: "G2 Telefon · bez přístupu",
           w: 390,
           html: () => `
-          <div class="page">${webbar(true)}<main class="main"><section class="card">
+          <div class="page">${webbar(true, "")}<main class="main"><section class="card">
             <span class="badge badge--muted">Bez přístupu</span>
-            <h1>Zatím nemáte přístup k ničemu v Lazuriu</h1>
-            <p>Jste přihlášeni jako <strong>${ME.mail}</strong>. Aplikace a Prostředí vám přiděluje Admin vaší Organizace. Jakmile to udělá, uvidíte je tady.</p>
-            <div class="actions"><button class="btn btn--outline" type="button">Zkopírovat zprávu pro Admina</button><button class="btn btn--outline" type="button">Přihlásit se jiným účtem</button></div>
+            <h1>Zatím nemáte přidělenou žádnou Aplikaci ani Prostředí</h1>
+            <p>Jste přihlášeni jako <strong>${ME.mail}</strong>. Pokud patříte do konkrétní Organizace, zkopírujte si obecnou žádost o přístup a předejte ji jejímu Adminovi.</p>
+            <div class="actions"><button class="btn btn--outline" type="button">Zkopírovat žádost o přístup</button><button class="btn btn--outline" type="button">Přihlásit se jiným účtem</button></div>
           </section></main></div>`,
         },
         "g3-telefon": {
-          label: "G3 Telefon · bez sítě Prostředí",
+          label: "G3 Telefon · mimo síť Prostředí",
           w: 390,
           html: () => `
           <div class="page">${webbar(true)}<main class="main"><section class="card">
-            <span class="badge badge--muted">Telefon mimo síť Prostředí</span>
-            <h1>Pracovní Prostředí tady neotevřete</h1>
-            <p>Toto Prostředí otevřete na schváleném zařízení připojeném k síti Organizace. Z tohoto telefonu teď můžete používat povolené Aplikace.</p>
-            <div class="list"><div class="item"><div><div class="item__name">Finance</div><div class="item__why">Můžete číst a schvalovat</div></div><span class="item__go">Otevřít</span></div>
-            <div class="item item--off"><div><div class="item__name">Pracovní Prostředí · Nákup</div><div class="item__sub">Přiděleno vám · na schváleném zařízení v síti Organizace</div></div></div></div>
-            <p class="note">Telefon sám může být schváleným zařízením: dnes přes Tailscale a web, cílově v mobilní Lazurio App (T10).</p>
+            <h1>Co můžete otevřít</h1>
+            <div class="list">${item("Finance", "Můžete číst a schvalovat")}</div>
+            <div class="group">Moje práce</div>
+            <div class="list">${item("Pracovní Prostředí · Nákup", "", "Přiděleno vám · otevřete na schváleném zařízení připojeném k síti Organizace", true)}</div>
           </section></main></div>`,
         },
         "g4-telefon": {
-          label: "G4 Telefon · schválené zařízení v síti",
+          label: "G4 Telefon · víc Organizací",
           w: 390,
           html: () => `
-          <div class="page">${webbar(true)}<main class="main"><section class="card">
+          <div class="page">${webbar(true, "")}<main class="main"><section class="card">
             <h1>Kde chcete začít?</h1>
             <div class="group">Moje práce</div>
             <div class="list">
-              <div class="item"><div><div class="item__name">Pracovní Prostředí · Nákup</div><div class="item__why">Přiděleno vám</div></div><span class="item__go">Otevřít</span></div>
-              <div class="item"><div><div class="item__name">Pracovní Prostředí · Sklad</div><div class="item__why">Přiděleno vám</div></div><span class="item__go">Otevřít</span></div>
-              <div class="item"><div><div class="item__name">Týmové Prostředí</div><div class="item__why">Sdílené s vaším týmem</div></div><span class="item__go">Otevřít</span></div>
+              ${item("Pracovní Prostředí · Nákup", "Přiděleno vám", ORG)}
+              ${item("Pracovní Prostředí · Sklad a expedice zboží", "Přiděleno vám", ORG2)}
+              ${item("Týmové Prostředí", "Sdílené s vaším týmem", ORG)}
             </div>
             <div class="group">Aplikace</div>
-            <div class="list"><div class="item"><div><div class="item__name">Finance</div><div class="item__why">Můžete číst a schvalovat · role přidělená přímo</div></div><span class="item__go">Otevřít</span></div></div>
-            <p class="note">Tento telefon je schválené zařízení v síti Organizace, proto se Prostředí otevřou přes HTTPS. Bez sítě by u nich stálo „na schváleném zařízení v síti Organizace“ (G3).</p>
+            <div class="list">${item("Finance", "Můžete číst a schvalovat · role přidělená přímo", ORG)}</div>
           </section></main></div>`,
         },
         "e1-seznam-nedostupny": {
@@ -682,30 +699,41 @@
           w: 390,
           html: () => `
           <div class="page">${webbar(true)}<main class="main"><section class="card card--warning" role="status">
-            <span class="badge badge--warning">Seznam se nenačetl</span>
-            <h1>Teď nevíme, kam můžete</h1>
-            <p>Lazurio teď neodpovídá. Vaše přístupy tím nezmizely. Z paměti nic neukazujeme, abychom vám neotevřeli nic, k čemu už přístup nemáte.</p>
+            <span class="badge badge--warning">Prostředí se nenačetla</span>
+            <h1>Seznam Prostředí se teď nepodařilo načíst</h1>
             <div class="actions"><button class="btn" type="button">Zkusit znovu</button></div>
-            <p class="note">Zkoušíme to samo každých 15 s.</p>
+            <div class="group">Aplikace</div>
+            <div class="list">${item("Finance", "Můžete číst a schvalovat")}</div>
           </section></main></div>`,
         },
         "e2-pristup-odebran": {
-          label: "E2 Přístup odebrán",
+          label: "E2 Přístup skončil",
           w: 390,
           html: () => `
           <div class="page"><header class="appbar"><div style="min-width:0"><div class="appbar__title">Finance</div><div class="appbar__ctx">${ORG}</div></div><span class="who"><span class="avatar">${ME.ini}</span></span></header>
           <main class="main"><section class="card card--danger" role="alert">
             <span class="badge badge--danger">Přístup skončil</span>
             <h1>K Aplikaci Finance už přístup nemáte</h1>
-            <p>Admin Organizace vám roli v Aplikaci odebral. Obsah jsme zavřeli. Starý odkaz ani pozvánka roli neobnoví.</p>
+            <p>Obsah jsme zavřeli. Starý odkaz ani pozvánka přístup neobnoví.</p>
             <div class="group">Zbývá vám</div>
-            <div class="list"><div class="item"><div><div class="item__name">Sklad</div><div class="item__why">Můžete číst</div></div><span class="item__go">Otevřít</span></div></div>
+            <div class="list">${item("Sklad", "Můžete číst")}</div>
           </section></main></div>`,
         },
       };
       function render(key) {
         const st = S[key] || S["vetveni"];
         document.getElementById("root").innerHTML = st.html();
+        document
+          .getElementById("root")
+          .querySelectorAll("[data-go]")
+          .forEach((b) =>
+            b.addEventListener("click", () => {
+              const u = new URL(location.href);
+              u.searchParams.set("state", b.dataset.go);
+              history.pushState(null, "", u);
+              render(b.dataset.go);
+            }),
+          );
         const bar = document.getElementById("bar");
         bar.innerHTML = Object.entries(S)
           .map(
@@ -722,6 +750,9 @@
           }),
         );
       }
+      window.addEventListener("popstate", () =>
+        render(new URLSearchParams(location.search).get("state") || "vetveni"),
+      );
       const q = new URLSearchParams(location.search);
       if (q.get("capture") === "1") document.body.dataset.capture = "1";
       render(q.get("state") || "vetveni");

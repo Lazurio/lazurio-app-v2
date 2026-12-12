@@ -29,19 +29,14 @@ import {
   ACCESS_TOKEN_TYPE,
   BOOTSTRAP_TOKEN_TYPE,
   CLIENT_REVOKE_PATH,
-  combineSearchThreadsResults,
   decodeWsRpcExitFrames,
-  encodeGetThreadFamilyRpcRequest,
-  encodeGetThreadTitlesRpcRequest,
   encodeOlderSettledThreadsRpcRequest,
-  encodeSearchThreadsRpcRequest,
   EnvironmentChatTargetSchema,
   generateDpopKeyPair,
   importDpopKeyPair,
   isGatewayClockSkewErrorCode,
   isGatewayProofInvalidErrorCode,
   makeTransport,
-  matchLocalThreadTitles,
   MAX_CHAT_SESSION_TTL_MS,
   NativeChatTransport,
   NativeChatTransportError,
@@ -51,19 +46,13 @@ import {
   parseGatewayErrorCode,
   parseOlderSettledThreadsCount,
   parseOlderSettledThreadsPage,
-  parseSearchThreadsResponse,
-  parseThreadFamilyResult,
-  parseThreadTitlesResult,
   PersistedDpopJwkSchema,
   redactUrl,
   SHELL_SNAPSHOT_PATH,
   SUPPORTED_GATEWAY_VERSION,
   TOKEN_EXCHANGE_GRANT_TYPE,
   WS_RPC_GET_OLDER_SETTLED_THREADS,
-  WS_RPC_GET_THREAD_FAMILY,
-  WS_RPC_GET_THREAD_TITLES,
   WS_RPC_PAGE_LIMIT,
-  WS_RPC_SEARCH_THREADS,
   TOKEN_EXCHANGE_PATH,
   validateEnvironmentTarget,
   WS_PATH,
@@ -1029,7 +1018,7 @@ describe("NativeChatTransport", () => {
 
             // If even the bounded compact snapshot exceeds 4 MiB, listThreads keeps the 4 MiB cap
             // intact and returns snapshotTruncated=true so NativeChatSession seeds bounded WS RPC
-            // older-settled paging and message/title search without raising the HTTP cap.
+            // older-settled paging without raising the HTTP cap.
             upstream.settings.overrideCompactShellBody = undefined;
             const truncatedResult = yield* transport.listThreads(
               TARGET,
@@ -1043,7 +1032,7 @@ describe("NativeChatTransport", () => {
             upstream.settings.overrideShellBody = undefined;
 
             // Verify Schema-validated WS RPC encoders and decoders for bounded older-settled paging
-            // and title search (including monotonic cursor progression & auth error classification).
+            // (including monotonic cursor progression & auth error classification).
             const olderReq = encodeOlderSettledThreadsRpcRequest(
               "older-1",
               { settledAt: "2026-11-30T00:00:00Z", threadId: "thread-prev" },
@@ -1068,89 +1057,6 @@ describe("NativeChatTransport", () => {
                 readonly payload?: { readonly limit?: number };
               };
               assert.strictEqual(decodedReq.payload?.limit, 0);
-            }
-
-            // Search request omits `titlesOnly` so the server returns active/recent message matches too,
-            // and omits `includeActiveTitles` unless requested for a truncated shell snapshot.
-            const searchReq = encodeSearchThreadsRpcRequest("search-1", "Quarterly", {
-              olderSettledBefore: "2026-11-30T00:00:00Z",
-              limit: 50,
-            });
-            assert.isTrue(Option.isSome(searchReq));
-            if (Option.isSome(searchReq)) {
-              const decodedReq = JSON.parse(searchReq.value) as {
-                readonly tag?: string;
-                readonly payload?: Record<string, unknown>;
-              };
-              assert.strictEqual(decodedReq.tag, WS_RPC_SEARCH_THREADS);
-              assert.isUndefined(decodedReq.payload?.["titlesOnly"]);
-              assert.isUndefined(decodedReq.payload?.["includeActiveTitles"]);
-            }
-            const truncatedSearchReq = encodeSearchThreadsRpcRequest("search-active", "Quarterly", {
-              olderSettledBefore: "2026-12-10T01:00:00Z",
-              includeActiveTitles: true,
-              limit: 50,
-            });
-            assert.isTrue(Option.isSome(truncatedSearchReq));
-            if (Option.isSome(truncatedSearchReq)) {
-              const decodedReq = JSON.parse(truncatedSearchReq.value) as {
-                readonly tag?: string;
-                readonly payload?: Record<string, unknown>;
-              };
-              assert.strictEqual(decodedReq.tag, WS_RPC_SEARCH_THREADS);
-              assert.strictEqual(decodedReq.payload?.["includeActiveTitles"], true);
-              assert.strictEqual(
-                decodedReq.payload?.["olderSettledBefore"],
-                "2026-12-10T01:00:00Z",
-              );
-            }
-            const activeTitleResponse = parseSearchThreadsResponse({
-              matches: [],
-              threads: [
-                {
-                  id: "thread-active-title",
-                  title: "Quarterly planning",
-                  archivedAt: null,
-                  deletedAt: null,
-                  updatedAt: "2026-12-10T00:45:00Z",
-                  settledAt: null,
-                  latestVisibleMessage: {
-                    id: "msg-secret",
-                    role: "user",
-                    text: "DO_NOT_EXPOSE_SNIPPET",
-                    updatedAt: "2026-12-10T00:45:00Z",
-                  },
-                  lineage: { parentThreadId: null, relationshipToParent: null },
-                },
-              ],
-            });
-            assert.isTrue(Option.isSome(activeTitleResponse));
-            if (Option.isSome(activeTitleResponse)) {
-              assert.deepStrictEqual(activeTitleResponse.value.serverThreads, [
-                {
-                  threadId: "thread-active-title",
-                  title: "Quarterly planning",
-                  updatedAt: "2026-12-10T00:45:00Z",
-                },
-              ]);
-              assert.deepStrictEqual(activeTitleResponse.value.unresolvedMatchIds, []);
-              assert.notInclude(JSON.stringify(activeTitleResponse.value), "DO_NOT_EXPOSE_SNIPPET");
-            }
-            assert.isTrue(Option.isNone(encodeSearchThreadsRpcRequest("short", "a")));
-
-            const titlesReq = encodeGetThreadTitlesRpcRequest("titles-1", [
-              "thread-a",
-              "thread-a",
-              "thread-b",
-            ]);
-            assert.isTrue(Option.isSome(titlesReq));
-            if (Option.isSome(titlesReq)) {
-              const decodedReq = JSON.parse(titlesReq.value) as {
-                readonly tag?: string;
-                readonly payload?: { readonly threadIds?: ReadonlyArray<string> };
-              };
-              assert.strictEqual(decodedReq.tag, WS_RPC_GET_THREAD_TITLES);
-              assert.deepStrictEqual(decodedReq.payload?.threadIds, ["thread-a", "thread-b"]);
             }
 
             // Real T3 server returns `counts: []` for `limit > 0` pages; full 50-row page keeps cursor
@@ -1272,153 +1178,6 @@ describe("NativeChatTransport", () => {
               requestId: "auth-fail",
               outcome: { _tag: "Failure", authStatus: 403 },
             });
-
-            // Local title matching handles Czech diacritics and never matches raw threadId.
-            const localMatched = matchLocalThreadTitles(
-              [
-                {
-                  threadId: "budget-secret-id",
-                  title: "Plánování skladu",
-                  updatedAt: "2026-11-01T10:00:00Z",
-                },
-                {
-                  threadId: "t-rozpocet",
-                  title: "Rozpočet Q4",
-                  updatedAt: "2026-11-02T10:00:00Z",
-                },
-              ],
-              "rozpocet",
-            );
-            assert.deepStrictEqual(
-              localMatched.map((entry) => entry.threadId),
-              ["t-rozpocet"],
-            );
-            assert.deepStrictEqual(
-              matchLocalThreadTitles(
-                [{ threadId: "budget-secret-id", title: "Plánování skladu" }],
-                "budget-secret-id",
-              ),
-              [],
-            );
-
-            // Search response combines local titles, older settled rows, and `getThreadFamily`/
-            // `getThreadTitles` hits while stripping snippets, omitting deleted IDs, and never
-            // substituting `messageCreatedAt` for a thread's real last-activity timestamp.
-            const familyReq = encodeGetThreadFamilyRpcRequest("family-1", "thread-active-msg");
-            assert.isTrue(Option.isSome(familyReq));
-            if (Option.isSome(familyReq)) {
-              const decodedReq = JSON.parse(familyReq.value) as {
-                readonly tag?: string;
-                readonly payload?: { readonly threadId?: string };
-              };
-              assert.strictEqual(decodedReq.tag, WS_RPC_GET_THREAD_FAMILY);
-              assert.strictEqual(decodedReq.payload?.threadId, "thread-active-msg");
-            }
-            assert.isTrue(Option.isNone(encodeGetThreadFamilyRpcRequest("family-empty", "   ")));
-            const parsedFamily = parseThreadFamilyResult({
-              snapshotSequence: 25,
-              threads: [
-                {
-                  id: "thread-active-msg",
-                  title: "Active Budget Thread",
-                  archivedAt: null,
-                  deletedAt: null,
-                  updatedAt: "2026-11-09T15:45:00Z",
-                  lineage: { parentThreadId: null, relationshipToParent: null },
-                },
-                {
-                  id: "thread-hidden-subagent",
-                  title: "Subagent",
-                  archivedAt: null,
-                  deletedAt: null,
-                  updatedAt: "2026-11-09T15:50:00Z",
-                  lineage: {
-                    parentThreadId: "thread-active-msg",
-                    relationshipToParent: "subagent",
-                  },
-                },
-              ],
-            });
-            assert.isTrue(Option.isSome(parsedFamily));
-            const resolvedShells = new Map(
-              (Option.isSome(parsedFamily) ? parsedFamily.value : []).map((entry) => [
-                entry.threadId,
-                entry,
-              ]),
-            );
-            assert.deepStrictEqual([...resolvedShells.keys()], ["thread-active-msg"]);
-
-            const parsedSearch = parseSearchThreadsResponse({
-              matches: [
-                {
-                  threadId: "thread-active-msg",
-                  snippet: "SECRET SNIPPET MUST NOT LEAK",
-                  messageCreatedAt: "2026-11-05T10:00:00Z",
-                },
-                {
-                  threadId: "thread-title-only",
-                  snippet: "title-only fallback",
-                  messageCreatedAt: "2026-11-03T08:00:00Z",
-                },
-                {
-                  threadId: "thread-deleted",
-                  snippet: "deleted",
-                  messageCreatedAt: "2026-10-01T10:00:00Z",
-                },
-              ],
-              threads: [
-                {
-                  id: "thread-old-fork",
-                  title: "Budget Q2 fork",
-                  archivedAt: null,
-                  deletedAt: null,
-                  updatedAt: "2026-10-01T10:00:00Z",
-                  lineage: { parentThreadId: "thread-root", relationshipToParent: "fork" },
-                },
-              ],
-            });
-            assert.isTrue(Option.isSome(parsedSearch));
-            const resolvedTitles = parseThreadTitlesResult({
-              "thread-active-msg": "Active Budget Thread",
-              "thread-title-only": "Fallback Budget Thread",
-            });
-            assert.isTrue(Option.isSome(resolvedTitles));
-            if (Option.isSome(parsedSearch)) {
-              const combined = combineSearchThreadsResults({
-                localMatches: [
-                  {
-                    threadId: "thread-local-1",
-                    title: "Budget Q3",
-                    updatedAt: "2026-11-01T10:00:00Z",
-                  },
-                ],
-                response: parsedSearch.value,
-                resolvedTitles,
-                resolvedShells,
-              });
-              assert.deepStrictEqual(combined, [
-                {
-                  threadId: "thread-local-1",
-                  title: "Budget Q3",
-                  updatedAt: "2026-11-01T10:00:00Z",
-                },
-                {
-                  threadId: "thread-old-fork",
-                  title: "Budget Q2 fork",
-                  updatedAt: "2026-10-01T10:00:00Z",
-                },
-                {
-                  threadId: "thread-active-msg",
-                  title: "Active Budget Thread",
-                  updatedAt: "2026-11-09T15:45:00Z",
-                },
-                {
-                  threadId: "thread-title-only",
-                  title: "Fallback Budget Thread",
-                },
-              ]);
-              assert.notInclude(JSON.stringify(combined), "SECRET SNIPPET");
-            }
 
             // Revocation: POST /api/auth/clients/revoke
             const revoked = yield* transport.revokeClientSession(

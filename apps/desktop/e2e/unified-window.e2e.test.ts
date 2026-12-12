@@ -36,6 +36,12 @@ const views = (running: ElectronApplication) =>
       size: window.contentView.getBounds(),
       views: window.contentView.children
         .filter((child): child is Electron.WebContentsView => "webContents" in child)
+        // Exclude the right panel's Waiting cover (local defaultSession view other than topbar).
+        .filter(
+          (view) =>
+            view.webContents.session !== session.defaultSession ||
+            view.webContents.getURL().includes("view=unified-topbar"),
+        )
         .map((view) => {
           const contents = view.webContents;
           const kind =
@@ -191,7 +197,7 @@ describe("the unified window", () => {
         ),
       );
       if (window === undefined) throw new Error("no unified window");
-      // The panel's page, the one in a session in memory: its id, taken before the window closes.
+      // The panel's page (in memory) and any Waiting cover it opened must both end with the window.
       const views = window.contentView.children.filter(
         (child): child is Electron.WebContentsView => "webContents" in child,
       );
@@ -199,19 +205,29 @@ describe("the unified window", () => {
         (view) => view.webContents.session.storagePath === null,
       )?.webContents;
       if (panel === undefined) throw new Error("no right panel to close with the window");
-      const panelId = panel.id;
-      const ended = new Promise<void>((resolve) => {
-        if (panel.isDestroyed()) return resolve();
-        panel.once("destroyed", () => resolve());
-      });
+      const waiting = views.find((view) =>
+        view.webContents.getURL().includes("#waiting"),
+      )?.webContents;
+      const watchedIds = [panel.id, ...(waiting === undefined ? [] : [waiting.id])];
+      const ended = Promise.all(
+        [panel, ...(waiting === undefined ? [] : [waiting])].map(
+          (wc) =>
+            new Promise<void>((resolve) => {
+              if (wc.isDestroyed()) return resolve();
+              wc.once("destroyed", () => resolve());
+            }),
+        ),
+      );
       await new Promise<void>((resolve) => {
         window.once("closed", () => resolve());
         window.close();
       });
-      // A page closes on its own time: the panel's must end, or the test times out.
+      // A page closes on its own time: the panel and its cover must end, or the test times out.
       await ended;
-      const found = webContents.fromId(panelId);
-      return found === undefined || found.isDestroyed() ? 0 : 1;
+      return watchedIds.filter((id) => {
+        const found = webContents.fromId(id);
+        return found !== undefined && !found.isDestroyed();
+      }).length;
     });
     assert.strictEqual(left, 0);
   });

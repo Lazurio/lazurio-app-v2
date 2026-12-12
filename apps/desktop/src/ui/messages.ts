@@ -149,6 +149,8 @@ interface PageText {
   readonly retrying: string;
   // To the window's first page, the Overview (#68).
   readonly back: string;
+  // To an Environment panel's own starting page, never Overview (0248 isolation).
+  readonly backToEnvironment: string;
   readonly failedTitles: Readonly<Record<PageKind, string>>;
   readonly slowTitles: Readonly<Record<PageKind, string>>;
   readonly slowLead: string;
@@ -612,6 +614,7 @@ const cs: Text = {
     retry: "Zkusit znovu",
     retrying: "Zkouším znovu…",
     back: "Zpět na Přehled",
+    backToEnvironment: "Zpět na Prostředí",
     failedTitles: {
       environment: "Prostředí se nenačetlo",
       application: "Aplikace se nenačetla",
@@ -1096,6 +1099,7 @@ const en: Text = {
     retry: "Try again",
     retrying: "Trying again…",
     back: "Back to the Overview",
+    backToEnvironment: "Back to the Environment",
     failedTitles: {
       environment: "The Environment did not load",
       application: "The Application did not load",

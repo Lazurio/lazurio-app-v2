@@ -147,4 +147,35 @@ describe("the right panel when another Environment is chosen while it opens", ()
     assert.isUndefined(panel.asked("B"));
     assert.isUndefined(panel.shown());
   });
+
+  it("stays closed when no Environment page is available, and opens once one exists", async () => {
+    let available: Option.Option<string> = Option.none();
+    let shown: string | undefined;
+    let firstAnswer: Promise<Option.Option<string>> | undefined;
+    let secondAnswer: Promise<Option.Option<string>> | undefined;
+    const openings = makePanelOpenings<string>({
+      shown: () => shown !== undefined,
+      page: () => {
+        const answer = Promise.resolve(available);
+        if (firstAnswer === undefined) firstAnswer = answer;
+        else secondAnswer = answer;
+        return answer;
+      },
+      starting: () => undefined,
+      show: (page) => {
+        shown = page;
+      },
+      close: () => {
+        shown = undefined;
+      },
+      failed: () => undefined,
+    });
+    openings.toggle();
+    await firstAnswer;
+    assert.isUndefined(shown);
+    available = Option.some("env-a");
+    openings.toggle();
+    await secondAnswer;
+    assert.strictEqual(shown, "env-a");
+  });
 });

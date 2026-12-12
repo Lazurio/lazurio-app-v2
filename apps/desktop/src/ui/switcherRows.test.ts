@@ -24,11 +24,16 @@ describe("the top bar's Environment switcher rows", () => {
     );
     // One with automations is a Work Environment (decision 0207).
     assert.strictEqual(rowDetail({ ...row, kind: "automated" }, words), "Pracovní Prostředí");
+    // Someone else's, in the 0248 frame's words (Matěj, 2026-12-11).
     assert.strictEqual(
       rowDetail({ ...row, organization: "Org", kind: "services" }, words),
-      `Org · ${words.kinds.serviced}`,
+      "Org · Cizí Prostředí",
     );
-    assert.strictEqual(rowDetail({ ...row, kind: "services" }, words), words.kinds.serviced);
+    assert.strictEqual(rowDetail({ ...row, kind: "services" }, words), "Cizí Prostředí");
+    assert.strictEqual(
+      rowDetail({ ...row, kind: "services" }, messages.en.switcher),
+      "Someone else's Environment",
+    );
   });
 
   it("counts the cursor's rows across the sections, as the main process does", () => {

@@ -147,12 +147,16 @@ function SwitcherDialog({ text, switcher }: { readonly text: Text; readonly swit
         placeholder={words.search}
         spellCheck={false}
         autoComplete="off"
+        // As long as the main process takes a search (ShellBridge.ts), so the rows follow it.
+        maxLength={200}
         value={query}
         onChange={(event) => {
           setQuery(event.target.value);
           void command({ _tag: "SwitcherType", query: event.target.value });
         }}
         onKeyDown={(event) => {
+          // An input method's own Enter and arrows pick its candidate, not an Environment.
+          if (event.nativeEvent.isComposing) return;
           if (event.key === "ArrowDown" || event.key === "ArrowUp") {
             event.preventDefault();
             void command({ _tag: "SwitcherMove", by: event.key === "ArrowDown" ? 1 : -1 });

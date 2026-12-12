@@ -46,7 +46,7 @@ Výklad podkladu od vlákna 904e9170 (12. 12.):
 - **E2:** obrazovka zná jen výsledek (přístup skončil), ne kdo ho ukončil.
 - **G2:** adresáta žádosti okno nezná, proto je žádost obecná a jen ke zkopírování.
 
-## Ověřeno (opravné kolo 13. 12.)
+## Ověřeno (opravné kolo 12. 12., 23:3xZ)
 
 - **Proklik a návrat:** v Chromiu `G1-odkaz-telefon` → „Přihlásit se“ → Finance, a Zpět prohlížeče vrátí výzvu. Stejně `G1-pozvanka-telefon` → zapsaná žádost → Zpět. Mimo místní soubor nevznikl žádný požadavek kromě písem (skript `clickback.mjs` mimo repozitář).
 - **Vykreslení:** Chromium přes `tezka-kontrola`, `reducedMotion: reduce`, `cs-CZ`, @2x. Telefon 390×844, počítač v prohlížeči 1280×800, okno Lazurio App 1440×900, úzké okno 680×860. Žádný snímek nepřetéká do strany.

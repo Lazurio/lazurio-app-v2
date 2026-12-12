@@ -866,7 +866,6 @@ describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252
                       state: {
                         phase: "connected" as const,
                         generation: connectCalls + 1,
-                        activeThreads: [],
                         availableThreads: [],
                       },
                       credentialGeneration: connectCalls + 1,

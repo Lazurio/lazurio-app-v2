@@ -33,9 +33,16 @@ const views = (running: ElectronApplication) =>
     if (window === undefined) return null;
     const chat = session.fromPartition("persist:lazurio-chat");
     return {
+      visible: window.isVisible(),
       size: window.contentView.getBounds(),
       views: window.contentView.children
         .filter((child): child is Electron.WebContentsView => "webContents" in child)
+        // Exclude the right panel's Waiting cover (local defaultSession view other than topbar).
+        .filter(
+          (view) =>
+            view.webContents.session !== session.defaultSession ||
+            view.webContents.getURL().includes("view=unified-topbar"),
+        )
         .map((view) => {
           const contents = view.webContents;
           const kind =
@@ -124,20 +131,22 @@ describe("the unified window", () => {
       },
     });
 
-    // The window exists first, then it takes the screens' size.
-    await viewsWhen(app, (found) => found.views.length === 2);
-    await resize(app, 1440, 900);
+    // Wait until the window is actually shown before resizing: macOS clamps a hidden window to its
+    // 1024×768 runner display on first show, and 1000×600 fits inside every CI display while staying
+    // above the 780 px wide/narrow breakpoint.
+    await viewsWhen(app, (found) => found.views.length === 2 && found.visible);
+    await resize(app, 1000, 600);
     const closed = await viewsWhen(
       app,
-      (found) => found.views.length === 2 && found.size.width === 1440,
+      (found) => found.views.length === 2 && found.size.width === 1000 && found.size.height === 600,
     );
     const topbar = topbarOf(closed.views);
     const chat = chatOf(closed.views);
     assert.include(topbar?.url, "lazurio-app://shell/index.html?view=unified-topbar");
     assert.strictEqual(topbar?.kind, "default");
-    assert.deepStrictEqual(topbar?.bounds, { x: 0, y: 0, width: 1440, height: 46 });
+    assert.deepStrictEqual(topbar?.bounds, { x: 0, y: 0, width: 1000, height: 46 });
     assert.strictEqual(chat?.kind, "chat");
-    assert.deepStrictEqual(chat?.bounds, { x: 0, y: 46, width: 1440, height: 854 });
+    assert.deepStrictEqual(chat?.bounds, { x: 0, y: 46, width: 1000, height: 554 });
 
     // The panel opens beside Chat, on the Environment's Launchpad, in a session in memory: Auth
     // does not yet say whose the Environment is.
@@ -155,27 +164,32 @@ describe("the unified window", () => {
       app,
       (found) => found.views.length === 3 && (panelOf(found.views)?.url ?? "") !== "",
     );
+    assert.strictEqual(wide.size.width, 1000);
+    assert.strictEqual(wide.size.height, 600);
     const panel = panelOf(wide.views);
     assert.strictEqual(panel?.url, "https://launchpad.env-work-01.example.lazurio.io/");
     assert.strictEqual(panel?.kind, "memory");
-    assert.deepStrictEqual(panel?.bounds, { x: 970, y: 46, width: 470, height: 854 });
-    assert.deepStrictEqual(chatOf(wide.views)?.bounds, { x: 0, y: 46, width: 970, height: 854 });
+    assert.deepStrictEqual(panel?.bounds, { x: 530, y: 46, width: 470, height: 554 });
+    assert.deepStrictEqual(chatOf(wide.views)?.bounds, { x: 0, y: 46, width: 530, height: 554 });
 
     // Narrow, the panel lies over Chat's right side and Chat keeps the window's width.
-    await resize(app, 700, 860);
-    const narrow = await viewsWhen(app, (found) => found.size.width === 700);
-    assert.deepStrictEqual(chatOf(narrow.views)?.bounds, { x: 0, y: 46, width: 700, height: 814 });
+    await resize(app, 700, 600);
+    const narrow = await viewsWhen(
+      app,
+      (found) => found.size.width === 700 && found.size.height === 600,
+    );
+    assert.deepStrictEqual(chatOf(narrow.views)?.bounds, { x: 0, y: 46, width: 700, height: 554 });
     assert.deepStrictEqual(panelOf(narrow.views)?.bounds, {
       x: 320,
       y: 46,
       width: 380,
-      height: 814,
+      height: 554,
     });
 
     // A second toggle closes it, and Chat takes the window again.
     await toggleRightPanel(app);
     const again = await viewsWhen(app, (found) => found.views.length === 2);
-    assert.deepStrictEqual(chatOf(again.views)?.bounds, { x: 0, y: 46, width: 700, height: 814 });
+    assert.deepStrictEqual(chatOf(again.views)?.bounds, { x: 0, y: 46, width: 700, height: 554 });
 
     // Closing the window with the panel open leaves no page of the panel running.
     await toggleRightPanel(app);
@@ -191,7 +205,7 @@ describe("the unified window", () => {
         ),
       );
       if (window === undefined) throw new Error("no unified window");
-      // The panel's page, the one in a session in memory: its id, taken before the window closes.
+      // The panel's page (in memory) and any Waiting cover it opened must both end with the window.
       const views = window.contentView.children.filter(
         (child): child is Electron.WebContentsView => "webContents" in child,
       );
@@ -199,19 +213,31 @@ describe("the unified window", () => {
         (view) => view.webContents.session.storagePath === null,
       )?.webContents;
       if (panel === undefined) throw new Error("no right panel to close with the window");
-      const panelId = panel.id;
-      const ended = new Promise<void>((resolve) => {
-        if (panel.isDestroyed()) return resolve();
-        panel.once("destroyed", () => resolve());
-      });
+      const waiting = views.find((view) =>
+        view.webContents.getURL().includes("#waiting"),
+      )?.webContents;
+      const watchedIds = [panel.id, ...(waiting === undefined ? [] : [waiting.id])];
+      const ended = Promise.all(
+        [panel, ...(waiting === undefined ? [] : [waiting])].map(
+          (wc) =>
+            new Promise<void>((resolve) => {
+              if (wc.isDestroyed()) return resolve();
+              wc.once("destroyed", () => resolve());
+            }),
+        ),
+      );
       await new Promise<void>((resolve) => {
         window.once("closed", () => resolve());
-        window.close();
+        // The single main window hides on close (Lifecycle.closeStep); destroy() exercises its
+        // real "closed" teardown so panel and Waiting views must end cleanly.
+        window.destroy();
       });
-      // A page closes on its own time: the panel's must end, or the test times out.
+      // A page closes on its own time: the panel and its cover must end, or the test times out.
       await ended;
-      const found = webContents.fromId(panelId);
-      return found === undefined || found.isDestroyed() ? 0 : 1;
+      return watchedIds.filter((id) => {
+        const found = webContents.fromId(id);
+        return found !== undefined && !found.isDestroyed();
+      }).length;
     });
     assert.strictEqual(left, 0);
   });

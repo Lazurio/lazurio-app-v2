@@ -381,7 +381,7 @@ describe("Lazurio App GEN4", () => {
     );
     assert.strictEqual(result, "NotAllowedError");
     await logged;
-    const strip = await localPage(app, "view=tabs");
+    const strip = await localPage(app, "view=unified-topbar");
     const icon = strip.locator('[data-action="tab-microphone"]');
     await icon.waitFor();
     // The sentence after a click, never only on a hover; nothing points to settings.

@@ -25,13 +25,14 @@ const NARROW_PANEL = 380;
 const NARROW_SHARE = 0.88;
 
 // `inset` leaves room around the views for the 0248 frame (EnvironmentFrame.ts), which the window's
-// own background draws. `bubble` is the height the top bar's status bubble takes over Chat while it
-// is open: the bar's view grows by it, over Chat and the panel, and they keep their place.
+// own background draws. `bubble` is the height the top bar's status bubble takes over Chat/panel
+// while it is open. When `chatShown` is false, the open panel takes the full width below the bar.
 export const unifiedLayout = (
   window: { readonly width: number; readonly height: number },
   panelOpen: boolean,
   inset = 0,
   bubble = 0,
+  chatShown = true,
 ): UnifiedLayout => {
   const edge = Math.max(0, Math.round(inset));
   const inner = unifiedLayoutInside(
@@ -41,6 +42,7 @@ export const unifiedLayout = (
     },
     panelOpen,
     bubble,
+    chatShown,
   );
   const moved = (bounds: Bounds): Bounds => ({ ...bounds, x: bounds.x + edge, y: bounds.y + edge });
   return {
@@ -54,12 +56,20 @@ const unifiedLayoutInside = (
   window: { readonly width: number; readonly height: number },
   panelOpen: boolean,
   bubble: number,
+  chatShown: boolean,
 ): UnifiedLayout => {
   const { width, height } = window;
   const top = Math.min(TOPBAR_HEIGHT, height);
   const below = height - top;
   const grown = Math.min(height, top + Math.max(0, Math.round(bubble)));
   const topbar = { x: 0, y: 0, width, height: grown };
+  if (!chatShown) {
+    return {
+      topbar,
+      chat: { x: 0, y: top, width: 0, height: 0 },
+      panel: panelOpen ? { x: 0, y: top, width, height: below } : undefined,
+    };
+  }
   if (!panelOpen) return { topbar, chat: { x: 0, y: top, width, height: below }, panel: undefined };
   if (width <= NARROW_BREAKPOINT) {
     const panelWidth = Math.min(NARROW_PANEL, Math.floor(width * NARROW_SHARE));

@@ -399,6 +399,8 @@ export interface ShellView {
   readonly panel: { readonly open: boolean };
   // The 0248 frame around the Environment shown (EnvironmentFrame.ts), none around one's own.
   readonly frame: { readonly tone: "blue" | "red"; readonly environment: string } | null;
+  // The height under the top bar, where its status bubble may lie over the page.
+  readonly bubbleRoom?: number;
 }
 
 // What the top bar asks for; the main process decodes it (ShellCommandSchema in ShellBridge.ts).
@@ -408,7 +410,8 @@ type ShellCommand =
   | { readonly _tag: "SwitcherType"; readonly query: string }
   | { readonly _tag: "SwitcherMove"; readonly by: 1 | -1 }
   | { readonly _tag: "SwitcherChoose" }
-  | { readonly _tag: "PanelToggle" };
+  | { readonly _tag: "PanelToggle" }
+  | { readonly _tag: "Bubble"; readonly height: number };
 
 export interface LazurioBridge {
   readonly status: () => Promise<AppStatus>;

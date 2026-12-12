@@ -78,6 +78,7 @@ import { environmentOriginOf } from "./Navigation.ts";
 import * as NetworkDirectory from "./NetworkDirectory.ts";
 import * as PanelSessions from "./PanelSessions.ts";
 import * as NodeKeys from "./NodeKeys.ts";
+import * as RemotePageWatch from "./RemotePageWatch.ts";
 import * as RemoteUrl from "./RemoteUrl.ts";
 import * as ShellNames from "./ShellNames.ts";
 import * as SignInAddress from "./SignInAddress.ts";
@@ -763,8 +764,9 @@ const program = Effect.gen(function* () {
   let statusShown = Lifecycle.showsStatus(process.argv);
   let statusFullWidth = false;
   let windowControls = Option.none<MainWindow.MainWindowControls>();
-  // How the window's page last ended, for Copy status (MainWindow.pageOutcome).
+  // How the main window's page and the unified right panel's page each last ended (Copy status).
   let page: PageOutcome = { outcome: "none" };
+  let panelPageOutcome: PageOutcome = { outcome: "none" };
   let refreshMenu = () => {};
   // Set once Agent Desktop's controls exist; until then no agent can work.
   let agentWorksNow = () => false;
@@ -1419,7 +1421,7 @@ const program = Effect.gen(function* () {
   let networksProblem: NetworksProblem | null = null;
   let networksByControlServer: ReadonlyArray<string> = [];
   let networksSkipped: ReadonlyArray<string> = [];
-  const status = (): AppStatus => ({
+  const status = (senderId?: number): AppStatus => ({
     appVersion: Electron.app.getVersion(),
     generation: "GEN4",
     helpers: helpers.map((helper) => helper.status),
@@ -1438,19 +1440,24 @@ const program = Effect.gen(function* () {
     signInCopyable: Option.isSome(signInAddress.current()),
     updates: updates.current(),
     updateWaits,
-    page,
+    page:
+      senderId !== undefined &&
+      Option.isSome(nativeChatPanel) &&
+      nativeChatPanel.value.ownsLocalSender(senderId)
+        ? panelPageOutcome
+        : page,
     ...(statusFullWidth ? { statusFullWidth: true } : {}),
   });
   // Every change of status goes to every local window, from before the first window exists. A
   // window reads the status after subscribing to these messages, so no change falls between.
   let labelShown = false;
   const broadcastStatus = () => {
-    const current = status();
+    const mainStatus = status();
     for (const contents of Hardening.localViews()) {
-      contents.send(STATUS_CHANGED_CHANNEL, current);
+      contents.send(STATUS_CHANGED_CHANNEL, status(contents.id));
     }
     // Without a page the strip takes height only while its label says something.
-    if ((stripLabelOf(null, current) !== "none") !== labelShown) {
+    if ((stripLabelOf(null, mainStatus) !== "none") !== labelShown) {
       labelShown = !labelShown;
       if (Option.isSome(windowControls)) windowControls.value.relayout();
     }
@@ -1616,7 +1623,64 @@ const program = Effect.gen(function* () {
   // harden persist:lazurio-chat, serve the pinned Chat bundle, build the known-Environments
   // catalog, start the session manager, and open the isolated Native Chat panel. Without the flag,
   // zero partition/IPC/UI side effects occur.
+  const pageServices = yield* Effect.context<never>();
   const chatCatalogNamedOrigins = new Set<string>();
+  const onRemotePageShown = (url: string, session: Electron.Session, source: "main" | "panel") => {
+    frontPage = RemotePageWatch.routePageShown({
+      source,
+      url,
+      frontPage,
+      entersOverview: NetworkDirectory.entersOverview,
+      onShellNames: () => {
+        if (Option.isNone(chatCatalog)) return;
+        const catalog = chatCatalog.value;
+        // A visited Launchpad only names an Environment Auth already listed; it adds none.
+        const launchpadOrigin = environmentOriginOf(url);
+        if (
+          launchpadOrigin !== undefined &&
+          catalog.knowsLaunchpad(launchpadOrigin) &&
+          !chatCatalogNamedOrigins.has(launchpadOrigin)
+        ) {
+          chatCatalogNamedOrigins.add(launchpadOrigin);
+          Effect.runForkWith(pageServices)(
+            ShellNames.read(launchpadOrigin, (fetchUrl, init) =>
+              session.fetch(fetchUrl, init),
+            ).pipe(
+              Effect.tap((names) =>
+                Option.isSome(names)
+                  ? Effect.sync(() => {
+                      catalog.updateNames(launchpadOrigin, names.value);
+                      if (Option.isSome(chatRelay)) {
+                        chatRelay.value.notifyEnvironmentsChanged();
+                      }
+                    })
+                  : Effect.void,
+              ),
+            ),
+          );
+        }
+      },
+      onDevicePageShown: (shown) => switches.pageShown(shown),
+      onOverviewEntered: () => {
+        Queue.offerUnsafe(overviewEntered, undefined);
+      },
+    });
+  };
+  const onMainPageOutcome = (outcome: PageOutcome) => {
+    page = outcome;
+    broadcastStatus();
+  };
+  const onPanelPageOutcome = (outcome: PageOutcome) => {
+    panelPageOutcome = outcome;
+    broadcastStatus();
+  };
+  const servedByTailnet = (address: string): boolean => {
+    const url = URL.parse(address);
+    return url !== null && Option.isSome(tailnets.proxyFor(url.hostname));
+  };
+  const servingTailnet = (address: string): string | undefined =>
+    Tailnet.servingTailnet(joining.tailnets, address);
+  const isNetworkMissing = (): boolean => joining.networkMissing || networksWaitForSignIn;
   if (nativeChatEnabled) {
     const chatBundleLockText = yield* fileSystem.readFileString(
       path.join(appPath, "chat-bundle.lock"),
@@ -1657,7 +1721,7 @@ const program = Effect.gen(function* () {
       fixtures: hooks.fixtures,
       proxyEnvironmentRequest: relay.handleEnvironmentHttpRequest,
     });
-    // The unified window's top bar and the main process: the switcher and the right panel.
+    // The unified window's top bar and the main process: switcher, right panel, and status bubble.
     const shellBridge = yield* Option.match(environmentSwitcher, {
       onNone: () => Effect.succeedNone,
       onSome: (switcher) =>
@@ -1671,6 +1735,14 @@ const program = Effect.gen(function* () {
                 onSome: (panel) => panel.panelOpen(),
               }),
             togglePanel: () => Option.map(nativeChatPanel, (panel) => panel.togglePanel()),
+            bubbleRoom: (senderId) =>
+              Option.match(nativeChatPanel, {
+                onNone: () => undefined,
+                onSome: (panel) => panel.bubbleRoom(senderId),
+              }),
+            onBubble: (senderId, height) => {
+              if (Option.isSome(nativeChatPanel)) nativeChatPanel.value.setBubble(senderId, height);
+            },
           }),
         ),
     });
@@ -1681,7 +1753,7 @@ const program = Effect.gen(function* () {
         title: nativeChatText.title,
         parent: () => mainWindow,
         relay,
-        // The Launchpad of the Environment the switcher picked, else of the catalog's first.
+        // The Launchpad of the chosen/first Environment; Overview never loads in the right panel.
         panelPage: () =>
           Effect.runPromiseWith(panelServices)(
             Effect.gen(function* () {
@@ -1695,19 +1767,24 @@ const program = Effect.gen(function* () {
                   (first) => first.environmentId,
                 ),
               );
-              if (Option.isNone(environmentId) || Option.isNone(panelSessions)) {
-                return Option.none();
+              if (Option.isSome(environmentId) && Option.isSome(panelSessions)) {
+                const address = catalog.launchpadOf(environmentId.value);
+                if (Option.isSome(address)) {
+                  const session = yield* panelSessions.value.sessionFor({
+                    environmentId: environmentId.value,
+                    access: Option.getOrElse(
+                      catalog.accessOfEnvironment(environmentId.value),
+                      () => "service" as const,
+                    ),
+                  });
+                  return Option.some({
+                    session,
+                    address: `${address.value}/`,
+                    firstTarget: "environment" as const,
+                  });
+                }
               }
-              const address = catalog.launchpadOf(environmentId.value);
-              if (Option.isNone(address)) return Option.none();
-              const session = yield* panelSessions.value.sessionFor({
-                environmentId: environmentId.value,
-                access: Option.getOrElse(
-                  catalog.accessOfEnvironment(environmentId.value),
-                  () => "service" as const,
-                ),
-              });
-              return Option.some({ session, address: `${address.value}/` });
+              return Option.none();
             }),
           ),
         topbarCreated: (contents) =>
@@ -1717,6 +1794,17 @@ const program = Effect.gen(function* () {
           Effect.runForkWith(panelServices)(
             Effect.logWarning("The right panel's page could not be had", { cause: String(cause) }),
           ),
+        whenReachable: tailnets.whenReachable,
+        servedByTailnet,
+        servingTailnet,
+        networkMissing: isNetworkMissing,
+        ...Option.match(hooks.navigationStallAfter, {
+          onNone: () => ({}),
+          onSome: (millis) => ({ navigationStallAfter: Duration.millis(millis) }),
+        }),
+        pageShown: (url, session) => onRemotePageShown(url, session, "panel"),
+        pageOutcome: onPanelPageOutcome,
+        historyChanged: () => refreshMenu(),
       }),
     );
     // The window's 0248 frame and the right panel follow the Environment shown: the frame from the
@@ -1876,6 +1964,10 @@ const program = Effect.gen(function* () {
   }
   // The window's menu in the app's language instead of Electron's English default (AppMenu.ts).
   refreshMenu = () => {
+    const unifiedActive =
+      Option.isSome(nativeChatPanel) &&
+      nativeChatPanel.value.focused() &&
+      nativeChatPanel.value.panelOpen();
     menuReadyVersion = AppMenu.readyVersion(updates.current().state);
     Electron.Menu.setApplicationMenu(
       Electron.Menu.buildFromTemplate(
@@ -1884,9 +1976,11 @@ const program = Effect.gen(function* () {
           appName: APP_NAME,
           platform,
           statusShown,
-          ...(Option.isSome(windowControls)
-            ? windowControls.value.history()
-            : { canGoBack: false, canGoForward: false }),
+          ...(unifiedActive && Option.isSome(nativeChatPanel)
+            ? nativeChatPanel.value.history()
+            : Option.isSome(windowControls)
+              ? windowControls.value.history()
+              : { canGoBack: false, canGoForward: false }),
           readyVersion: menuReadyVersion,
           actions: {
             toggleStatus: () => setStatusShown(!statusShown),
@@ -1899,13 +1993,25 @@ const program = Effect.gen(function* () {
                 }
               : {}),
             reloadPage: () => {
-              if (Option.isSome(windowControls)) windowControls.value.reloadPage();
+              if (unifiedActive && Option.isSome(nativeChatPanel)) {
+                nativeChatPanel.value.reloadPage();
+              } else if (Option.isSome(windowControls)) {
+                windowControls.value.reloadPage();
+              }
             },
             goBack: () => {
-              if (Option.isSome(windowControls)) windowControls.value.goBack();
+              if (unifiedActive && Option.isSome(nativeChatPanel)) {
+                nativeChatPanel.value.goBack();
+              } else if (Option.isSome(windowControls)) {
+                windowControls.value.goBack();
+              }
             },
             goForward: () => {
-              if (Option.isSome(windowControls)) windowControls.value.goForward();
+              if (unifiedActive && Option.isSome(nativeChatPanel)) {
+                nativeChatPanel.value.goForward();
+              } else if (Option.isSome(windowControls)) {
+                windowControls.value.goForward();
+              }
             },
             about: () => {
               void Electron.dialog.showMessageBox({
@@ -1927,16 +2033,17 @@ const program = Effect.gen(function* () {
   refreshMenu();
   yield* WindowIpc.serve({
     setStatusShown,
-    statusText: Effect.map(DateTime.now, (now) =>
-      statusText({
-        appName: APP_NAME,
-        platform,
-        logFile: logFileShown,
-        status: status(),
-        device: deviceControls.current(),
-        at: DateTime.formatIso(now),
-      }),
-    ),
+    statusText: (senderId) =>
+      Effect.map(DateTime.now, (now) =>
+        statusText({
+          appName: APP_NAME,
+          platform,
+          logFile: logFileShown,
+          status: status(senderId),
+          device: deviceControls.current(),
+          at: DateTime.formatIso(now),
+        }),
+      ),
     signInAddress: tailnets.signInAddress,
     // Only addresses the app kept, each on its own tailnet's control server (Tailnet.isSafeLoginUrl).
     openSignIn: (tailnet) =>
@@ -1969,12 +2076,22 @@ const program = Effect.gen(function* () {
         await Electron.dialog.showMessageBox(mainWindow.value, options);
       } else await Electron.dialog.showMessageBox(options);
     }),
-    retryPage: Effect.promise(() =>
-      Option.isSome(windowControls) ? windowControls.value.retryPage() : Promise.resolve(),
-    ),
-    firstPage: Effect.promise(() =>
-      Option.isSome(windowControls) ? windowControls.value.firstPage() : Promise.resolve(),
-    ),
+    retryPage: (senderId) =>
+      Effect.promise(() =>
+        Option.isSome(nativeChatPanel) && nativeChatPanel.value.ownsWaitingSender(senderId)
+          ? nativeChatPanel.value.retryPage()
+          : Option.isSome(windowControls)
+            ? windowControls.value.retryPage()
+            : Promise.resolve(),
+      ),
+    firstPage: (senderId) =>
+      Effect.promise(() =>
+        Option.isSome(nativeChatPanel) && nativeChatPanel.value.ownsWaitingSender(senderId)
+          ? nativeChatPanel.value.firstPage()
+          : Option.isSome(windowControls)
+            ? windowControls.value.firstPage()
+            : Promise.resolve(),
+      ),
   });
   // An agent holds the computer, or may (the helper was lost and nothing confirmed that its work
   // ended): the window stays in view, with the strip's label and Stop (docs/adr/0006).
@@ -2042,51 +2159,12 @@ const program = Effect.gen(function* () {
       }),
       whenReachable: tailnets.whenReachable,
       historyChanged: () => refreshMenu(),
-      pageShown: (url) => {
-        switches.pageShown(url);
-        if (Option.isSome(chatCatalog)) {
-          const catalog = chatCatalog.value;
-          // A visited Launchpad only names an Environment Auth already listed; it adds none.
-          const launchpadOrigin = environmentOriginOf(url);
-          if (
-            launchpadOrigin !== undefined &&
-            catalog.knowsLaunchpad(launchpadOrigin) &&
-            !chatCatalogNamedOrigins.has(launchpadOrigin)
-          ) {
-            chatCatalogNamedOrigins.add(launchpadOrigin);
-            Effect.runForkWith(services)(
-              ShellNames.read(launchpadOrigin, (fetchUrl, init) =>
-                Electron.session.fromPartition(MainWindow.REMOTE_PARTITION).fetch(fetchUrl, init),
-              ).pipe(
-                Effect.tap((names) =>
-                  Option.isSome(names)
-                    ? Effect.sync(() => {
-                        catalog.updateNames(launchpadOrigin, names.value);
-                        if (Option.isSome(chatRelay)) {
-                          chatRelay.value.notifyEnvironmentsChanged();
-                        }
-                      })
-                    : Effect.void,
-                ),
-              ),
-            );
-          }
-        }
-        if (NetworkDirectory.entersOverview(frontPage, url)) {
-          Queue.offerUnsafe(overviewEntered, undefined);
-        }
-        frontPage = url;
-      },
-      pageOutcome: (outcome) => {
-        page = outcome;
-        broadcastStatus();
-      },
-      networkMissing: () => joining.networkMissing || networksWaitForSignIn,
-      servingTailnet: (address) => Tailnet.servingTailnet(joining.tailnets, address),
-      servedByTailnet: (address) => {
-        const url = URL.parse(address);
-        return url !== null && Option.isSome(tailnets.proxyFor(url.hostname));
-      },
+      pageShown: (url) =>
+        onRemotePageShown(url, Electron.session.fromPartition(MainWindow.REMOTE_PARTITION), "main"),
+      pageOutcome: onMainPageOutcome,
+      networkMissing: isNetworkMissing,
+      servingTailnet,
+      servedByTailnet,
       created: (window) => {
         mainWindow = Option.some(window);
         window.once("show", () => {

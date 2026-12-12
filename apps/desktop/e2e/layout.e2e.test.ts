@@ -46,9 +46,9 @@ beforeAll(async () => {
   // The column's page is ready once live (#71): on a Windows runner its view may not count as
   // visible yet, and a later step that needs it visible waits for that itself.
   await shell.locator('main[data-status="live"]').waitFor({ state: "attached" });
-  // The window loads the strip of tabs only after the column's page, which a slow runner may
+  // The window loads the unified top bar only after the column's page, which a slow runner may
   // not have reached yet when the tests measure the window.
-  await localPage(app, "view=tabs");
+  await localPage(app, "view=unified-topbar");
   // The helper programs are folded under the technical details; this test measures their rows.
   await shell.locator("[data-details] summary").click();
 });
@@ -65,10 +65,10 @@ const remoteBounds = () =>
     const window = BaseWindow.getAllWindows()[0];
     const local = window?.contentView.children[0];
     const view = window?.contentView.children[1];
-    // The strip of tabs over the page (#82).
+    // The unified top bar over the page.
     const strip = window?.contentView.children
       .filter((child): child is Electron.WebContentsView => "webContents" in child)
-      .find((child) => child.webContents.getURL().includes("view=tabs"));
+      .find((child) => child.webContents.getURL().includes("view=unified-topbar"));
     const { width = 0, height = 0 } = window?.contentView.getBounds() ?? {};
     return {
       local: local?.getBounds(),
@@ -89,10 +89,10 @@ describe("Lazurio App GEN4 with a remote page", () => {
     assert.deepStrictEqual(local, { x: 0, y: 0, width: view.x, height });
     assert.isAbove(view.width, 0);
     assert.strictEqual(view.x + view.width, width);
-    // The strip of tabs spans the page's width over it, and the page takes the rest.
-    assert.deepStrictEqual(strip, { x: view.x, y: 0, width: view.width, height: 40 });
-    assert.strictEqual(view.y, 40);
-    assert.strictEqual(view.height, height - 40);
+    // The unified top bar spans the page's width over it, and the page takes the rest.
+    assert.deepStrictEqual(strip, { x: view.x, y: 0, width: view.width, height: 46 });
+    assert.strictEqual(view.y, 46);
+    assert.strictEqual(view.height, height - 46);
     for (const selector of [
       'section[aria-label="Síť Organizace"], section[aria-label="Organization networks"]',
       "section[data-updates-phase]",

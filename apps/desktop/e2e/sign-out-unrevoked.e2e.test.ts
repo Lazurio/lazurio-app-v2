@@ -164,7 +164,7 @@ const launch = async (lang?: string) => {
   });
   child = app.process();
   child.stdout?.on("data", (chunk: Buffer) => output.push(chunk.toString("utf8")));
-  await localPage(app, "view=tabs");
+  await localPage(app, "view=unified-topbar");
 };
 
 // Resolves once the app's output has the line, after the mark.
@@ -181,7 +181,7 @@ const printed = (line: string, from = 0): Promise<void> =>
 
 // The sign-in starts from the window's API, or from the person's click the test gives.
 const signInThroughBrowser = async (start?: (strip: Page) => Promise<void>) => {
-  const strip = await localPage(app, "view=tabs");
+  const strip = await localPage(app, "view=unified-topbar");
   const from = output.join("").length;
   if (start === undefined) void strip.evaluate(() => window.lazurio.signIn());
   else await start(strip);
@@ -223,10 +223,10 @@ const blockRevocations = () =>
     recursive: true,
   });
 // The strip's label says it without the column, at narrow and normal widths: nothing wraps out of
-// the strip's 40 px, the label and the bubble's button stay inside the window, a tab keeps 96 px,
+// the top bar's 46 px, the label and the bubble's button stay inside the window, a tab keeps 96 px,
 // and the label carries the reason.
 const labelSaysIt = async (lang = "en") => {
-  const strip = await localPage(app, "view=tabs");
+  const strip = await localPage(app, "view=unified-topbar");
   await strip.evaluate(() => window.lazurio.setStatusPanel(false));
   const label = strip.locator(
     '[data-strip-label="network"][data-network-step="sign-out-unfinished"]',
@@ -251,7 +251,7 @@ const labelSaysIt = async (lang = "en") => {
       window: innerWidth,
     }));
     const at = `${width} px: ${JSON.stringify(fit)}`;
-    assert.isAtMost(fit.height, 40, `the strip at ${at}`);
+    assert.isAtMost(fit.height, 46, `the strip at ${at}`);
     assert.isAtMost(fit.label, fit.window, `the label at ${at}`);
     assert.isAtMost(fit.help, fit.window, `the bubble's button at ${at}`);
     assert.isAtLeast(fit.tabs, 96, `the tabs at ${at}`);
@@ -297,7 +297,7 @@ const reasonOpensTheBubble = async (strip: Page, label: Locator) => {
 // The status column is hidden by default and only the person opens it (main.ts, setStatusShown);
 // the test opens it as the person would, then reads the warning there.
 const warned = async () => {
-  const strip = await localPage(app, "view=tabs");
+  const strip = await localPage(app, "view=unified-topbar");
   await strip.evaluate(() => window.lazurio.setStatusPanel(true));
   const column = await columnPage(app);
   return column.locator("[data-sign-out-unrevoked]");
@@ -313,7 +313,7 @@ describe("Lazurio App GEN4's sign-out whose token is neither kept nor revoked", 
     blockRevocations();
     revokeStatus = 503;
     const ended = new Promise<void>((resolve) => child.once("exit", () => resolve()));
-    const strip = await localPage(app, "view=tabs");
+    const strip = await localPage(app, "view=unified-topbar");
     void strip.evaluate(() => window.lazurio.signOut()).catch(() => undefined);
     await ended;
     // The restart carries the warning, never the token.
@@ -354,7 +354,7 @@ describe("Lazurio App GEN4's sign-out whose token is neither kept nor revoked", 
     });
     await (await warned()).waitFor({ state: "detached" });
     revokeStatus = 503;
-    const strip = await localPage(app, "view=tabs");
+    const strip = await localPage(app, "view=unified-topbar");
     await strip.evaluate(() => window.lazurio.signOut()).catch(() => undefined);
     const sameRun = await warned();
     await sameRun.waitFor();

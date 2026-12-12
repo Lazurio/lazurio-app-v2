@@ -182,7 +182,7 @@ const launch = async () => {
   });
   child = app.process();
   child.stdout?.on("data", (chunk: Buffer) => output.push(chunk.toString("utf8")));
-  await localPage(app, "view=tabs");
+  await localPage(app, "view=unified-topbar");
 };
 
 // Resolves once the app's output has the line, after the mark.
@@ -198,7 +198,7 @@ const printed = (line: string, from = 0): Promise<void> =>
   });
 
 const signInThroughBrowser = async () => {
-  const strip = await localPage(app, "view=tabs");
+  const strip = await localPage(app, "view=unified-topbar");
   const from = output.join("").length;
   void strip.evaluate(() => window.lazurio.signIn());
   await printed("lazurio-app-e2e system-browser ", from);
@@ -236,7 +236,7 @@ afterAll(async () => {
 describe("Lazurio App GEN4's networks without a signed-in account", () => {
   it("removes the account's networks at a start while signed out, and opens no network's sign-in", async () => {
     // The removal comes before the window opens, so the label's sign-in follows it.
-    const strip = await localPage(app, "view=tabs");
+    const strip = await localPage(app, "view=unified-topbar");
     await strip.locator('[data-strip-label="network"][data-network-step="sign-in"]').waitFor();
     assert.isFalse(networksLeft());
     assert.notInclude(output.join(""), "lazurio-app-e2e system-browser");
@@ -246,7 +246,7 @@ describe("Lazurio App GEN4's networks without a signed-in account", () => {
   it("removes them at a sign-out, without a restart while no network runs", async () => {
     await signInThroughBrowser();
     leaveNetworks();
-    const strip = await localPage(app, "view=tabs");
+    const strip = await localPage(app, "view=unified-topbar");
     const from = output.join("").length;
     revocationAnswer.resolve();
     await strip.evaluate(() => window.lazurio.signOut());
@@ -270,7 +270,7 @@ describe("Lazurio App GEN4's networks without a signed-in account", () => {
     revocationAsked = Promise.withResolvers<void>();
     revocationAnswer = Promise.withResolvers<void>();
     const ended = new Promise<void>((resolve) => child.once("exit", () => resolve()));
-    const strip = await localPage(app, "view=tabs");
+    const strip = await localPage(app, "view=unified-topbar");
     void strip.evaluate(() => window.lazurio.signOut()).catch(() => undefined);
     // While Lazurio Auth has not answered the revocation, the app does not quit.
     await revocationAsked.promise;

@@ -69,7 +69,7 @@ afterAll(async () => {
 describe("Lazurio App GEN4 with only the built-in network, signed out", () => {
   it("offers the sign-in for the person's own networks in the strip and the status column", async () => {
     const shell = await columnPage(app);
-    const strip = await localPage(app, "view=tabs");
+    const strip = await localPage(app, "view=unified-topbar");
     const network = strip.locator('[data-strip-label="network"][data-network-step="sign-in"]');
     await network.waitFor();
     assert.match(await network.innerText(), /Networks not connected|Sítě nepřipojené/u);

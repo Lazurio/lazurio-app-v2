@@ -38,7 +38,7 @@ describe("Lazurio App GEN4 when Chromium's GPU process ends", () => {
       },
     });
     app.process().stdout?.on("data", (chunk: Buffer) => output.push(chunk.toString("utf8")));
-    await localPage(app, "view=tabs");
+    await localPage(app, "view=unified-topbar");
   });
 
   afterAll(async () => {

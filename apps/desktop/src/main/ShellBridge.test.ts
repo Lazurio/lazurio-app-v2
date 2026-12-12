@@ -66,6 +66,10 @@ describe("the shell's bridge", () => {
     { _tag: "PanelToggle" },
     { _tag: "Bubble", height: 240 },
     { _tag: "Bubble", height: 0 },
+    { _tag: "Back" },
+    { _tag: "Forward" },
+    { _tag: "Reload" },
+    { _tag: "ShowDownload" },
   ])("takes the command $_tag", (command) => {
     assert.isTrue(Option.isSome(decodeShellCommand(command)));
   });

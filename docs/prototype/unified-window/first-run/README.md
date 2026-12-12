@@ -41,7 +41,7 @@ Kliknutí na stránkách přihlášení samotných (například dvoufázové ov�
 - **Průvodce jako první vlákno Chatu:** dnes je průvodce stránka v Prostředí. Jestli ho Prostředí umí poslat jako první zprávu, nebo zůstane stránkou v pravém panelu, rozhodne kolo s Chatem.
 - **Krok „Připojte svůj účet AI“ (P4)** platí jen tam, kde si člověk AI připojuje sám. V Organizaci, která AI zajišťuje sama, krok odpadá a průvodce místo něj ukáže „AI zajišťuje vaše Organizace“.
 - **„Zkopírovat zprávu pro Admina“** je nové tlačítko. Kdo je Admin Organizace a kam mu zprávu poslat, dnes okno neví.
-- **Buddyho věta v úzkém okně:** v okně širokém 680 px zakryje bublina pravou část pole pro zprávu, stejně jako sám Buddy na snímku 05. Návrh: věta zmizí po prvním kliknutí nebo psaní. Kam ho přesunout, je otázka vzhledu Buddyho, ne prvního spuštění.
+- **Buddyho věta v úzkém okně:** v okně širokém 680 px by bublina zakryla pole pro zprávu. Návrh 2 to řeší: v úzkém okně stojí Buddy nad polem a věta se ukáže až po kliknutí (`navrh-2/P4-uzke-okno-buddy.png`).
 
 ## Ověřeno
 

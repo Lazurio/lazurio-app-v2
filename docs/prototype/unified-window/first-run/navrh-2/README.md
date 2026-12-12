@@ -45,4 +45,8 @@ Výklad podkladu od vlákna 904e9170 (12. 12.):
 
 ## Ověřeno
 
-Doplním po vykreslení: snímky pro telefon (390×844) a počítač (1280×800, okno 1440×900), přetékání do strany, Buddy v úzkém okně a porovnání schválených snímků 01–14.
+- **Vykreslení:** Chromium přes `tezka-kontrola`, `reducedMotion: reduce`, `cs-CZ`, @2x. Telefon 390×844, počítač v prohlížeči 1280×800, okno Lazurio App 1440×900, úzké okno 680×860. Žádný snímek nepřetéká do strany (`overflowX=false` u všech).
+- **Buddy v úzkém okně:** `P4-uzke-okno-buddy.png` (P4 v 680 px) a `G4-uzke-okno.png`. Buddy stojí nad polem pro zprávu a nic nezakrývá. Jeho úvodní věta se v úzkém okně neukazuje, řekne ji až po kliknutí. Platí jen pro stavy prvního spuštění (`fr-window`).
+- **Schválené snímky se nezměnily:** 01–14 a P1–P5 vykreslené z této větve (včetně `vp fmt`) jsou pixel po pixelu shodné s uloženými PNG.
+- **Formát:** `vp fmt --check` na celém repozitáři prošel.
+- **Neověřeno na skutečném telefonu:** dotyk, klávesnice, výřez displeje ani zoom polí. Emulace prohlížeče je nezobrazí.

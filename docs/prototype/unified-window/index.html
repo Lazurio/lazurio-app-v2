@@ -2084,14 +2084,15 @@
         gap: 8px;
       }
 
-      /* Proposal: in a narrow window Buddy and his sentence stand above the composer, not on it
+      /* Proposal: in a narrow window Buddy stands above the composer, not on it, and keeps his
+       * sentence for his chat on a click, so it covers no content
        * (only the first-run states carry .fr-window, so the approved screens stay as they are). */
       @media (max-width: 780px) {
         .fr-window .buddy-figure {
           bottom: 132px;
         }
         .fr-window .fr-buddy-say {
-          bottom: 200px;
+          display: none;
         }
       }
 
@@ -2483,7 +2484,7 @@
           updateReady: false,
           chatMode: "fr-g3",
           noBuddy: true,
-          sidebarHtml: "guide",
+          sidebarHtml: "g3",
         },
         "fr-g4": {
           label: "G4 Návrh · víc Prostředí a Aplikace",
@@ -3380,8 +3381,19 @@
 
         const sidebarThreads = cfg.sidebarNote
           ? `<div style="padding:14px 8px;font-size:12.5px;color:var(--lz-ink-muted);white-space:normal;">${cfg.sidebarNote}</div>`
-          : cfg.sidebarHtml === "guide"
+          : cfg.sidebarHtml === "g3"
             ? `
+            <div class="env-group">
+              <div class="env-group__head">
+                <span class="env-group__title"><span class="env-group__dot"></span><span>Pracovní · Ukázková Org.</span></span>
+              </div>
+              <ul class="thread-list">
+                <li class="thread-row thread-row--active"><span class="thread-row__title">Nové vlákno</span><span class="thread-row__time">teď</span></li>
+              </ul>
+            </div>
+          `
+            : cfg.sidebarHtml === "guide"
+              ? `
             <div class="env-group">
               <div class="env-group__head">
                 <span class="env-group__title"><span class="env-group__dot"></span><span>Pracovní · Ukázková Org.</span></span>
@@ -3391,10 +3403,10 @@
               </ul>
             </div>
           `
-            : emptySidebar
-              ? `<div style="padding:14px 8px;font-size:12.5px;color:var(--lz-ink-muted);">Po přihlášení a připojení Prostředí se zde zobrazí vaše vlákna z Osobního, Pracovního a Týmového Prostředí.</div>`
-              : cfg.chatMode === "other"
-                ? `
+              : emptySidebar
+                ? `<div style="padding:14px 8px;font-size:12.5px;color:var(--lz-ink-muted);">Po přihlášení a připojení Prostředí se zde zobrazí vaše vlákna z Osobního, Pracovního a Týmového Prostředí.</div>`
+                : cfg.chatMode === "other"
+                  ? `
             <div class="env-group">
               <div class="env-group__head">
                 <span class="env-group__title"><span class="env-group__dot env-group__dot--danger"></span><span>Jana Nováková · Pracovní</span></span>
@@ -3410,8 +3422,8 @@
               Zobrazena jsou pouze vlákna servisovaného Prostředí. Vaše vlastní Prostředí zůstávají oddělená v <strong>Domů</strong>.
             </div>
           `
-                : cfg.chatMode === "shared"
-                  ? `
+                  : cfg.chatMode === "shared"
+                    ? `
             <div class="env-group">
               <div class="env-group__head">
                 <span class="env-group__title"><span class="env-group__dot env-group__dot--shared"></span><span>Týmové · Ukázková Org.</span></span>
@@ -3424,7 +3436,7 @@
               </ul>
             </div>
           `
-                  : `
+                    : `
             <div class="env-group">
               <div class="env-group__head">
                 <span class="env-group__title"><span class="env-group__dot"></span><span>Osobní Prostředí</span></span>

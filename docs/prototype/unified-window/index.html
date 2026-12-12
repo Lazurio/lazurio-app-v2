@@ -2033,6 +2033,65 @@
         color: var(--lz-ink-muted);
       }
 
+      .fr-card-wide {
+        max-width: 560px;
+      }
+
+      .fr-group-label {
+        margin-top: 4px;
+        font-size: 11.5px;
+        font-weight: 600;
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+        color: var(--lz-ink-muted);
+      }
+
+      .fr-why {
+        display: block;
+        margin-top: 2px;
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--lz-gray-700);
+      }
+
+      .fr-empty-chat {
+        margin: 12vh auto 0;
+        max-width: 520px;
+        text-align: center;
+        white-space: normal;
+      }
+
+      .fr-empty-chat h2 {
+        margin: 0 0 8px;
+        font-family: var(--lz-font-heading);
+        font-size: 22px;
+      }
+
+      .fr-empty-chat p {
+        margin: 0 0 14px;
+        color: var(--lz-gray-600);
+        font-size: 14px;
+        line-height: 1.55;
+      }
+
+      .fr-suggest {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 8px;
+      }
+
+      /* Proposal: in a narrow window Buddy and his sentence stand above the composer, not on it
+       * (only the first-run states carry .fr-window, so the approved screens stay as they are). */
+      @media (max-width: 780px) {
+        .fr-window .buddy-figure {
+          bottom: 132px;
+        }
+        .fr-window .fr-buddy-say {
+          bottom: 200px;
+        }
+      }
+
       /* Agent Desktop before an Environment is open: off, so neither green nor a warning. */
       .fr-util-off {
         background: var(--lz-gray-50);
@@ -2404,6 +2463,37 @@
           noBuddy: true,
           sidebarNote: "Vaše Prostředí se tu objeví, jakmile vám ho Admin Organizace přidělí.",
         },
+        // Round 2 (12. 12.): proposals G3 and G4, fictitious data; P1-P5 above stay the reference.
+        "fr-g3": {
+          label: "G3 Návrh · Pracovní Prostředí bez Buddyho",
+          envLabel: "Pracovní Prostředí · Ukázková Organizace",
+          envDot: "",
+          frame: "none",
+          rightPanel: null,
+          showSwitcher: false,
+          showBuddy: false,
+          buddyCount: 0,
+          agentWorking: false,
+          updateReady: false,
+          chatMode: "fr-g3",
+          noBuddy: true,
+          sidebarHtml: "guide",
+        },
+        "fr-g4": {
+          label: "G4 Návrh · víc Prostředí a Aplikace",
+          envLabel: "Domů",
+          envDot: "",
+          frame: "none",
+          rightPanel: null,
+          showSwitcher: false,
+          showBuddy: false,
+          buddyCount: 0,
+          agentWorking: false,
+          updateReady: false,
+          chatMode: "fr-g4",
+          sidebarNote: "Až si vyberete, ukážou se tu vlákna vašich Prostředí.",
+          buddySays: "Jsem Buddy. Pomůžu vám vybrat, kde začít.",
+        },
       };
 
       function renderRightPanel(cfg) {
@@ -2680,6 +2770,34 @@
             </div>
           `;
         }
+        if (cfg.chatMode === "fr-g4") {
+          const row = (dot, name, sub, why) => `
+                  <button class="fr-choice" type="button">
+                    <span class="env-trigger__dot${dot}"></span>
+                    <span class="fr-choice__main"><span class="fr-choice__name">${name}</span><span class="fr-choice__sub">${sub}</span><span class="fr-why">${why}</span></span>
+                    <span class="fr-progress__state">Otevřít</span>
+                  </button>`;
+          return `
+            <div class="state-stage">
+              <section class="state-card fr-card-wide">
+                <span class="state-badge state-badge--info">${ICONS.apps} Návrh · Kde chcete začít?</span>
+                <h1>Kde chcete začít?</h1>
+                <p>U každé položky je vidět, proč ji máte. Mezi Prostředími pak přepínáte vlevo nahoře (⌘⇧E).</p>
+                <div class="fr-group-label">Moje práce</div>
+                <div class="fr-choices">
+                  ${row("", "Pracovní Prostředí · Nákup", "Ukázková Organizace", "Přiděleno vám")}
+                  ${row("", "Pracovní Prostředí · Sklad", "Ukázková Organizace", "Přiděleno vám")}
+                  ${row(" env-trigger__dot--shared", "Týmové Prostředí", "Ukázková Organizace · okno v modrém rámu", "Sdílené s vaším týmem")}
+                  ${row("", "Osobní Prostředí", "Jen vaše · tady pracuje Buddy", "Vaše vlastní")}
+                </div>
+                <div class="fr-group-label">Aplikace</div>
+                <div class="fr-choices">
+                  ${row("", "Finance", "Ukázková Organizace · vydaná Aplikace", "Můžete číst a schvalovat · role přidělená přímo")}
+                </div>
+              </section>
+            </div>
+          `;
+        }
         if (cfg.chatMode === "fr-empty") {
           return `
             <div class="state-stage">
@@ -2699,6 +2817,40 @@
               </section>
             </div>
           `;
+        }
+        if (cfg.chatMode === "fr-g3") {
+          return `
+          <header class="chat-header">
+            <div class="chat-header__left">
+              <h1 class="chat-header__title">Nové vlákno</h1>
+              <span class="context-chip"><span class="context-chip__text">Pracovní Prostředí · Ukázková Organizace</span></span>
+            </div>
+            <div class="chat-header__actions">
+              <button class="chip-action" type="button">${ICONS.apps} Pracovat</button>
+            </div>
+          </header>
+          <div class="chat-messages">
+            <div class="chat-column">
+              <div class="fr-empty-chat">
+                <h2>Co chcete udělat?</h2>
+                <p>Agent pracuje ve vašem Pracovním Prostředí. Aplikace Organizace otevřete tlačítkem Pracovat a vrátíte se do stejného vlákna.</p>
+                <div class="fr-suggest">
+                  <span class="composer__pill">Co je v tomto Prostředí nového?</span>
+                  <span class="composer__pill">Najdi poslední fakturu od dodavatele</span>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="composer-wrap">
+            <div class="composer">
+              <div class="composer__input">Napište zprávu nebo pokyn pro agenta…</div>
+              <div class="composer__bar">
+                <div class="composer__left"><span class="composer__pill">Profil: Vyvážený</span></div>
+                <button class="btn-black btn-black--sm" type="button">${ICONS.send} Odeslat</button>
+              </div>
+            </div>
+          </div>
+        `;
         }
         // fr-guide: the Environment opens straight into its guide, as the first thread in Chat.
         return `
@@ -3274,7 +3426,7 @@
             : "";
 
         document.getElementById("root").innerHTML = `
-          <div class="app-window" data-frame="${cfg.frame}">
+          <div class="app-window${cfg.chatMode.startsWith("fr-") ? " fr-window" : ""}" data-frame="${cfg.frame}">
             ${frameHtml}
             <header class="topbar">
               <div class="topbar__left">

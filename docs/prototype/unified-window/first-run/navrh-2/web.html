@@ -1,0 +1,323 @@
+<!doctype html>
+<html lang="cs" data-lazurio-theme="light">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#fbfaf9" />
+    <title>Lazurio — první spuštění, návrh 2 (web a telefon)</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap"
+      rel="stylesheet"
+    />
+    <style>
+      /* =====================================================================
+       * Lazurio Design System tokens (from Lazurio/LazurioPlatform tokens.css)
+       * + Lazurio Chat mapping (from Lazurio/t3code apps/web/src/lazurio/theme.css)
+       * + 0248 window frame (from Lazurio/LazurioPlatform frame-styles.ts)
+       * ===================================================================== */
+      :root {
+        --lz-white: #ffffff;
+        --lz-gray-25: #fbfaf9;
+        --lz-gray-50: #f5f4f3;
+        --lz-gray-100: #ecebea;
+        --lz-gray-200: #dddcdb;
+        --lz-gray-300: #c3c2c1;
+        --lz-gray-400: #999999;
+        --lz-gray-500: #707070;
+        --lz-gray-600: #515151;
+        --lz-gray-700: #3d3d3d;
+        --lz-gray-800: #262626;
+        --lz-gray-900: #171717;
+        --lz-gray-950: #090909;
+
+        --lz-blue-50: #ebf1fe;
+        --lz-blue-100: #d2ddfd;
+        --lz-blue-200: #a8b9fb;
+        --lz-blue-300: #7083f7;
+        --lz-blue-400: #3a48ef;
+        --lz-blue-500: #0d12db;
+        --lz-blue-600: #0b0eb4;
+        --lz-blue-700: #0b0e91;
+
+        --lz-red-50: #f9f4f4;
+        --lz-red-500: #cc221c;
+        --lz-red-600: #a61e19;
+        --lz-green-500: #28c06f;
+
+        --lz-paper: var(--lz-gray-25);
+        --lz-surface: var(--lz-white);
+        --lz-ink: var(--lz-gray-950);
+        --lz-ink-muted: var(--lz-gray-500);
+        --lz-ink-faint: var(--lz-gray-400);
+        --lz-line: var(--lz-gray-200);
+        --lz-line-faint: var(--lz-gray-100);
+
+        --lz-accent: var(--lz-blue-500);
+        --lz-accent-strong: var(--lz-blue-600);
+        --lz-accent-soft: var(--lz-blue-50);
+        --lz-on-accent: var(--lz-white);
+        --lz-accent-button: var(--lz-gray-950);
+        --lz-accent-button-hover: var(--lz-gray-800);
+
+        --lz-danger: #c33350;
+        --lz-danger-bg: #fff0f2;
+        --lz-danger-border: #f6d6de;
+        --lz-warning: #93600c;
+        --lz-warning-bg: #fff7dc;
+        --lz-warning-border: #efdfac;
+        --lz-success: #087d55;
+        --lz-success-bg: #e7fbef;
+        --lz-success-border: #c8efdb;
+        --lz-info: var(--lz-blue-700);
+        --lz-info-bg: var(--lz-blue-50);
+        --lz-info-border: var(--lz-blue-200);
+
+        /* 0248 frame tones (exact values from LazurioPlatform frame-styles.ts) */
+        --frame-blue: #3e63dd;
+        --frame-red: #e5484d;
+
+        --lz-font-sans: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+        --lz-font-heading: "Inter Tight", "Inter", system-ui, -apple-system, sans-serif;
+        --lz-font-mono: "JetBrains Mono", "DejaVu Sans Mono", ui-monospace, monospace;
+
+        --lz-radius-xs: 3px;
+        --lz-radius-sm: 6px;
+        --lz-radius-md: 10px;
+        --lz-radius-lg: 16px;
+        --lz-radius-pill: 999px;
+        --lz-shadow-float: 0 8px 24px rgba(9, 9, 9, 0.1);
+      }
+
+      *,
+      *::before,
+      *::after {
+        box-sizing: border-box;
+      }
+
+      html {
+        -webkit-tap-highlight-color: transparent;
+        height: 100%;
+      }
+
+      body {
+        margin: 0;
+        height: 100%;
+        background: var(--lz-paper);
+        color: var(--lz-ink);
+        font-family: var(--lz-font-sans);
+        font-size: 14px;
+        line-height: 1.5;
+        -webkit-font-smoothing: antialiased;
+        overflow: hidden;
+      }
+
+      button {
+        font: inherit;
+        color: inherit;
+        touch-action: manipulation;
+        user-select: none;
+        cursor: pointer;
+        transition:
+          background-color 140ms ease,
+          border-color 140ms ease,
+          color 140ms ease,
+          transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
+      }
+
+      svg {
+        flex: none;
+      }
+
+      button:focus-visible,
+      input:focus-visible,
+      textarea:focus-visible {
+        outline: 2px solid var(--lz-ink);
+        outline-offset: 2px;
+      }
+
+      button:active {
+        transform: scale(0.98);
+      }
+
+      body { overflow: auto; }
+      .proto-bar { display:flex; gap:6px; padding:8px 12px; background:var(--lz-gray-900); overflow-x:auto; white-space:nowrap; }
+      .proto-bar button { border:1px solid rgb(255 255 255 / 0.2); background:transparent; color:rgb(255 255 255 / 0.85); border-radius:var(--lz-radius-pill); padding:4px 10px; font-size:11.5px; }
+      .proto-bar button[aria-pressed="true"] { background:var(--lz-white); color:var(--lz-ink); font-weight:600; }
+      body[data-capture="1"] .proto-bar { display:none; }
+      .proposal-tag { position:fixed; left:12px; bottom:12px; z-index:50; padding:3px 9px; border-radius:var(--lz-radius-pill); background:var(--lz-warning-bg); border:1px solid var(--lz-warning-border); color:var(--lz-warning); font-size:11px; font-weight:600; }
+      .page { min-height:100vh; min-height:100dvh; display:flex; flex-direction:column; background:var(--lz-paper); }
+      .webbar { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:12px 16px; padding-top:max(12px, env(safe-area-inset-top)); border-bottom:1px solid var(--lz-line); background:var(--lz-surface); }
+      .brand { display:inline-flex; align-items:center; gap:7px; font-weight:700; font-family:var(--lz-font-heading); min-width:0; }
+      .brand small { font-family:var(--lz-font-sans); font-weight:500; color:var(--lz-ink-muted); font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0; }
+      .who { display:inline-flex; align-items:center; gap:8px; font-size:12.5px; color:var(--lz-ink-muted); flex:none; }
+      .avatar { display:grid; place-items:center; width:26px; height:26px; border-radius:50%; background:var(--lz-ink); color:var(--lz-white); font-size:11px; font-weight:600; }
+      .main { flex:1; display:grid; place-items:start center; padding:28px 16px calc(28px + env(safe-area-inset-bottom)); }
+      .card { width:100%; max-width:480px; padding:24px; border:1px solid var(--lz-line); border-radius:var(--lz-radius-md); background:var(--lz-surface); display:flex; flex-direction:column; gap:14px; }
+      .card--warning { border-color:var(--lz-warning-border); }
+      .card--danger { border-color:var(--lz-danger-border); }
+      .badge { display:inline-flex; align-items:center; gap:6px; width:fit-content; padding:4px 10px; border-radius:var(--lz-radius-pill); font-size:12px; font-weight:600; background:var(--lz-info-bg); color:var(--lz-info); border:1px solid var(--lz-info-border); }
+      .badge--muted { background:var(--lz-gray-50); color:var(--lz-gray-700); border-color:var(--lz-line); }
+      .badge--warning { background:var(--lz-warning-bg); color:var(--lz-warning); border-color:var(--lz-warning-border); }
+      .badge--danger { background:var(--lz-danger-bg); color:var(--lz-danger); border-color:var(--lz-danger-border); }
+      .card h1 { margin:0; font-family:var(--lz-font-heading); font-size:21px; line-height:1.25; text-wrap:balance; }
+      .card p { margin:0; font-size:14px; line-height:1.55; color:var(--lz-gray-600); text-wrap:pretty; }
+      .note { font-size:12.5px; color:var(--lz-ink-muted); line-height:1.5; }
+      .target { display:grid; grid-template-columns:40px minmax(0,1fr); gap:12px; align-items:center; padding:12px; border:1px solid var(--lz-line-faint); border-radius:var(--lz-radius-sm); background:var(--lz-paper); }
+      .target__icon { display:grid; place-items:center; width:40px; height:40px; border-radius:var(--lz-radius-sm); background:var(--lz-accent-soft); color:var(--lz-accent-strong); font-weight:700; }
+      .target__name { font-weight:600; overflow-wrap:anywhere; }
+      .target__sub { font-size:12.5px; color:var(--lz-ink-muted); overflow-wrap:anywhere; }
+      .actions { display:flex; flex-wrap:wrap; gap:10px; }
+      .btn { min-height:44px; padding:10px 18px; border-radius:var(--lz-radius-pill); border:1px solid var(--lz-ink); background:var(--lz-ink); color:var(--lz-white); font-weight:600; }
+      .btn--outline { background:var(--lz-surface); color:var(--lz-ink); border-color:var(--lz-line); }
+      @media (hover:hover) and (pointer:fine) { .btn:hover { background:var(--lz-gray-800); } .btn--outline:hover { background:var(--lz-paper); } }
+      .list { display:flex; flex-direction:column; gap:8px; }
+      .group { margin-top:4px; font-size:11.5px; font-weight:600; letter-spacing:0.04em; text-transform:uppercase; color:var(--lz-ink-muted); }
+      .item { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:10px; align-items:center; padding:12px 14px; border:1px solid var(--lz-line); border-radius:var(--lz-radius-sm); background:var(--lz-surface); }
+      .item__name { font-weight:600; overflow-wrap:anywhere; }
+      .item__sub { font-size:12.5px; color:var(--lz-ink-muted); overflow-wrap:anywhere; }
+      .item__why { font-size:12px; font-weight:600; color:var(--lz-gray-700); }
+      .item__go { font-size:12.5px; font-weight:600; color:var(--lz-ink-muted); }
+      .item--off { opacity:0.7; }
+      .appbar { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:10px 16px; padding-top:max(10px, env(safe-area-inset-top)); background:var(--lz-surface); border-bottom:1px solid var(--lz-line); }
+      .appbar__title { font-weight:700; font-family:var(--lz-font-heading); }
+      .appbar__ctx { font-size:12px; color:var(--lz-ink-muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
+      .fin { flex:1; padding:16px; display:flex; flex-direction:column; gap:12px; max-width:960px; width:100%; margin:0 auto; }
+      .kpis { display:grid; grid-template-columns:repeat(auto-fit, minmax(140px,1fr)); gap:10px; }
+      .kpi { padding:12px; border:1px solid var(--lz-line); border-radius:var(--lz-radius-sm); background:var(--lz-surface); }
+      .kpi b { display:block; font-size:20px; font-variant-numeric:tabular-nums; }
+      .kpi span { font-size:12px; color:var(--lz-ink-muted); }
+      .row { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:10px; padding:12px; border:1px solid var(--lz-line); border-radius:var(--lz-radius-sm); background:var(--lz-surface); align-items:center; }
+      .row b { font-variant-numeric:tabular-nums; }
+      .chip { display:inline-block; padding:2px 8px; border-radius:var(--lz-radius-pill); font-size:11.5px; font-weight:600; background:var(--lz-warning-bg); color:var(--lz-warning); border:1px solid var(--lz-warning-border); }
+      .banner { margin:0 16px; padding:10px 12px; border-radius:var(--lz-radius-sm); border:1px solid var(--lz-danger-border); background:var(--lz-danger-bg); color:var(--lz-danger); font-size:13px; }
+      /* Branching diagram */
+      .flow { padding:28px; display:grid; gap:18px; }
+      .flow h1 { margin:0; font-family:var(--lz-font-heading); font-size:22px; }
+      .flow-top { display:flex; align-items:center; gap:10px; flex-wrap:wrap; font-size:13px; }
+      .node { padding:10px 12px; border:1px solid var(--lz-line); border-radius:var(--lz-radius-sm); background:var(--lz-surface); font-size:13px; line-height:1.45; }
+      .node b { display:block; font-size:13.5px; }
+      .node--start { background:var(--lz-ink); color:var(--lz-white); border-color:var(--lz-ink); }
+      .node--q { background:var(--lz-info-bg); border-color:var(--lz-info-border); }
+      .arrow { color:var(--lz-ink-muted); }
+      .lanes { display:grid; grid-template-columns:repeat(4, minmax(0,1fr)); gap:12px; }
+      .lane { display:flex; flex-direction:column; gap:8px; padding:12px; border:1px dashed var(--lz-line); border-radius:var(--lz-radius-md); }
+      .lane h2 { margin:0; font-size:14px; }
+      .lane small { color:var(--lz-ink-muted); }
+      .side { display:grid; grid-template-columns:repeat(2, minmax(0,1fr)); gap:12px; }
+      @media (prefers-reduced-motion: reduce) { button { transition:none; } button:active { transform:none; } }
+    </style>
+  </head>
+  <body>
+    <nav class="proto-bar" id="bar"></nav>
+    <div id="root"></div>
+    <span class="proposal-tag">Návrh 2 · fiktivní data</span>
+    <script>
+      const ME = { name: "Eva Malá", ini: "EM", mail: "eva@ukazkova.cz" };
+      const ORG = "Ukázková Organizace";
+      const webbar = (signed) => `<header class="webbar"><span class="brand">Lazurio <small>${signed ? ORG : ""}</small></span>${signed ? `<span class="who"><span class="avatar">${ME.ini}</span></span>` : ""}</header>`;
+      const finance = (extra = "") => `
+        <div class="page">
+          <header class="appbar"><div style="min-width:0"><div class="appbar__title">Finance</div><div class="appbar__ctx">${ORG} · Můžete číst a schvalovat</div></div><span class="who"><span class="avatar">${ME.ini}</span></span></header>
+          ${extra}
+          <section class="fin">
+            <div class="kpis"><div class="kpi"><span>Ke schválení</span><b>3</b></div><div class="kpi"><span>Splatné tento týden</span><b>128 400 Kč</b></div></div>
+            <div class="row"><div><div class="item__name">Faktura 2026-1184 · Dodavatel obalů</div><div class="item__sub">Splatnost 15. 12. · 42 350 Kč</div></div><span class="chip">Ke schválení</span></div>
+            <div class="row"><div><div class="item__name">Faktura 2026-1187 · Doprava</div><div class="item__sub">Splatnost 16. 12. · 18 900 Kč</div></div><span class="chip">Ke schválení</span></div>
+          </section>
+        </div>`;
+      const S = {
+        "vetveni": { label: "0 Větvení po přihlášení", html: () => `
+          <div class="page"><section class="flow">
+            <h1>Kam člověk dojde po přihlášení (návrh 2)</h1>
+            <div class="flow-top"><div class="node node--start"><b>Přihlášení účtem Lazurio</b>web v telefonu, v prohlížeči nebo v Lazurio App</div><span class="arrow">→</span>
+              <div class="node node--q"><b>Ověření z Auth</b>členství v Organizaci, účinné role v Aplikacích, přidělená Prostředí (Auth#291)</div><span class="arrow">→</span>
+              <div class="node node--q"><b>Přišel přímým odkazem?</b>ano: cíl odkazu se zachová a ověří role k němu</div></div>
+            <div class="lanes">
+              <div class="lane"><h2>G1 · jen vydaná Aplikace</h2><small>host, žádné Prostředí</small><div class="node">Přímý odkaz → rovnou do Aplikace (Finance)</div><div class="node">Obecný vstup → Aplikace: jen povolené, s rolí</div><div class="node">Bez schválení zařízení, Buddyho, GitHubu, instalace i Tailscale</div></div>
+              <div class="lane"><h2>G2 · bez přístupu</h2><small>účet ano, role a Prostředí ne</small><div class="node">„Zatím nemáte přístup k ničemu“, bez cizích dat</div><div class="node">Kdo přístup dává (Admin Organizace) a zpráva pro něj</div></div>
+              <div class="lane"><h2>G3 · jedno Pracovní, bez Buddyho</h2><small>Lazurio App na počítači</small><div class="node">Otevře se rovnou Chat v tom Prostředí</div><div class="node">Aplikace přes Pracovat, návrat do stejného vlákna</div><div class="node">Telefon: Prostředí potřebuje schválené zařízení (0245), nabídne povolené Aplikace</div></div>
+              <div class="lane"><h2>G4 · víc Prostředí a Aplikací</h2><small>s Buddym</small><div class="node">Jedna volba: Moje práce a Aplikace, u každé důvod („Přiděleno vám“, role)</div><div class="node">Přepnutí znovu ověří práva a oddělí vlákna</div></div>
+            </div>
+            <div class="side">
+              <div class="lane"><h2>E1 · seznam teď nejde načíst</h2><div class="node">Řekne, že jde o nás, ne o práva; nic neukáže z paměti; zkusí znovu sám</div></div>
+              <div class="lane"><h2>E2 · přístup odebrán</h2><div class="node">Zavře chráněný obsah, řekne proč, nabídne zbývající povolené cíle; starý odkaz roli neobnoví</div></div>
+            </div>
+          </section></div>` },
+        "g1-pozvanka-telefon": { label: "G1 Telefon · pozvánka", w: 390, html: () => `
+          <div class="page">${webbar(false)}<main class="main"><section class="card">
+            <span class="badge">Pozvánka</span>
+            <h1>Pozvánka do Aplikace Finance</h1>
+            <div class="target"><span class="target__icon">F</span><div><div class="target__name">Finance</div><div class="target__sub">${ORG} · vydaná Aplikace</div></div></div>
+            <p>Přihlaste se účtem Lazurio. Lazurio pak ověří, že máte v Aplikaci roli, a otevře ji. Nic neinstalujete.</p>
+            <div class="actions"><button class="btn" type="button">Přihlásit se</button></div>
+            <p class="note">Odkaz sám data neotevře. Když vám ho někdo přeposlal, uvidíte jen tuto stránku.</p>
+          </section></main></div>` },
+        "g1-finance-telefon": { label: "G1 Telefon · Finance po přihlášení", w: 390, html: () => finance() },
+        "g1-aplikace-desktop": { label: "G1 Počítač · obecný vstup", w: 1280, h: 800, html: () => `
+          <div class="page">${webbar(true)}<main class="main"><section class="card" style="max-width:560px">
+            <span class="badge badge--muted">Aplikace</span>
+            <h1>Vaše Aplikace</h1>
+            <div class="list"><div class="item"><div><div class="item__name">Finance</div><div class="item__sub">${ORG} · vydaná Aplikace</div><div class="item__why">Můžete číst a schvalovat · role přidělená přímo</div></div><span class="item__go">Otevřít</span></div></div>
+            <p class="note">Prostředí ani Chat nemáte, a nepotřebujete je. Kdyby vám Organizace přidělila další Aplikaci, objeví se tady.</p>
+          </section></main></div>` },
+        "g2-bez-pristupu-telefon": { label: "G2 Telefon · bez přístupu", w: 390, html: () => `
+          <div class="page">${webbar(true)}<main class="main"><section class="card">
+            <span class="badge badge--muted">Bez přístupu</span>
+            <h1>Zatím nemáte přístup k ničemu v Lazuriu</h1>
+            <p>Jste přihlášeni jako <strong>${ME.mail}</strong>. Aplikace a Prostředí vám přiděluje Admin vaší Organizace. Jakmile to udělá, uvidíte je tady.</p>
+            <div class="actions"><button class="btn btn--outline" type="button">Zkopírovat zprávu pro Admina</button><button class="btn btn--outline" type="button">Přihlásit se jiným účtem</button></div>
+          </section></main></div>` },
+        "g3-telefon": { label: "G3 Telefon · Pracovní Prostředí", w: 390, html: () => `
+          <div class="page">${webbar(true)}<main class="main"><section class="card">
+            <span class="badge badge--muted">Návrh · nejasné (0245)</span>
+            <h1>Pracovní Prostředí otevřete na počítači</h1>
+            <p>Vstup do Prostředí dnes potřebuje schválené zařízení v síti Organizace. Tento telefon schválený není. Z telefonu můžete používat povolené Aplikace.</p>
+            <div class="list"><div class="item"><div><div class="item__name">Finance</div><div class="item__why">Můžete číst a schvalovat</div></div><span class="item__go">Otevřít</span></div>
+            <div class="item item--off"><div><div class="item__name">Pracovní Prostředí · Nákup</div><div class="item__sub">Přiděleno vám · jen na schváleném zařízení</div></div></div></div>
+          </section></main></div>` },
+        "g4-telefon": { label: "G4 Telefon · víc Prostředí a Aplikací", w: 390, html: () => `
+          <div class="page">${webbar(true)}<main class="main"><section class="card">
+            <h1>Kde chcete začít?</h1>
+            <div class="group">Moje práce</div>
+            <div class="list">
+              <div class="item"><div><div class="item__name">Pracovní Prostředí · Nákup</div><div class="item__why">Přiděleno vám</div></div><span class="item__go">Otevřít</span></div>
+              <div class="item"><div><div class="item__name">Pracovní Prostředí · Sklad</div><div class="item__why">Přiděleno vám</div></div><span class="item__go">Otevřít</span></div>
+              <div class="item"><div><div class="item__name">Týmové Prostředí</div><div class="item__why">Sdílené s vaším týmem</div></div><span class="item__go">Otevřít</span></div>
+            </div>
+            <div class="group">Aplikace</div>
+            <div class="list"><div class="item"><div><div class="item__name">Finance</div><div class="item__why">Můžete číst a schvalovat · role přidělená přímo</div></div><span class="item__go">Otevřít</span></div></div>
+            <p class="note">Prostředí se z telefonu otevřou jen na schváleném zařízení (0245).</p>
+          </section></main></div>` },
+        "e1-seznam-nedostupny": { label: "E1 Seznam nedostupný", w: 390, html: () => `
+          <div class="page">${webbar(true)}<main class="main"><section class="card card--warning" role="status">
+            <span class="badge badge--warning">Seznam se nenačetl</span>
+            <h1>Teď nevíme, kam můžete</h1>
+            <p>Lazurio teď neodpovídá. Vaše přístupy tím nezmizely. Z paměti nic neukazujeme, abychom vám neotevřeli nic, k čemu už přístup nemáte.</p>
+            <div class="actions"><button class="btn" type="button">Zkusit znovu</button></div>
+            <p class="note">Zkoušíme to samo každých 15 s.</p>
+          </section></main></div>` },
+        "e2-pristup-odebran": { label: "E2 Přístup odebrán", w: 390, html: () => `
+          <div class="page"><header class="appbar"><div style="min-width:0"><div class="appbar__title">Finance</div><div class="appbar__ctx">${ORG}</div></div><span class="who"><span class="avatar">${ME.ini}</span></span></header>
+          <main class="main"><section class="card card--danger" role="alert">
+            <span class="badge badge--danger">Přístup skončil</span>
+            <h1>K Aplikaci Finance už přístup nemáte</h1>
+            <p>Admin Organizace vám roli v Aplikaci odebral. Obsah jsme zavřeli. Starý odkaz ani pozvánka roli neobnoví.</p>
+            <div class="group">Zbývá vám</div>
+            <div class="list"><div class="item"><div><div class="item__name">Sklad</div><div class="item__why">Můžete číst</div></div><span class="item__go">Otevřít</span></div></div>
+          </section></main></div>` },
+      };
+      function render(key) {
+        const st = S[key] || S["vetveni"];
+        document.getElementById("root").innerHTML = st.html();
+        const bar = document.getElementById("bar");
+        bar.innerHTML = Object.entries(S).map(([k, v]) => `<button type="button" data-k="${k}" aria-pressed="${k === key}">${v.label}</button>`).join("");
+        bar.querySelectorAll("button").forEach((b) => b.addEventListener("click", () => { const u = new URL(location.href); u.searchParams.set("state", b.dataset.k); history.replaceState(null, "", u); render(b.dataset.k); }));
+      }
+      const q = new URLSearchParams(location.search);
+      if (q.get("capture") === "1") document.body.dataset.capture = "1";
+      render(q.get("state") || "vetveni");
+    </script>
+  </body>
+</html>

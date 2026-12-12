@@ -11,6 +11,7 @@ import {
   destinationOf,
   step,
   track,
+  type Destination,
   type Frame,
   type NavigationStep,
   type SignInRefusal,
@@ -116,6 +117,30 @@ export const onMainFrameRefused = (
 // An address's host for a log line, never its path, query or fragment.
 export const hostOf = (address: string): string => URL.parse(address)?.hostname ?? "";
 
+type RefusedStep = "Navigate" | "Redirect" | "WindowOpen";
+
+// Static diagnostic tags for a `navigation refused` warning: never a URL, path, query or fragment.
+export const refusedNavigationLog = (
+  tracked: Tracked | undefined,
+  address: string,
+  frame: Frame,
+  stepName: RefusedStep,
+): {
+  readonly host: string;
+  readonly frame: Frame;
+  readonly step: RefusedStep;
+  readonly view: ViewKind | "unknown";
+  readonly underWay: ViewKind | "none";
+  readonly destination: Destination["_tag"];
+} => ({
+  host: hostOf(address),
+  frame,
+  step: stepName,
+  view: tracked?.shown.kind ?? "unknown",
+  underWay: tracked?.underWay?.view.kind ?? "none",
+  destination: destinationOf(address)._tag,
+});
+
 // Local views hosted in an isolated partition (such as Native Chat) keep full Local navigation
 // hardening but never receive AppStatus / DeviceStatus broadcasts meant for the main shell views.
 const isolatedLocalViews = new WeakSet<Electron.WebContents>();
@@ -218,11 +243,10 @@ const guard = (observer: NavigationObserver) => (contents: Electron.WebContents)
         signInRefusal: "provider",
       });
       Effect.runFork(
-        Effect.logWarning("navigation refused", {
-          host: hostOf(url),
-          frame: "main",
-          step: "WindowOpen",
-        }),
+        Effect.logWarning(
+          "navigation refused",
+          refusedNavigationLog(views.get(source), url, "main", "WindowOpen"),
+        ),
       );
       return;
     }
@@ -233,11 +257,10 @@ const guard = (observer: NavigationObserver) => (contents: Electron.WebContents)
     if (open === "Refused" && reportRefused) {
       observer.refused(url, "main");
       Effect.runFork(
-        Effect.logWarning("navigation refused", {
-          host: hostOf(url),
-          frame: "main",
-          step: "WindowOpen",
-        }),
+        Effect.logWarning(
+          "navigation refused",
+          refusedNavigationLog(views.get(source), url, "main", "WindowOpen"),
+        ),
       );
     }
   };
@@ -345,6 +368,7 @@ const guard = (observer: NavigationObserver) => (contents: Electron.WebContents)
     event: Electron.Event,
     request: Extract<NavigationStep, { readonly _tag: "Navigate" | "Redirect" }>,
   ) => {
+    const before = views.get(contents);
     const outcome = advance(request);
     if (outcome.allowed) return;
     event.preventDefault();
@@ -358,11 +382,10 @@ const guard = (observer: NavigationObserver) => (contents: Electron.WebContents)
       });
     }
     Effect.runFork(
-      Effect.logWarning("navigation refused", {
-        host: hostOf(request.address),
-        frame: request.frame,
-        step: request._tag,
-      }),
+      Effect.logWarning(
+        "navigation refused",
+        refusedNavigationLog(before, request.address, request.frame, request._tag),
+      ),
     );
     // Suppress opening an external sign-in handoff URL in the system browser: its state belongs to
     // this window's session, so continuing in the browser is a dead end.
@@ -423,6 +446,9 @@ const guard = (observer: NavigationObserver) => (contents: Electron.WebContents)
     );
   });
 };
+
+// Exported for unit tests verifying guard refusal logs without launching Electron.
+export const guardWebContents = guard;
 
 // Guards every web contents the app creates, for as long as the scope lives.
 export const guardAllWebContents = (observer: NavigationObserver) =>

@@ -644,6 +644,18 @@ const program = Effect.gen(function* () {
   const path = yield* Path.Path;
   Electron.app.setPath("userData", path.join(Electron.app.getPath("appData"), DATA_FOLDER));
   const hooks = yield* testHooks;
+  // Electron quits by itself once the last window closes and nothing listens for it. While the
+  // program ends, its own listener (endByLastWindow) goes before the windows of parts that started
+  // later, Native Chat's and Agent Desktop's: their close would start a second quit, which the start's
+  // hold (holdQuit) keeps waiting. This listener does nothing and stays to the program's end (#26).
+  yield* Effect.acquireRelease(
+    Effect.sync(() => {
+      const lastWindowKept = () => {};
+      Electron.app.on("window-all-closed", lastWindowKept);
+      return lastWindowKept;
+    }),
+    (lastWindowKept) => Effect.sync(() => Electron.app.off("window-all-closed", lastWindowKept)),
+  );
   // One app per data folder, before any helper starts: a second start only shows the first one's
   // window. The lock follows userData, so each end-to-end launch with its own has its own.
   if (!Electron.app.requestSingleInstanceLock()) {

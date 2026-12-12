@@ -10,6 +10,7 @@ import { afterAll, afterEach, assert, beforeAll, describe, it } from "@effect/vi
 import { _electron, type ElectronApplication } from "playwright-core";
 
 import { selfSigned } from "./certificate.ts";
+import { closeOrTell } from "./quit-state.ts";
 import { removeUserData, temporaryUserData } from "./user-data.ts";
 
 const BASE_HOST = "team-01.e2e.lazurio.io";
@@ -19,6 +20,10 @@ const ENVIRONMENT_NAME = "Sdílené Prostředí Žofie";
 const ORGANIZATION_NAME = "Ukázková Organizace";
 
 let app: ElectronApplication | undefined;
+// The app's process and its output, kept at launch: a close that does not end (#26) says where the
+// app's quit stopped.
+let child: ReturnType<ElectronApplication["process"]> | undefined;
+const output: Array<string> = [];
 let userData: string | undefined;
 let launchpad: NodeHttps.Server;
 let launchpadPort = 0;
@@ -68,18 +73,25 @@ afterAll(async () => {
 
 afterEach(async () => {
   for (const release of heldReads.splice(0)) release();
-  await app?.close();
-  app = undefined;
-  if (userData !== undefined) removeUserData(userData);
-  userData = undefined;
+  try {
+    if (app !== undefined) {
+      await closeOrTell(app, { name: "environment-frame-names", child, userData, output });
+    }
+  } finally {
+    app = undefined;
+    child = undefined;
+    if (userData !== undefined) removeUserData(userData);
+    userData = undefined;
+  }
 });
 
-const launch = () => {
+const launch = async () => {
   userData = temporaryUserData();
+  output.length = 0;
   const env = { ...process.env };
   delete env["ELECTRON_RUN_AS_NODE"];
   const rules = [`MAP ${LAUNCHPAD_HOST} 127.0.0.1:${launchpadPort}`, "MAP * ~NOTFOUND"];
-  return _electron.launch({
+  const running = await _electron.launch({
     args: [
       NodePath.resolve(import.meta.dirname, ".."),
       "--show-native-chat",
@@ -106,6 +118,9 @@ const launch = () => {
       ]),
     },
   });
+  child = running.process();
+  child.stdout?.on("data", (chunk: Buffer) => output.push(chunk.toString("utf8")));
+  return running;
 };
 
 // The frame's label in the unified window's top bar once it satisfies `wanted`; each ask is a round

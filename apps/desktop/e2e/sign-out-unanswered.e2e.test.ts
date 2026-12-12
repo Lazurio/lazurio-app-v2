@@ -2,8 +2,6 @@
 // waiting for Auth; the refresh token waits sealed for its revocation, so a quit right after the
 // sign-out still revokes it: the next start is signed out and sends it once Auth answers. A fake
 // Lazurio Auth on the loopback signs the person in, as signed-out-networks.e2e.test.ts does.
-// @effect-diagnostics-next-line nodeBuiltinImport:off - A failure lists the app's processes.
-import * as NodeChildProcess from "node:child_process";
 // @effect-diagnostics-next-line nodeBuiltinImport:off - The test reads the app's data on disk.
 import * as NodeFS from "node:fs";
 // @effect-diagnostics-next-line nodeBuiltinImport:off - A plain HTTP server plays Lazurio Auth.
@@ -15,6 +13,7 @@ import { afterAll, afterEach, assert, beforeAll, describe, it } from "@effect/vi
 import { _electron, type ElectronApplication } from "playwright-core";
 
 import { localPage } from "./local-page.ts";
+import { closeOrTell, processState, quitSteps, quitStepsMark } from "./quit-state.ts";
 import { removeUserData, temporaryUserData } from "./user-data.ts";
 
 // Nothing serves it: the page of a network the app does not have.
@@ -136,8 +135,13 @@ const serveAuth = async (request: NodeHttp.IncomingMessage, response: NodeHttp.S
 const sessionFile = () => NodePath.join(userData, "auth", "session.sealed");
 const revocationsFile = () => NodePath.join(userData, "auth", "revocations.sealed");
 
+// Where the app's steps file ended before the current launch: the test launches three times with
+// the same data, and a failure shows only the current launch's steps.
+let stepsMark = 0;
+
 const launch = async () => {
   output.length = 0;
+  stepsMark = quitStepsMark(userData);
   app = await _electron.launch({
     args: [NodePath.resolve(import.meta.dirname, "..")],
     chromiumSandbox: process.env["LAZURIO_APP_E2E_OS_SANDBOX"] === "true",
@@ -196,53 +200,39 @@ beforeAll(async () => {
   await launch();
 });
 
-afterAll(async () => {
-  discoveryGate?.resolve();
-  if (child?.exitCode === null && child.signalCode === null) await app.close();
-  removeUserData(userData);
-  auth?.closeAllConnections();
-  await new Promise<void>((resolve) => auth?.close(() => resolve()));
-});
-
 // The step the test is at: a failure, such as a timeout, names it with the app's last lines, which
 // carry no token, so a failure in CI says which wait did not end.
 let step = "";
-// A close that never ends (#26: "quitting after the sign-in", seen in CI only among other files)
-// prints neither "quit-held" nor "ends": it also needs whether the app's process still runs and
-// which processes are left, Electron's and the helpers'. `ps` is missing on Windows, so it lists
-// nothing there.
-const processState = () => {
-  const listed = NodeChildProcess.spawnSync("ps", ["-eo", "pid,ppid,stat,etime,args"], {
-    encoding: "utf8",
+
+// Each close is bounded well inside the test's 60 s, which takes about 7 s in CI: a close that
+// does not end prints where the quit stopped, ends the app's process and fails (#26).
+const close = () =>
+  closeOrTell(app, {
+    name: `sign-out-unanswered (${step})`,
+    child,
+    userData,
+    output,
+    within: 20_000,
+    since: stepsMark,
   });
-  const rows = (listed.stdout ?? "")
-    .split("\n")
-    .map((line) => ({ line, ids: /^\s*(\d+)\s+(\d+)/u.exec(line) }))
-    .filter((row) => row.ids !== null);
-  // The app's process and everything below it: Electron's own processes and the helpers.
-  const family = new Set([String(child?.pid)]);
-  for (let grew = true; grew;) {
-    grew = false;
-    for (const row of rows) {
-      if (family.has(row.ids?.[2] ?? "") && !family.has(row.ids?.[1] ?? "")) {
-        family.add(row.ids?.[1] ?? "");
-        grew = true;
-      }
-    }
-  }
-  const tree = rows
-    .filter((row) => family.has(row.ids?.[1] ?? ""))
-    .map((row) => row.line)
-    .join("\n");
-  return [
-    `app process ${child?.pid}: exitCode ${child?.exitCode}, signal ${child?.signalCode}`,
-    `its processes:\n${tree || "(none, or not listed)"}`,
-  ].join("\n");
-};
+
 afterEach((context) => {
   if (context.task.result?.state !== "fail") return;
   const last = output.join("").split("\n").slice(-60).join("\n");
-  process.stderr.write(`sign-out-unanswered stopped at: ${step}\n${processState()}\n${last}\n`);
+  process.stderr.write(
+    `sign-out-unanswered stopped at: ${step}\n${processState(child)}\nquit steps:\n${quitSteps(userData, stepsMark)}${last}\n`,
+  );
+});
+
+afterAll(async () => {
+  discoveryGate?.resolve();
+  try {
+    if (child?.exitCode === null && child.signalCode === null) await close();
+  } finally {
+    removeUserData(userData);
+    auth?.closeAllConnections();
+    await new Promise<void>((resolve) => auth?.close(() => resolve()));
+  }
 });
 
 describe("Lazurio App GEN4's sign-out while Lazurio Auth does not answer", () => {
@@ -250,7 +240,7 @@ describe("Lazurio App GEN4's sign-out while Lazurio Auth does not answer", () =>
     step = "signing in through the browser";
     await signInThroughBrowser();
     step = "quitting after the sign-in";
-    await app.close();
+    await close();
     // From the next start on, Lazurio Auth answers nothing: the start's own calls wait.
     discoveryGate = Promise.withResolvers<void>();
     step = "starting again while Auth does not answer";
@@ -273,7 +263,7 @@ describe("Lazurio App GEN4's sign-out while Lazurio Auth does not answer", () =>
     assert.isTrue(NodeFS.existsSync(revocationsFile()));
     // The person quits while the revocation still waits.
     step = "quitting while the revocation waits";
-    await app.close();
+    await close();
     assert.isTrue(NodeFS.existsSync(revocationsFile()));
     assert.lengthOf(revocations, 0);
     // The next start is signed out; Auth still does not answer, then does.

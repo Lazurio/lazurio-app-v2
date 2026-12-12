@@ -63,11 +63,11 @@ export interface NativeChatPanelOptions {
   // The app's own preload, for the top bar and the panel's Waiting cover.
   readonly shellPreloadPath: string;
   readonly title: string;
-  // When false, Chat is omitted and the right panel fills the full window width on Overview.
+  // When false, Chat is omitted and the panel fills the full window width.
   readonly chatEnabled?: boolean;
   readonly parent: () => Option.Option<Electron.BaseWindow>;
   readonly relay: Pick<NativeChatRelay, "registerChatView" | "unregisterChatView">;
-  // The page of the Environment the panel opens on, or Overview fallback when catalog is empty.
+  // The page of the Environment the panel opens on; none when no Environment can be opened.
   readonly panelPage: () => Promise<Option.Option<PanelPage>>;
   // The panel's page could not be had: the panel stays closed, and the app logs why.
   readonly panelFailed: (cause: unknown) => void;

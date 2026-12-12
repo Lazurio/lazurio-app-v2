@@ -1623,7 +1623,6 @@ const program = Effect.gen(function* () {
   // harden persist:lazurio-chat, serve the pinned Chat bundle, build the known-Environments
   // catalog, start the session manager, and open the isolated Native Chat panel. Without the flag,
   // zero partition/IPC/UI side effects occur.
-  const configuredRemoteUrl = yield* remoteUrlOf(hooks.remoteUrl);
   const pageServices = yield* Effect.context<never>();
   const chatCatalogNamedOrigins = new Set<string>();
   const onRemotePageShown = (url: string, session: Electron.Session, source: "main" | "panel") => {
@@ -1754,7 +1753,7 @@ const program = Effect.gen(function* () {
         title: nativeChatText.title,
         parent: () => mainWindow,
         relay,
-        // The Launchpad of the chosen/first Environment, or Overview (RemoteUrl) when catalog is empty.
+        // The Launchpad of the chosen/first Environment; Overview never loads in the right panel.
         panelPage: () =>
           Effect.runPromiseWith(panelServices)(
             Effect.gen(function* () {
@@ -1784,13 +1783,6 @@ const program = Effect.gen(function* () {
                     firstTarget: "environment" as const,
                   });
                 }
-              }
-              if (Option.isSome(configuredRemoteUrl)) {
-                return Option.some({
-                  session: Electron.session.fromPartition(MainWindow.REMOTE_PARTITION),
-                  address: configuredRemoteUrl.value,
-                  firstTarget: "overview" as const,
-                });
               }
               return Option.none();
             }),
@@ -2156,7 +2148,7 @@ const program = Effect.gen(function* () {
     MainWindow.open({
       preloadPath: path.join(appPath, "dist-electron", "preload.cjs"),
       status,
-      remoteUrl: configuredRemoteUrl,
+      remoteUrl: yield* remoteUrlOf(hooks.remoteUrl),
       ...(downloadsFolder === undefined
         ? {}
         : { downloadPath: (name: string) => path.join(downloadsFolder, name) }),

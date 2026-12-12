@@ -1,6 +1,6 @@
-// End-to-end (Round 7.2): the unified right panel falls back to Overview (`RemoteUrl`) when the
-// catalog is empty, routes async `window.open("about:blank")` in-panel, shows the `Waiting` cover
-// with `WindowIpc` routing, and exposes `bubbleRoom` over `ShellBridge`.
+// End-to-end (Round 7.2): the unified right panel stays closed when the catalog is empty (never
+// loading Overview / RemoteUrl), routes async `window.open("about:blank")` in-panel, shows the
+// `Waiting` cover with `WindowIpc` routing, and exposes `bubbleRoom` over `ShellBridge`.
 
 // @effect-diagnostics-next-line nodeBuiltinImport:off - Switch file for fake tailnet helper.
 import * as NodeFS from "node:fs";
@@ -18,16 +18,14 @@ import { selfSigned } from "./certificate.ts";
 import { localPage } from "./local-page.ts";
 import { removeUserData, temporaryUserData } from "./user-data.ts";
 
-const LAUNCHPAD = "https://launchpad.env.example.lazurio.io/";
-const STAGING = "https://notes.env.example.lazurio.io/";
 const BROKEN = "https://broken.env.example.lazurio.io/";
 const OVERVIEW = "https://overview.example.lazurio.io/";
 const ENV_LAUNCHPAD = "https://launchpad.env-work-01.example.lazurio.io/";
+const ENV_STAGING = "https://notes.env-work-01.example.lazurio.io/";
 const HOSTS = [
-  "launchpad.env.example.lazurio.io",
-  "notes.env.example.lazurio.io",
   "overview.example.lazurio.io",
   "launchpad.env-work-01.example.lazurio.io",
+  "notes.env-work-01.example.lazurio.io",
 ];
 const COOKIE = "__Secure-lazurio-workspace=panel-e2e";
 const OVERVIEW_COOKIE_NAME = "__Secure-lazurio-overview";
@@ -60,9 +58,10 @@ const serve = (request: NodeHttp.IncomingMessage, response: NodeHttp.ServerRespo
     return;
   }
   if (host.startsWith("launchpad.")) {
+    const envDomain = host.replace(/^launchpad\./u, "");
     response.writeHead(200, {
       "content-type": "text/html",
-      "set-cookie": `${COOKIE}; Domain=env.example.lazurio.io; Path=/; Secure; HttpOnly; SameSite=Lax`,
+      "set-cookie": `${COOKIE}; Domain=${envDomain}; Path=/; Secure; HttpOnly; SameSite=Lax`,
     });
     response.end(`<!doctype html><title>Launchpad</title>
 <a id="broken" href="${BROKEN}">broken</a>
@@ -114,7 +113,7 @@ beforeAll(async () => {
       LAZURIO_APP_E2E: "true",
       LAZURIO_APP_E2E_USER_DATA: userData,
       LAZURIO_APP_NATIVE_CHAT: "true",
-      LAZURIO_APP_E2E_REMOTE_URL: LAUNCHPAD,
+      LAZURIO_APP_E2E_REMOTE_URL: OVERVIEW,
     },
   });
 });
@@ -126,8 +125,8 @@ afterAll(async () => {
   await new Promise<void>((resolve) => server?.close(() => resolve()));
 });
 
-const unifiedPanelUrl = () =>
-  app.evaluate(({ BaseWindow, session }) => {
+const unifiedPanelViews = (target: ElectronApplication = app) =>
+  target.evaluate(({ BaseWindow, session }) => {
     const window = BaseWindow.getAllWindows().find((each) =>
       each.contentView.children.some(
         (child) =>
@@ -135,12 +134,15 @@ const unifiedPanelUrl = () =>
           (child as Electron.WebContentsView).webContents.getURL().includes("view=unified-topbar"),
       ),
     );
-    if (window === undefined) return "";
-    const remote = session.fromPartition("persist:lazurio-remote");
-    const panel = window.contentView.children
+    if (window === undefined) return [];
+    const chat = session.fromPartition("persist:lazurio-chat");
+    return window.contentView.children
       .filter((child): child is Electron.WebContentsView => "webContents" in child)
-      .find((view) => view.webContents.session === remote);
-    return panel?.webContents.getURL() ?? "";
+      .filter(
+        (view) =>
+          view.webContents.session !== session.defaultSession && view.webContents.session !== chat,
+      )
+      .map((view) => view.webContents.getURL());
   });
 
 const unifiedWaitingCount = (target: ElectronApplication = app) =>
@@ -159,89 +161,38 @@ const unifiedWaitingCount = (target: ElectronApplication = app) =>
   });
 
 describe("unified right panel host (Round 7.2)", () => {
-  it("opens RemoteUrl fallback when catalog is empty, routes about:blank, and recovers from Waiting cover", async () => {
+  it("keeps the right panel closed and never loads Overview when the catalog is empty", async () => {
     const bar = await localPage(app, "view=unified-topbar");
+    const mainStrip = await localPage(app, "view=tabs");
 
     // 1. ShellBridge serves bubbleRoom directly (no TABS_* dependency).
     const initialShell = await bar.evaluate(() => window.lazurio.shell.getState());
     assert.strictEqual(initialShell.panel.open, false);
     assert.isAbove(initialShell.bubbleRoom ?? 0, 0);
 
-    // 2. With an empty catalog, PanelToggle opens RemoteUrl (Overview) in persist:lazurio-remote.
+    // Wait for MainWindow's own Overview load to finish before counting remote requests.
+    await expect
+      .poll(async () => (await mainStrip.evaluate(() => window.lazurio.status())).page.outcome)
+      .toBe("shown");
+    const requestsBefore = requests.length;
+    const overviewHitsBefore = requests.filter((entry) =>
+      entry.startsWith("overview.example.lazurio.io/"),
+    ).length;
+    assert.isAbove(overviewHitsBefore, 0);
+
+    // 2. With an empty catalog, PanelToggle leaves the panel closed and never loads Overview.
     await bar.evaluate(() => window.lazurio.shell.command({ _tag: "PanelToggle" }));
-    await expect.poll(unifiedPanelUrl).toBe(LAUNCHPAD);
-
-    // 3. Async window.open("about:blank") + location.href stays inside the same panel with cookie.
-    const opened = await app.evaluate(async ({ BaseWindow, session }, target) => {
-      const window = BaseWindow.getAllWindows().find((each) =>
-        each.contentView.children.some(
-          (child) =>
-            "webContents" in child &&
-            (child as Electron.WebContentsView).webContents
-              .getURL()
-              .includes("view=unified-topbar"),
-        ),
-      );
-      const remote = session.fromPartition("persist:lazurio-remote");
-      const panel = window?.contentView.children
-        .filter((child): child is Electron.WebContentsView => "webContents" in child)
-        .find((view) => view.webContents.session === remote);
-      return (await panel?.webContents.executeJavaScript(
-        `window.startThenOpen(${JSON.stringify(target)}, 50)`,
-        true,
-      )) as string;
-    }, STAGING);
-    assert.strictEqual(opened, "opened");
-    await expect.poll(unifiedPanelUrl).toBe(STAGING);
-    assert.include(requests, `notes.env.example.lazurio.io/ ${COOKIE}`);
-
-    // 4. Back navigation returns to Launchpad.
-    await app.evaluate(({ BaseWindow, session }) => {
-      const window = BaseWindow.getAllWindows().find((each) =>
-        each.contentView.children.some(
-          (child) =>
-            "webContents" in child &&
-            (child as Electron.WebContentsView).webContents
-              .getURL()
-              .includes("view=unified-topbar"),
-        ),
-      );
-      const remote = session.fromPartition("persist:lazurio-remote");
-      const panel = window?.contentView.children
-        .filter((child): child is Electron.WebContentsView => "webContents" in child)
-        .find((view) => view.webContents.session === remote);
-      panel?.webContents.navigationHistory.goBack();
-    });
-    await expect.poll(unifiedPanelUrl).toBe(LAUNCHPAD);
-
-    // 5. Navigating to an unreachable host shows the Waiting cover; "First page" recovers to Overview.
-    await app.evaluate(({ BaseWindow, session }) => {
-      const window = BaseWindow.getAllWindows().find((each) =>
-        each.contentView.children.some(
-          (child) =>
-            "webContents" in child &&
-            (child as Electron.WebContentsView).webContents
-              .getURL()
-              .includes("view=unified-topbar"),
-        ),
-      );
-      const remote = session.fromPartition("persist:lazurio-remote");
-      const panel = window?.contentView.children
-        .filter((child): child is Electron.WebContentsView => "webContents" in child)
-        .find((view) => view.webContents.session === remote);
-      void panel?.webContents.executeJavaScript(`document.getElementById("broken").click()`, true);
-    });
-    await expect.poll(() => unifiedWaitingCount(app)).toBe(1);
-
-    // MainWindow preloads a hidden `#waiting` view at startup; match the panel's failed cover.
-    const cover = await localPage(app, "problem=failed");
-    const firstButton = cover.locator('[data-action="page-first"]');
-    await firstButton.waitFor({ state: "visible" });
-    assert.match(await firstButton.innerText(), /Back to the Overview|Zpět na Přehled/u);
-    await firstButton.click();
-
-    await expect.poll(unifiedPanelUrl).toBe(LAUNCHPAD);
-    await expect.poll(() => unifiedWaitingCount(app)).toBe(0);
+    // Drain main-process Effect/microtask settlement via IPC round-trips before asserting.
+    await bar.evaluate(() => window.lazurio.shell.command({ _tag: "SwitcherClose" }));
+    const afterToggle = await bar.evaluate(() => window.lazurio.shell.getState());
+    assert.strictEqual(afterToggle.panel.open, false);
+    assert.deepStrictEqual(await unifiedPanelViews(app), []);
+    assert.strictEqual(await unifiedWaitingCount(app), 0);
+    assert.strictEqual(
+      requests.filter((entry) => entry.startsWith("overview.example.lazurio.io/")).length,
+      overviewHitsBefore,
+    );
+    assert.strictEqual(requests.length, requestsBefore);
   });
 
   it.each([
@@ -319,6 +270,57 @@ describe("unified right panel host (Round 7.2)", () => {
         const overviewHitsBefore = requests.filter((entry) =>
           entry.startsWith("overview.example.lazurio.io/"),
         ).length;
+
+        // Async window.open("about:blank") + location.href stays inside the panel with its cookie.
+        const opened = await envApp.evaluate(async ({ BaseWindow, session }, target) => {
+          const window = BaseWindow.getAllWindows().find((each) =>
+            each.contentView.children.some(
+              (child) =>
+                "webContents" in child &&
+                (child as Electron.WebContentsView).webContents
+                  .getURL()
+                  .includes("view=unified-topbar"),
+            ),
+          );
+          const chat = session.fromPartition("persist:lazurio-chat");
+          const panel = window?.contentView.children
+            .filter((child): child is Electron.WebContentsView => "webContents" in child)
+            .find(
+              (view) =>
+                view.webContents.session !== session.defaultSession &&
+                view.webContents.session !== chat,
+            );
+          return (await panel?.webContents.executeJavaScript(
+            `window.startThenOpen(${JSON.stringify(target)}, 50)`,
+            true,
+          )) as string;
+        }, ENV_STAGING);
+        assert.strictEqual(opened, "opened");
+        await expect.poll(panelUrl).toBe(ENV_STAGING);
+        assert.include(requests, `notes.env-work-01.example.lazurio.io/ ${COOKIE}`);
+
+        // Back navigation returns to the Environment's Launchpad.
+        await envApp.evaluate(({ BaseWindow, session }) => {
+          const window = BaseWindow.getAllWindows().find((each) =>
+            each.contentView.children.some(
+              (child) =>
+                "webContents" in child &&
+                (child as Electron.WebContentsView).webContents
+                  .getURL()
+                  .includes("view=unified-topbar"),
+            ),
+          );
+          const chat = session.fromPartition("persist:lazurio-chat");
+          const panel = window?.contentView.children
+            .filter((child): child is Electron.WebContentsView => "webContents" in child)
+            .find(
+              (view) =>
+                view.webContents.session !== session.defaultSession &&
+                view.webContents.session !== chat,
+            );
+          panel?.webContents.navigationHistory.goBack();
+        });
+        await expect.poll(panelUrl).toBe(ENV_LAUNCHPAD);
 
         await envApp.evaluate(({ BaseWindow, session }) => {
           const window = BaseWindow.getAllWindows().find((each) =>

@@ -1,3 +1,8 @@
+// @effect-diagnostics-next-line nodeBuiltinImport:off - The test reads the desktop package's version.
+import * as NodeFS from "node:fs";
+// @effect-diagnostics-next-line nodeBuiltinImport:off - The test resolves the package on disk.
+import * as NodePath from "node:path";
+
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -29,6 +34,25 @@ const nightly = (base = "0.1.0") => ({
 });
 
 describe("planNightly", () => {
+  // Lazurio App v2 starts at 1.0.0 (LZD-0070, Vlna 4): its nightlies carry that base, not Alpha's 0.1.x.
+  it.effect("plans 1.0.0 nightlies from the desktop package's version", () =>
+    Effect.gen(function* () {
+      const desktop = JSON.parse(
+        NodeFS.readFileSync(
+          NodePath.join(import.meta.dirname, "..", "..", "apps", "desktop", "package.json"),
+          "utf8",
+        ),
+      ) as { version: string };
+      assert.strictEqual(desktop.version, "1.0.0");
+      assert.deepStrictEqual(yield* planNightly({ ...nightly(desktop.version), releases: [] }), {
+        release: true,
+        channel: "nightly",
+        version: "1.0.0-nightly.20261116.42",
+        ref: "a".repeat(40),
+      });
+    }),
+  );
+
   // Without a published nightly, every schedule would otherwise test and build the app.
   it.effect("plans nothing on a schedule while nightly publishing is off, but builds by hand", () =>
     Effect.gen(function* () {

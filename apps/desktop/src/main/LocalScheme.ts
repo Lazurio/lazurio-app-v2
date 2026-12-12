@@ -30,6 +30,34 @@ const CONTENT_SECURITY_POLICY = [
   "object-src 'none'",
 ].join("; ");
 
+// Dedicated CSP for the isolated Lazurio Chat bundle inside `persist:lazurio-chat`: pinned
+// inline script hashes plus `'wasm-unsafe-eval'` (verified in E2E). Proxy fetch/media/image
+// access allows `lazurio-app:`, while `script-src` stays strictly `'self'`.
+export const chatBundleContentSecurityPolicy = (
+  inlineScriptHashes: ReadonlyArray<string>,
+): string => {
+  const scriptTokens = [
+    "'self'",
+    "'wasm-unsafe-eval'",
+    ...inlineScriptHashes.map((hash) => `'${hash}'`),
+  ];
+  return [
+    "default-src 'none'",
+    `script-src ${scriptTokens.join(" ")}`,
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' lazurio-app: data: blob:",
+    "font-src 'self' data:",
+    "media-src 'self' lazurio-app: blob:",
+    "worker-src 'self'",
+    "connect-src 'self' lazurio-app:",
+    "base-uri 'none'",
+    "form-action 'none'",
+    "frame-ancestors 'none'",
+    "frame-src 'none'",
+    "object-src 'none'",
+  ].join("; ");
+};
+
 class LocalSchemeError extends Schema.TaggedError<LocalSchemeError>()("LocalSchemeError", {
   cause: Schema.Defect(),
 }) {
@@ -43,28 +71,32 @@ export const registerPrivilegesSync = (): void => {
   Electron.protocol.registerSchemesAsPrivileged([
     {
       scheme: LOCAL_SCHEME,
-      privileges: { standard: true, secure: true, supportFetchAPI: true, codeCache: true },
+      privileges: {
+        standard: true,
+        secure: true,
+        supportFetchAPI: true,
+        codeCache: true,
+        corsEnabled: true,
+      },
     },
   ]);
 };
 
-const withPolicy = (response: Response): Response => {
+const withPolicy = (response: Response, policy: string = CONTENT_SECURITY_POLICY): Response => {
   const headers = new Headers(response.headers);
-  headers.set("Content-Security-Policy", CONTENT_SECURITY_POLICY);
+  headers.set("Content-Security-Policy", policy);
   headers.set("X-Content-Type-Options", "nosniff");
   return new Response(response.body, { status: response.status, headers });
 };
 
 // Pages the app serves only to its end-to-end tests: panel sample states.
-const FIXTURE_VIEWS: ReadonlySet<string> = new Set([
-  "agent-desktop-fixtures",
-  "native-chat-fixtures",
-]);
+const FIXTURE_VIEWS: ReadonlySet<string> = new Set(["agent-desktop-fixtures"]);
 
-const serveAsset = Effect.fn("LocalScheme.serveAsset")(function* (
+export const serveAsset = Effect.fn("LocalScheme.serveAsset")(function* (
   request: Request,
   assetDirectory: string,
   fixtures: boolean,
+  options: { readonly rootIndex?: boolean } = {},
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -78,9 +110,13 @@ const serveAsset = Effect.fn("LocalScheme.serveAsset")(function* (
   }
   const pathname = Option.getOrNull(Option.liftThrowable(decodeURIComponent)(url.pathname));
   if (pathname === null || pathname.includes("\0")) return new Response(null, { status: 400 });
+  const effectivePathname =
+    options.rootIndex === true && pathname === "/" ? "/index.html" : pathname;
   const root = path.resolve(assetDirectory);
-  const assetPath = path.resolve(root, `.${pathname}`);
-  if (!assetPath.startsWith(root + path.sep)) return new Response(null, { status: 404 });
+  const assetPath = path.resolve(root, `.${effectivePathname}`);
+  if (!assetPath.startsWith(root + path.sep)) {
+    return new Response(null, { status: 404 });
+  }
   const contents = yield* fileSystem.readFile(assetPath).pipe(Effect.orElseSucceed(() => null));
   if (contents === null) return new Response(null, { status: 404 });
   return new Response(request.method === "HEAD" ? null : new Uint8Array(contents), {
@@ -106,6 +142,48 @@ export const serve = Effect.fn("LocalScheme.serve")(function* (
         targetProtocol.handle(LOCAL_SCHEME, async (request) =>
           withPolicy(await runPromise(serveAsset(request, assetDirectory, options.fixtures))),
         ),
+      catch: (cause) => new LocalSchemeError({ cause }),
+    }),
+    () => Effect.sync(() => targetProtocol.unhandle(LOCAL_SCHEME)),
+  );
+});
+
+// Serves the pinned static Lazurio Chat web bundle STRICTLY on the isolated `persist:lazurio-chat`
+// session (never on `defaultSession`), with hash-routed entrypoint and pinned script-hash CSP.
+// Requests to `lazurio-app://<envId>.env/...` are delegated to the token-free main-process proxy.
+export const serveChatBundle = Effect.fn("LocalScheme.serveChatBundle")(function* (
+  bundleDirectory: string,
+  options: {
+    readonly session: Electron.Session;
+    readonly inlineScriptHashes: ReadonlyArray<string>;
+    readonly fixtures: boolean;
+    readonly proxyEnvironmentRequest?: (request: Request) => Promise<Response>;
+  },
+) {
+  const context = yield* Effect.context<FileSystem.FileSystem | Path.Path>();
+  const runPromise = Effect.runPromiseWith(context);
+  const targetProtocol = options.session.protocol;
+  const policy = chatBundleContentSecurityPolicy(options.inlineScriptHashes);
+  yield* Effect.acquireRelease(
+    Effect.try({
+      try: () =>
+        targetProtocol.handle(LOCAL_SCHEME, async (request) => {
+          const parsed = URL.parse(request.url);
+          if (
+            parsed !== null &&
+            parsed.host !== LOCAL_HOST &&
+            parsed.hostname.endsWith(".env") &&
+            options.proxyEnvironmentRequest !== undefined
+          ) {
+            return options.proxyEnvironmentRequest(request);
+          }
+          return withPolicy(
+            await runPromise(
+              serveAsset(request, bundleDirectory, options.fixtures, { rootIndex: true }),
+            ),
+            policy,
+          );
+        }),
       catch: (cause) => new LocalSchemeError({ cause }),
     }),
     () => Effect.sync(() => targetProtocol.unhandle(LOCAL_SCHEME)),

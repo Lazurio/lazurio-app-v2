@@ -3,6 +3,7 @@
 **Lazurio App** is the unified native desktop (Electron for macOS and Windows) and mobile client built on the thin fork of T3 Code (`Lazurio/t3code` → `Lazurio/lazurio-chat`), carrying Lazurio's built-in tailnet node and Agent Desktop capabilities (decisions `0200`, `0241`, `0248`, `0252`).
 
 > **Repository Boundary — Read First**
+>
 > - **This repository (`Lazurio/lazurio-app-v2`)** is the **active home of unified Lazurio App**:
 >   - owns the Electron shell with **hard `Local environment: OFF` by construction**, native auth/pairing (`AuthClient`, `NativeChat*`), `helpers/tailnet` (Go), `helpers/device` (Rust), `proto/`, installers, signing, notarization, fuses, and release automation;
 >   - consumes a pinned Chat renderer and narrow versioned runtime bridge from **`Lazurio/t3code`** (`→ Lazurio/lazurio-chat`). **Never** copy or fork T3 Code's server, web, or local-desktop backend code (`DesktopApp.ts`, `LoopbackTunnel.ts`, `BrowserImport.ts`) into this repository.
@@ -31,7 +32,7 @@ Read [docs/architecture/v2-boundary.md](docs/architecture/v2-boundary.md) before
 
 ## Commands
 
-Node 26.12.1, pnpm 12.14.0, Go 1.27.4 and Rust 1.99.1 (`helpers/device/rust-toolchain.toml`).
+Node 26.12.1, pnpm 12.14.0, Go 1.27.5 and Rust 1.99.1 (`helpers/device/rust-toolchain.toml`).
 
 - `pnpm install --frozen-lockfile`
 - `pnpm check` runs:

@@ -1,19 +1,25 @@
 # Signing Lazurio App
 
-Lazurio App is signed by Lazurio's own identities: on macOS with a Developer ID Application certificate, with notarization, and on Windows with Microsoft's Artifact Signing. Until an identity is in place, `release.yml` builds exactly as before: Windows unsigned and the Mac ad hoc ([ADR 0005](adr/0005-installers-updates-and-channels.md), point 7). Nothing secret goes into this repository, a log or a chat.
+Lazurio App is signed by Lazurio's own identities: on macOS with a Developer ID Application certificate, with notarization, and on Windows with Microsoft's Artifact Signing. Until an identity is in place, `release.yml` builds exactly as before: Windows unsigned and the Mac ad hoc ([ADR 0005](adr/0005-installers-updates-and-channels.md), point 7). That needs the Environment the build names to exist; without it the release builds nothing (#29). Nothing secret goes into this repository, a log or a chat.
 
 ## Where the identities live
 
-They live in the GitHub Environment **`lazurio-app-signing`** of `Lazurio/lazurio-app`. Only the `build` job of `release.yml` uses it.
+They are to live in the GitHub Environment **`lazurio-app-signing`** of `Lazurio/lazurio-app-v2`. Only the `build` job of `release.yml` uses it. **Neither that Environment nor the identities in it exist yet:** the Owner provisions them before the first published nightly. Until the Environment the build names exists, `release.yml` builds nothing: its `guard` job stops the run first (#29). Once it exists and holds no identity yet, a build is as before, Windows unsigned and the Mac ad hoc.
 
 **Deployment refs:** set the Environment to `main` and the tags `v*`, so that no pull request and no other branch can read it.
 
-**Which channels sign** is set by the repository variable `LAZURIO_APP_SIGNED_CHANNELS`. A build of a channel not in it takes the Environment `lazurio-app-unsigned`, which holds no identity, and builds as before.
+**Which channels sign** is set by the repository variable `LAZURIO_APP_SIGNED_CHANNELS`. A build of a channel not in it takes the Environment `lazurio-app-unsigned`, which holds no identity, and builds as before; that Environment has to exist too.
 
-- **`nightly stable`** (the default, also when the variable is unset): every nightly is signed. Whatever review lets into `main` comes out signed. `lazurio-app-signing` has no required reviewer, and Publication stays at the gate `lazurio-app-stable`.
+- **`nightly stable`:** every nightly is signed. Whatever review lets into `main` comes out signed. `lazurio-app-signing` has no required reviewer, and Publication stays at the gate `lazurio-app-stable`.
 - **`stable`:** only a stable build signs. Stable builds run from a nightly's tag. Give `lazurio-app-signing` a required reviewer, so that no build reaches the identities before someone approves it.
+- **Unset**, as before the identities exist: both channels take `lazurio-app-signing`, as with `nightly stable`.
+  - A build signs once that Environment holds a system's complete set.
+  - Otherwise it builds as before, the Mac ad hoc. A partial set gives the step Signing identities' warning, and no name at all gives none.
+  - Nothing fails on a missing identity.
 
-**Create the Environment with these rules before adding a secret.** A workflow run creates it by itself, but without any rules.
+  **The Owner sets the variable together with the identities**, for example to `nightly stable`. From then on a Mac build of a channel it names stops without the whole Developer ID (below).
+
+**Create the Environment with these rules before adding a secret.** GitHub creates a missing Environment by itself, without any rules, when a job names it. The `guard` job of `release.yml` therefore checks that the build's Environment exists before the `build` job names it, and for `lazurio-app-signing` that its custom deployment policies allow **only** branch `main` and tag `v*` — a wildcard policy such as `*`, an extra ref pattern, or `protected_branches` fails the run (#29, #31). When a run publishes, `guard` applies the same exact-ref check to `lazurio-app-nightly` (branch `main` only) and `lazurio-app-stable` (tag `v*` only). Still check the policy yourself before adding a secret.
 
 | Name                      | Kind     | What it is                                                                            |
 | ------------------------- | -------- | ------------------------------------------------------------------------------------- |
@@ -30,11 +36,17 @@ They live in the GitHub Environment **`lazurio-app-signing`** of `Lazurio/lazuri
 | `AZURE_SIGNING_PROFILE`   | variable | the certificate profile (Public Trust)                                                |
 | `AZURE_SIGNING_PUBLISHER` | variable | the publisher exactly as in the certificate's subject; updates are checked against it |
 
-- **A system signs only with its complete set:** a Mac with all five Apple secrets and `APPLE_TEAM_ID`, Windows with all six `AZURE_*` variables. With a partial set, as while someone enters them one by one, the build stays as before. The step Signing identities names what is missing in a warning, and no run fails on it.
-- **Before a Mac build signs, the step Developer ID certificate opens the certificate with OpenSSL 3.** It stops the run with the reason:
+- **A system signs only with its complete set:** a Mac with all five Apple secrets and `APPLE_TEAM_ID`, Windows with all six `AZURE_*` variables. With a partial set, as while someone enters them one by one, the build stays as before, and the step Signing identities names what is missing in a warning. With none of a system's names it says nothing.
+- **On a Mac, a channel that signs fails without the whole Developer ID** (`scripts/mac-developer-id-required.sh`). When `LAZURIO_APP_SIGNED_CHANNELS` is set and names the build's channel, and a part is missing, the step Signing identities names it in an error and stops the run, so that no release of a signing channel goes out ad hoc. A channel the variable leaves out builds the Mac ad hoc as before.
+- **Without the variable, nothing fails on it.** A missing or partial Developer ID builds the Mac ad hoc, as under Unset above.
+- **Before a Mac build signs, the step Developer ID certificate opens the certificate with OpenSSL 3** (`scripts/developer-id-certificate.sh`). It stops the run with the reason:
+  - when `CSC_LINK`, `CSC_KEY_PASSWORD` or `APPLE_TEAM_ID` is empty;
   - when `CSC_KEY_PASSWORD` does not open the certificate in `CSC_LINK`;
   - when the password opens it only without spaces or line ends;
-  - when the certificate is not a Developer ID Application of `APPLE_TEAM_ID`.
+  - when the certificate is not a Developer ID Application of `APPLE_TEAM_ID`;
+  - when the certificate has expired.
+
+  A certificate that expires within 30 days still signs, with a warning to renew it. `scripts/developer-id-certificate.test.ts` runs the script in CI on self-signed certificates made at each run, for each of these cases. No real identity is involved.
 
   The step seals the certificate again the way `security import` reads it, under a password of the run, in `RUNNER_TEMP` only. A `.p12` exported by OpenSSL 3 works that way too, and macOS would otherwise refuse it with the same words as a wrong password.
 
@@ -71,7 +83,7 @@ These steps follow Microsoft's validation of the Organization's identity:
 
 1. **Create a certificate profile** (Public Trust) in the Artifact Signing account.
 2. **Register an app in Entra.**
-   - Give it a federated credential for GitHub: repository `Lazurio/lazurio-app`, Environment `lazurio-app-signing`.
+   - Give it a federated credential for GitHub: repository `Lazurio/lazurio-app-v2`, Environment `lazurio-app-signing`.
    - Give it the role Certificate Profile Signer on the profile.
 3. **Fill in the six `AZURE_*` variables.**
 

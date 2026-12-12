@@ -1,5 +1,4 @@
 import type { NetworksProblem } from "./networkBar.ts";
-import type { TabTitle } from "./tabTitle.ts";
 
 // The one contract between the app's local windows and its main process. Remote pages never see
 // it: only the local windows get the preload that exposes it.
@@ -53,6 +52,11 @@ export const DEVICE_OPEN_WINDOW_CHANNEL = "lazurio:device-open-window";
 export const TABS_CHANNEL = "lazurio:tabs";
 export const TABS_CHANGED_CHANNEL = "lazurio:tabs-changed";
 export const TAB_COMMAND_CHANNEL = "lazurio:tab-command";
+// The unified window's top bar (round 6), with Native Chat's flag only: the Environment switcher's
+// and the right panel's state, its changes, and what the bar asks for (ShellBridge.ts).
+export const SHELL_STATE_CHANNEL = "lazurio:shell-state";
+export const SHELL_STATE_CHANGED_CHANNEL = "lazurio:shell-state-changed";
+export const SHELL_COMMAND_CHANNEL = "lazurio:shell-command";
 export const SIGN_IN_CHANNEL = "lazurio:sign-in";
 // A sign-in for a browser elsewhere: the address only, no browser here opens (AuthClient).
 export const SIGN_IN_ELSEWHERE_CHANNEL = "lazurio:sign-in-elsewhere";
@@ -333,23 +337,17 @@ export interface AppStatus {
   readonly statusFullWidth?: boolean;
 }
 
-// The strip of the main window's tabs, as the main process gives it: no address, only each
-// tab's name from its address (tabTitle.ts).
+// The main window's top bar state, as the main process gives it: single-page navigation,
+// microphone-refused notice, download sentence, and bubble clearance.
 export interface TabsView {
-  readonly tabs: ReadonlyArray<{
-    readonly id: number;
-    readonly title: TabTitle;
-    readonly loading: boolean;
-    // Its page asked for the microphone, which the app refused (main/PagePermissions.ts).
-    readonly microphone?: true;
-  }>;
-  readonly active: number;
-  // Whether a tab can close; the window keeps one tab at least.
-  readonly canClose: boolean;
-  // Where the tab in front can go in its history.
+  readonly hasPage: boolean;
+  readonly loading: boolean;
+  // The page asked for the microphone, which the app refused (main/PagePermissions.ts).
+  readonly microphone?: true;
+  // Where the page can go in its history.
   readonly canGoBack: boolean;
   readonly canGoForward: boolean;
-  // A download a page started, said in one sentence beside the tabs (main/Downloads.ts).
+  // A download a page started, said in one sentence in the strip (main/Downloads.ts).
   readonly download?: DownloadNote;
   // The height under the strip, where its bubble may lie over the page.
   readonly bubbleRoom?: number;
@@ -365,11 +363,6 @@ export interface DownloadNote {
 
 // What the strip asks for; the main process decodes it (TabCommandSchema in MainWindow).
 export type TabCommand =
-  | { readonly _tag: "Activate"; readonly id: number }
-  | { readonly _tag: "Close"; readonly id: number }
-  // A tab dropped at a place in the order, from 0 at the left.
-  | { readonly _tag: "Move"; readonly id: number; readonly to: number }
-  | { readonly _tag: "New" }
   | { readonly _tag: "Back" }
   | { readonly _tag: "Forward" }
   // Shows the file of the download the strip speaks of in the system's file manager.
@@ -377,6 +370,48 @@ export type TabCommand =
   // The bubble "Status" under the strip: the height it takes over the page, 0 once it closed.
   | { readonly _tag: "Bubble"; readonly height: number }
   | { readonly _tag: "Reload" };
+
+// The Environment switcher as the top bar draws it (EnvironmentSwitcher.ts): names, kinds and the
+// cursor only, never an Environment's id, address or token. The bar chooses by the cursor.
+interface ShellSwitcherRow {
+  readonly name: string;
+  readonly organization?: string;
+  readonly kind: "personal" | "work" | "team" | "services" | "automated";
+  readonly current: boolean;
+}
+
+type ShellSectionTitle =
+  | { readonly _tag: "Recent" }
+  | { readonly _tag: "Home" }
+  | { readonly _tag: "Organization"; readonly name: string | null };
+
+export interface ShellView {
+  readonly switcher: {
+    readonly open: boolean;
+    readonly query: string;
+    readonly cursor: number;
+    readonly sections: ReadonlyArray<{
+      readonly title: ShellSectionTitle;
+      readonly rows: ReadonlyArray<ShellSwitcherRow>;
+    }>;
+    readonly current: { readonly name: string; readonly organization?: string } | null;
+  };
+  readonly panel: { readonly open: boolean };
+  // The 0248 frame around the Environment shown (EnvironmentFrame.ts), none around one's own.
+  readonly frame: { readonly tone: "blue" | "red"; readonly environment: string } | null;
+  // The height under the top bar, where its status bubble may lie over the page.
+  readonly bubbleRoom?: number;
+}
+
+// What the top bar asks for; the main process decodes it (ShellCommandSchema in ShellBridge.ts).
+type ShellCommand =
+  | { readonly _tag: "SwitcherToggle" }
+  | { readonly _tag: "SwitcherClose" }
+  | { readonly _tag: "SwitcherType"; readonly query: string }
+  | { readonly _tag: "SwitcherMove"; readonly by: 1 | -1 }
+  | { readonly _tag: "SwitcherChoose" }
+  | { readonly _tag: "PanelToggle" }
+  | { readonly _tag: "Bubble"; readonly height: number };
 
 export interface LazurioBridge {
   readonly status: () => Promise<AppStatus>;
@@ -421,6 +456,15 @@ export interface LazurioBridge {
   // Agent Desktop. Only the app's local windows have it, never a remote page.
   readonly device: DeviceBridge;
   readonly tabs: TabsBridge;
+  // The unified window's top bar; its main process answers only with Native Chat's flag.
+  readonly shell: ShellBridge;
+}
+
+interface ShellBridge {
+  readonly getState: () => Promise<ShellView>;
+  // Calls the listener with the whole state after every change; the result stops it.
+  readonly subscribe: (listener: (view: ShellView) => void) => () => void;
+  readonly command: (command: ShellCommand) => Promise<void>;
 }
 
 interface TabsBridge {

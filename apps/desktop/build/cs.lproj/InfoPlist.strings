@@ -1,0 +1,3 @@
+/* Lazurio App on a Mac set to Czech: the sentences macOS shows when it asks the person (electron-builder.yml, mac.extendInfo). */
+"NSMicrophoneUsageDescription" = "Lazurio App používá mikrofon jen při diktování v Chatu.";
+"NSAppleEventsUsageDescription" = "Lazurio App ovládá jiné aplikace za agenta, dokud to v Agent Desktopu povolíte.";

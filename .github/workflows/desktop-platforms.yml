@@ -1,6 +1,8 @@
 # macOS and Windows: build, end-to-end and the Electron Fuses of the built app. Runs when a pull
 # request changes the app, the helpers, the protocol or their tools, on demand, and from a release
-# workflow before every release (docs/adr/0001).
+# workflow before every release (docs/adr/0001). After a merge to main the same job runs once more on
+# macOS 26, the system people run (#4): not on pull requests and not required, because the macOS 26
+# runners are often busy and must not hold up a merge. A failure there is fixed by the next PR.
 name: Desktop on macOS and Windows
 
 on:
@@ -15,7 +17,23 @@ on:
       - pnpm-lock.yaml
       - pnpm-workspace.yaml
       - .github/workflows/desktop-platforms.yml
+  push:
+    branches: [main]
+    paths:
+      - apps/desktop/**
+      - helpers/**
+      - packages/**
+      - proto/**
+      - scripts/**
+      - pnpm-lock.yaml
+      - pnpm-workspace.yaml
+      - .github/workflows/desktop-platforms.yml
   workflow_dispatch:
+    inputs:
+      macos_26:
+        description: Run on macOS 26 only, as after a merge to main
+        type: boolean
+        default: false
   workflow_call:
 
 permissions:
@@ -26,13 +44,41 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Builds and verifies the platform-independent Lazurio Chat web bundle once from the pinned
+  # Lazurio/t3code commit (apps/desktop/chat-bundle.lock), so macOS and Windows reuse the exact
+  # verified dist-chat bytes without rebuilding t3code per platform.
+  chat-bundle:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build:chat-bundle
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: chat-bundle
+          path: apps/desktop/dist-chat
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+
   desktop:
+    needs: chat-bundle
     # A draft pull request gets only CI's Linux checks; these run once it is ready for review.
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, windows-2025]
+        # macOS 15 keeps the oldest supported system honest on every pull request; macOS 26 is
+        # checked after the merge to main (#4).
+        os: >-
+          ${{ fromJSON((github.event_name == 'push' || inputs.macos_26) && '["macos-26"]'
+          || '["macos-15", "windows-2025"]') }}
     runs-on: ${{ matrix.os }}
     env:
       # Unsigned until the signing identities exist; electron-builder must not pick a random one.
@@ -60,6 +106,11 @@ jobs:
       - run: pnpm build:helpers
         env:
           GH_TOKEN: ${{ github.token }}
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: chat-bundle
+          path: apps/desktop/dist-chat
+      - run: pnpm verify:chat-bundle
       - run: pnpm --filter @lazurio/app-desktop build
       - run: pnpm --filter @lazurio/app-desktop test:e2e
       # Windows only: the person's own tailnet setting under a standard account, without an
@@ -76,6 +127,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
       - run: pnpm --filter @lazurio/app-desktop package:dir
       - run: pnpm --filter @lazurio/app-desktop check:fuses
+      - run: pnpm --filter @lazurio/app-desktop check:packaged-chat
       # Windows only: a non-interactive Session 0 start (S4U scheduled task) writes a clear log
       # message and exits with code 1 instead of running invisibly or hanging.
       - name: Non-interactive Session 0 exits cleanly with a log message

@@ -132,7 +132,7 @@ describe("Lazurio App GEN4 in a narrow window", () => {
     const measureStrip = () =>
       strip.evaluate(() => {
         const doc = document.documentElement;
-        const tab = document.querySelector<HTMLElement>("[data-tab]");
+        const tab = document.querySelector<HTMLElement>(".tabs__strip");
         const help = document.querySelector<HTMLElement>('[data-action="status-bubble"]');
         const copy = document.querySelector<HTMLElement>(
           '[data-strip-label="network"] [data-action="networks-copy-sign-in"]',
@@ -351,7 +351,7 @@ describe("Lazurio App GEN4 in a narrow window", () => {
           );
           const measured = await localeStrip.evaluate(() => {
             const doc = document.documentElement;
-            const tab = document.querySelector<HTMLElement>("[data-tab]");
+            const tab = document.querySelector<HTMLElement>(".tabs__strip");
             const help = document.querySelector<HTMLElement>('[data-action="status-bubble"]');
             const stateText = document.querySelector<HTMLElement>(".tabs__state-text");
             const copy = document.querySelector<HTMLElement>(

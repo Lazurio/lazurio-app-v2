@@ -1,4 +1,6 @@
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 
 import * as Electron from "electron";
 
@@ -9,6 +11,7 @@ import {
   destinationOf,
   step,
   track,
+  type Destination,
   type Frame,
   type NavigationStep,
   type SignInRefusal,
@@ -17,7 +20,12 @@ import {
   windowOpenOf,
 } from "./Navigation.ts";
 import { popUp } from "./ContextMenu.ts";
-import { asksForMicrophone, mayWriteClipboard } from "./PagePermissions.ts";
+import {
+  asksForMicrophone,
+  mayUseMicrophone,
+  mayWriteClipboard,
+  mediaTypesOf,
+} from "./PagePermissions.ts";
 
 // Pages hold no power (decision 0248): every permission is refused but the clipboard's one write
 // (PagePermissions.ts), a page opens no window of its own, only a tab, every frame stays on what its
@@ -71,25 +79,32 @@ export interface MainFrameRefusal {
 }
 const refusalListeners = new WeakMap<Electron.WebContents, (refusal: MainFrameRefusal) => void>();
 
-// Who opens a tab for a window a view's page opens (MainWindow). Electron gives the new page's
-// web contents in the options, already created and so already guarded; the opener puts it in a
-// view of its own and registers it as a page of Lazurio before it loads anything.
-export interface TabRequest {
-  readonly address: string;
-  // A middle click opens the tab behind the one in front.
-  readonly background: boolean;
-  readonly options: Electron.BrowserWindowConstructorOptions;
-}
-const tabOpeners = new WeakMap<
-  Electron.WebContents,
-  (request: TabRequest) => Electron.WebContents
->();
+// When a Lazurio page opens another Lazurio page (e.g. a Module app via target=_blank or
+// window.open), the single-page host loads that address in the same remote view instead of
+// spawning a second tab or popup window.
+const sameViewOpeners = new WeakMap<Electron.WebContents, (address: string) => void>();
 
-export const onOpenTab = (
+// Hidden `about:blank` popups (Launchpad's app start / Chat handoff) stay unattached until their
+// first navigation, which routes through `routeWindowOpen` and disposes the blank view; unnavigated
+// popups close with the opener or after BLANK_HANDOFF_TTL_MS so no state lingers.
+interface BlankHandoff {
+  readonly source: Electron.WebContents;
+  readonly opener: (address: string) => void;
+  readonly view: Electron.WebContentsView;
+  readonly dispose: (deferClose?: boolean) => void;
+}
+const BLANK_HANDOFF_TTL_MS = 60_000;
+const MAX_PENDING_BLANK_HANDOFFS = 4;
+const blankHandoffs = new WeakMap<Electron.WebContents, BlankHandoff>();
+const pendingHandoffsBySource = new WeakMap<Electron.WebContents, Set<BlankHandoff>>();
+
+const isBlankAddress = (url: string): boolean => url === "" || url === "about:blank";
+
+export const onOpenInView = (
   contents: Electron.WebContents,
-  opener: (request: TabRequest) => Electron.WebContents,
+  opener: (address: string) => void,
 ): void => {
-  tabOpeners.set(contents, opener);
+  sameViewOpeners.set(contents, opener);
 };
 
 export const onMainFrameRefused = (
@@ -101,6 +116,30 @@ export const onMainFrameRefused = (
 
 // An address's host for a log line, never its path, query or fragment.
 export const hostOf = (address: string): string => URL.parse(address)?.hostname ?? "";
+
+type RefusedStep = "Navigate" | "Redirect" | "WindowOpen";
+
+// Static diagnostic tags for a `navigation refused` warning: never a URL, path, query or fragment.
+export const refusedNavigationLog = (
+  tracked: Tracked | undefined,
+  address: string,
+  frame: Frame,
+  stepName: RefusedStep,
+): {
+  readonly host: string;
+  readonly frame: Frame;
+  readonly step: RefusedStep;
+  readonly view: ViewKind | "unknown";
+  readonly underWay: ViewKind | "none";
+  readonly destination: Destination["_tag"];
+} => ({
+  host: hostOf(address),
+  frame,
+  step: stepName,
+  view: tracked?.shown.kind ?? "unknown",
+  underWay: tracked?.underWay?.view.kind ?? "none",
+  destination: destinationOf(address)._tag,
+});
 
 // Local views hosted in an isolated partition (such as Native Chat) keep full Local navigation
 // hardening but never receive AppStatus / DeviceStatus broadcasts meant for the main shell views.
@@ -141,63 +180,178 @@ const sinceInput = (contents: Electron.WebContents): number | undefined => {
   return last === undefined ? undefined : performance.now() - last;
 };
 
-// A remote session also tells whose page asked for the microphone (PagePermissions.ts): the request
-// is refused all the same.
+export interface HardenOptions {
+  // A remote session also tells whose page asked for the microphone in vain (PagePermissions.ts).
+  readonly microphoneRefused?: (contents: Electron.WebContents) => void;
+  // Only Chat's own session, persist:lazurio-chat: its bundle may dictate (mayUseMicrophone).
+  readonly chatMicrophone?: boolean;
+}
+
 export const hardenSession = (
   session: Electron.Session,
-  microphoneRefused?: (contents: Electron.WebContents) => void,
+  options: HardenOptions = {},
 ): Effect.Effect<void> =>
   Effect.sync(() => {
+    const microphone = (
+      permission: string,
+      details: object,
+      page: { readonly address: string | undefined; readonly isMainFrame: boolean },
+    ) =>
+      options.chatMicrophone === true && mayUseMicrophone(permission, mediaTypesOf(details), page);
     session.setPermissionRequestHandler((contents, permission, callback, details) => {
       const address = "requestingUrl" in details ? details.requestingUrl : undefined;
       const isMainFrame = "isMainFrame" in details && details.isMainFrame;
-      callback(
-        mayWriteClipboard(permission, { address, isMainFrame, sinceInput: sinceInput(contents) }),
-      );
-      if (microphoneRefused !== undefined && asksForMicrophone(permission, details)) {
-        microphoneRefused(contents);
+      const granted =
+        mayWriteClipboard(permission, { address, isMainFrame, sinceInput: sinceInput(contents) }) ||
+        microphone(permission, details, { address, isMainFrame });
+      callback(granted);
+      if (!granted && options.microphoneRefused !== undefined) {
+        if (asksForMicrophone(permission, details)) options.microphoneRefused(contents);
       }
     });
-    session.setPermissionCheckHandler((contents, permission, requestingOrigin, details) =>
-      mayWriteClipboard(permission, {
-        address: details.requestingUrl ?? requestingOrigin,
-        isMainFrame: details.isMainFrame,
-        sinceInput: contents === null ? undefined : sinceInput(contents),
-      }),
-    );
+    session.setPermissionCheckHandler((contents, permission, requestingOrigin, details) => {
+      const address = details.requestingUrl ?? requestingOrigin;
+      return (
+        mayWriteClipboard(permission, {
+          address,
+          isMainFrame: details.isMainFrame,
+          sinceInput: contents === null ? undefined : sinceInput(contents),
+        }) || microphone(permission, details, { address, isMainFrame: details.isMainFrame })
+      );
+    });
     session.setDevicePermissionHandler(() => false);
     session.setDisplayMediaRequestHandler((_request, callback) => callback({}));
   });
 
 const guard = (observer: NavigationObserver) => (contents: Electron.WebContents) => {
-  contents.setWindowOpenHandler(({ url, disposition }) => {
-    const open = windowOpenOf(views.get(contents)?.shown, url);
-    if (open === "SystemBrowser") observer.openExternally(url);
+  const routeWindowOpen = (
+    source: Electron.WebContents,
+    url: string,
+    opener: ((address: string) => void) | undefined,
+    reportRefused: boolean,
+  ): void => {
+    const open = windowOpenOf(views.get(source)?.shown, url);
+    if (open === "SystemBrowser") {
+      observer.openExternally(url);
+      return;
+    }
     if (open === "SignInProvider") {
       observer.refused(url, "main");
-      refusalListeners.get(contents)?.({
+      refusalListeners.get(source)?.({
         address: url,
         step: "WindowOpen",
         signInRefusal: "provider",
       });
       Effect.runFork(
-        Effect.logWarning("navigation refused", {
-          host: hostOf(url),
-          frame: "main",
-          step: "WindowOpen",
-        }),
+        Effect.logWarning(
+          "navigation refused",
+          refusedNavigationLog(views.get(source), url, "main", "WindowOpen"),
+        ),
       );
-      return { action: "deny" };
+      return;
     }
-    const opener = tabOpeners.get(contents);
-    if (open !== "Tab" || opener === undefined) return { action: "deny" };
-    return {
-      action: "allow",
-      // The tab lives on when its opener's tab closes, as in a browser.
-      outlivesOpener: true,
-      createWindow: (options) =>
-        opener({ address: url, background: disposition === "background-tab", options }),
-    };
+    if (open === "Tab" && opener !== undefined && !isBlankAddress(url)) {
+      opener(url);
+      return;
+    }
+    if (open === "Refused" && reportRefused) {
+      observer.refused(url, "main");
+      Effect.runFork(
+        Effect.logWarning(
+          "navigation refused",
+          refusedNavigationLog(views.get(source), url, "main", "WindowOpen"),
+        ),
+      );
+    }
+  };
+  contents.setWindowOpenHandler(({ url }) => {
+    const opener = sameViewOpeners.get(contents);
+    const open = windowOpenOf(views.get(contents)?.shown, url);
+    if (open === "Tab" && opener !== undefined && isBlankAddress(url)) {
+      return {
+        action: "allow",
+        outlivesOpener: false,
+        createWindow: (options) => {
+          // Electron passes the popup's pre-created webContents beside its preferences; forward it
+          // into a hidden, unattached view so `window.open("about:blank")` returns a real WindowProxy.
+          const given: Electron.BrowserWindowConstructorOptions & {
+            readonly webContents?: Electron.WebContents;
+          } = options;
+          const view = new Electron.WebContentsView({
+            ...(given.webContents === undefined ? {} : { webContents: given.webContents }),
+            webPreferences: {
+              ...given.webPreferences,
+              sandbox: true,
+              contextIsolation: true,
+              nodeIntegration: false,
+              webSecurity: true,
+            },
+          });
+          const child = view.webContents;
+          let pending = pendingHandoffsBySource.get(contents);
+          if (pending === undefined) {
+            pending = new Set<BlankHandoff>();
+            pendingHandoffsBySource.set(contents, pending);
+            contents.once("destroyed", () => {
+              const active = pendingHandoffsBySource.get(contents);
+              if (active === undefined) return;
+              for (const entry of Array.from(active)) entry.dispose();
+              pendingHandoffsBySource.delete(contents);
+            });
+          }
+          const activePending = pending;
+          while (activePending.size >= MAX_PENDING_BLANK_HANDOFFS) {
+            const oldest = activePending.values().next().value;
+            if (oldest === undefined) break;
+            oldest.dispose();
+          }
+          let disposed = false;
+          let timerFiber: Fiber.Fiber<void> | undefined;
+          const stopTimer = () => {
+            if (timerFiber === undefined) return;
+            const fiber = timerFiber;
+            timerFiber = undefined;
+            Effect.runFork(Fiber.interrupt(fiber));
+          };
+          const handoff: BlankHandoff = {
+            source: contents,
+            opener,
+            view,
+            dispose: (deferClose = false) => {
+              if (disposed) return;
+              disposed = true;
+              stopTimer();
+              blankHandoffs.delete(child);
+              activePending.delete(handoff);
+              const closeChild = () => {
+                if (!child.isDestroyed()) child.close();
+              };
+              if (deferClose) {
+                Effect.runFork(Effect.yieldNow.pipe(Effect.andThen(Effect.sync(closeChild))));
+              } else {
+                closeChild();
+              }
+            },
+          };
+          timerFiber = Effect.runFork(
+            Effect.sleep(Duration.millis(BLANK_HANDOFF_TTL_MS)).pipe(
+              Effect.andThen(Effect.sync(() => handoff.dispose())),
+            ),
+          );
+          activePending.add(handoff);
+          blankHandoffs.set(child, handoff);
+          child.once("destroyed", () => {
+            stopTimer();
+            blankHandoffs.delete(child);
+            activePending.delete(handoff);
+            disposed = true;
+          });
+          return child;
+        },
+      };
+    }
+    routeWindowOpen(contents, url, opener, false);
+    return { action: "deny" };
   });
   const frameOf = (isMainFrame: boolean): Frame => (isMainFrame ? "main" : "sub");
   // Moves the view's state on by one of Electron's reports and says whether it may proceed.
@@ -214,6 +368,7 @@ const guard = (observer: NavigationObserver) => (contents: Electron.WebContents)
     event: Electron.Event,
     request: Extract<NavigationStep, { readonly _tag: "Navigate" | "Redirect" }>,
   ) => {
+    const before = views.get(contents);
     const outcome = advance(request);
     if (outcome.allowed) return;
     event.preventDefault();
@@ -227,11 +382,10 @@ const guard = (observer: NavigationObserver) => (contents: Electron.WebContents)
       });
     }
     Effect.runFork(
-      Effect.logWarning("navigation refused", {
-        host: hostOf(request.address),
-        frame: request.frame,
-        step: request._tag,
-      }),
+      Effect.logWarning(
+        "navigation refused",
+        refusedNavigationLog(before, request.address, request.frame, request._tag),
+      ),
     );
     // Suppress opening an external sign-in handoff URL in the system browser: its state belongs to
     // this window's session, so continuing in the browser is a dead end.
@@ -252,9 +406,22 @@ const guard = (observer: NavigationObserver) => (contents: Electron.WebContents)
     if (event.isMainFrame) lastInput.delete(contents);
     advance({ _tag: "Start", address: event.url, frame: frameOf(event.isMainFrame) });
   });
-  contents.on("will-frame-navigate", (event) =>
-    check(event, { _tag: "Navigate", address: event.url, frame: frameOf(event.isMainFrame) }),
-  );
+  contents.on("will-frame-navigate", (event) => {
+    const handoff = blankHandoffs.get(contents);
+    if (handoff !== undefined) {
+      if (!event.isMainFrame) {
+        event.preventDefault();
+        return;
+      }
+      if (isBlankAddress(event.url)) return;
+      event.preventDefault();
+      blankHandoffs.delete(contents);
+      routeWindowOpen(handoff.source, event.url, handoff.opener, true);
+      handoff.dispose(true);
+      return;
+    }
+    check(event, { _tag: "Navigate", address: event.url, frame: frameOf(event.isMainFrame) });
+  });
   contents.on("will-redirect", (event) =>
     check(event, { _tag: "Redirect", address: event.url, frame: frameOf(event.isMainFrame) }),
   );
@@ -279,6 +446,9 @@ const guard = (observer: NavigationObserver) => (contents: Electron.WebContents)
     );
   });
 };
+
+// Exported for unit tests verifying guard refusal logs without launching Electron.
+export const guardWebContents = guard;
 
 // Guards every web contents the app creates, for as long as the scope lives.
 export const guardAllWebContents = (observer: NavigationObserver) =>

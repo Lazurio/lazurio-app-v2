@@ -15,6 +15,8 @@ directories:
 files:
   - dist-electron/**
   - dist-ui/**
+  - dist-chat/**
+  - chat-bundle.lock
   - package.json
 asar: true
 extraResources:
@@ -22,6 +24,12 @@ extraResources:
   # app.getFileIcon, not the one inside it (#80).
   - from: build/icon.png
     to: icons/icon.png
+  # The Mac's menu-bar icon while an agent works (Tray.serveMenuBar): a template image, so macOS
+  # draws it in the menu bar's own colour. The @2x file sits beside it for Retina displays.
+  - from: build/trayTemplate.png
+    to: icons/trayTemplate.png
+  - from: build/trayTemplate@2x.png
+    to: icons/trayTemplate@2x.png
   - from: ../../helpers/tailnet/bin
     to: helpers
     filter:
@@ -59,6 +67,12 @@ mac:
     CFBundleDisplayName: Lazurio App
     # macOS shows it when Agent Desktop's engine first asks to control another app (Automation).
     NSAppleEventsUsageDescription: Lazurio App controls other apps for the agent while you allow it in Agent Desktop.
+    # macOS shows it when Chat's dictation first asks for the microphone (PagePermissions.ts).
+    NSMicrophoneUsageDescription: Lazurio App uses the microphone only while you dictate in Chat.
+  # The same two sentences in Czech, which macOS shows on a Mac set to Czech.
+  extraResources:
+    - from: build/cs.lproj/InfoPlist.strings
+      to: cs.lproj/InfoPlist.strings
   hardenedRuntime: true
   target:
     - dmg

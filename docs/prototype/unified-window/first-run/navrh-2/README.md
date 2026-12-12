@@ -17,9 +17,9 @@ Přihlášení účtem Lazurio → ověření z Auth (členství, účinné role
 
 | Větev | Kdo to je | Kam dojde | Snímky |
 | --- | --- | --- | --- |
-| **G1** | Host s přidělenou vydanou Aplikací, bez Prostředí | Odkaz z pozvánky v telefonu vede po přihlášení a ověření role rovnou do Finance. Obecný vstup nabídne jen povolené Aplikace. | `G1-pozvanka-telefon`, `G1-finance-telefon`, `G1-aplikace-pocitac` |
+| **G1** | Host s přidělenou vydanou Aplikací, bez Prostředí | Odkaz v telefonu vede po přihlášení a ověření role rovnou do Finance. Před přihlášením neukazuje názvy. Obecný vstup nabídne jen povolené Aplikace. | `G1-pozvanka-telefon`, `G1-finance-telefon`, `G1-aplikace-pocitac` |
 | **G2** | Účet ano, žádná role ani Prostředí | Řekne, že přístup zatím není, kdo ho dává, a nabídne zprávu pro Admina. Nic cizího neukáže. | `G2-bez-pristupu-telefon` |
-| **G3** | Jedno Pracovní Prostředí, bez Buddyho | Na počítači v Lazurio App rovnou Chat. Aplikace přes **Pracovat** a návrat do stejného vlákna. V telefonu nabídne povolené Aplikace. | `G3-pracovni-pocitac`, `G3-telefon` |
+| **G3** | Jedno Pracovní Prostředí, bez Buddyho | Na počítači v Lazurio App rovnou Chat. Aplikace přes **Pracovat** a návrat do stejného vlákna. Telefon mimo síť Prostředí nabídne povolené Aplikace a u Prostředí řekne, kde ho otevřít. | `G3-pracovni-pocitac`, `G3-telefon` |
 | **G4** | Víc Prostředí i Aplikací, s Buddym | Jedna volba ve skupinách **Moje práce** a **Aplikace**, u každé položky důvod („Přiděleno vám“, „Sdílené s vaším týmem“, role). | `G4-volba-pocitac`, `G4-telefon`, `G4-uzke-okno` |
 
 **Zvlášť:**
@@ -34,8 +34,10 @@ Přihlášení účtem Lazurio → ověření z Auth (členství, účinné role
 
 ## Nejasné a k ověření
 
-- **Telefon a Prostředí (G3, G4):** rozhodnutí 0245 dnes pro vstup do Prostředí chce schválené zařízení v síti a propojený GitHub. Návrh proto v telefonu ukazuje Prostředí jen jako dostupná na schváleném zařízení. Jestli to tak má zůstat, není rozhodnuté. Ověřit s vláknem 904e9170, které drží společné rozhraní.
-- **Pozvánka bez dat:** podle podkladu „samotný odkaz nesmí otevřít data“. Návrh ukazuje jen název Aplikace a Organizace. Jestli smí ukázat i Organizaci, rozhodnou vlastníci přihlášení (LZD-0009, LZD-0015).
+Výklad podkladu od vlákna 904e9170 (12. 12.):
+- **Telefon a Prostředí (G3, G4):** telefon sám může být schváleným zařízením. Když je ve správné síti a člověk splňuje podmínky, otevře své povolené Pracovní i Týmové Prostředí přes HTTPS. Dnes jde přes Tailscale a web, cílově přes mobilní Lazurio App (T10). Platí 0245, cíl je LazurioDevelopment/mission-control-data#630, viz 0246 a 0247. Snímek G3 proto ukazuje běžný telefon mimo síť Prostředí s větou „Toto Prostředí otevřete na schváleném zařízení připojeném k síti Organizace.“, a to jen u Prostředí, ke kterému má člověk oprávnění. G4 ukazuje telefon, který schválené zařízení v síti je. G1 žádné položky Prostředí nemá.
+- **Pozvánka před přihlášením (G1): nejasné.** „Pozvánka ukáže zamýšlený cíl“ neurčuje, kdy a jestli veřejně. Do vyjasnění s garanty přihlášení (LZD-0009, LZD-0015) návrh ukazuje jen „Máte pozvánku do Aplikace. Přihlaste se účtem Lazurio.“ Názvy Aplikace a Organizace se ukážou po ověření příjemce a cíle, data až po ověření členství a role. Neplatný, odvolaný nebo přeposlaný odkaz nic dalšího neprozradí.
+- **Odkaz do přidělené Aplikace a pozvánka ke členství jsou dvě různé věci.** Pozvánka ke členství podle návrhu Auth B1 (`docs/members-without-github.md`) po přihlášení zakládá jen žádost, ne roli. Přímý návrat do Aplikace (G1) platí pro člověka, který už platnou roli má.
 - **Opakování v E1 po 15 s** je odhad bez opory v kódu.
 - **Kdo je Admin** pro „Zkopírovat zprávu pro Admina“ (G2) dnes okno neví, stejně jako v P2 a P5.
 

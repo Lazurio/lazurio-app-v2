@@ -235,9 +235,9 @@
               <div class="node node--q"><b>Ověření z Auth</b>členství v Organizaci, účinné role v Aplikacích, přidělená Prostředí (Auth#291)</div><span class="arrow">→</span>
               <div class="node node--q"><b>Přišel přímým odkazem?</b>ano: cíl odkazu se zachová a ověří role k němu</div></div>
             <div class="lanes">
-              <div class="lane"><h2>G1 · jen vydaná Aplikace</h2><small>host, žádné Prostředí</small><div class="node">Přímý odkaz → rovnou do Aplikace (Finance)</div><div class="node">Obecný vstup → Aplikace: jen povolené, s rolí</div><div class="node">Bez schválení zařízení, Buddyho, GitHubu, instalace i Tailscale</div></div>
+              <div class="lane"><h2>G1 · jen vydaná Aplikace</h2><small>host, žádné Prostředí</small><div class="node">Odkaz do přidělené Aplikace → po ověření role rovnou do ní (Finance). Pozvánka ke členství zakládá jen žádost (Auth B1)</div><div class="node">Obecný vstup → Aplikace: jen povolené, s rolí</div><div class="node">Bez schválení zařízení, Buddyho, GitHubu, instalace i Tailscale</div></div>
               <div class="lane"><h2>G2 · bez přístupu</h2><small>účet ano, role a Prostředí ne</small><div class="node">„Zatím nemáte přístup k ničemu“, bez cizích dat</div><div class="node">Kdo přístup dává (Admin Organizace) a zpráva pro něj</div></div>
-              <div class="lane"><h2>G3 · jedno Pracovní, bez Buddyho</h2><small>Lazurio App na počítači</small><div class="node">Otevře se rovnou Chat v tom Prostředí</div><div class="node">Aplikace přes Pracovat, návrat do stejného vlákna</div><div class="node">Telefon: Prostředí potřebuje schválené zařízení (0245), nabídne povolené Aplikace</div></div>
+              <div class="lane"><h2>G3 · jedno Pracovní, bez Buddyho</h2><small>Lazurio App na počítači</small><div class="node">Otevře se rovnou Chat v tom Prostředí</div><div class="node">Aplikace přes Pracovat, návrat do stejného vlákna</div><div class="node">Telefon mimo síť Prostředí: „otevřete na schváleném zařízení připojeném k síti Organizace“ a povolené Aplikace (0245)</div></div>
               <div class="lane"><h2>G4 · víc Prostředí a Aplikací</h2><small>s Buddym</small><div class="node">Jedna volba: Moje práce a Aplikace, u každé důvod („Přiděleno vám“, role)</div><div class="node">Přepnutí znovu ověří práva a oddělí vlákna</div></div>
             </div>
             <div class="side">
@@ -245,14 +245,13 @@
               <div class="lane"><h2>E2 · přístup odebrán</h2><div class="node">Zavře chráněný obsah, řekne proč, nabídne zbývající povolené cíle; starý odkaz roli neobnoví</div></div>
             </div>
           </section></div>` },
-        "g1-pozvanka-telefon": { label: "G1 Telefon · pozvánka", w: 390, html: () => `
+        "g1-pozvanka-telefon": { label: "G1 Telefon · pozvánka před přihlášením", w: 390, html: () => `
           <div class="page">${webbar(false)}<main class="main"><section class="card">
             <span class="badge">Pozvánka</span>
-            <h1>Pozvánka do Aplikace Finance</h1>
-            <div class="target"><span class="target__icon">F</span><div><div class="target__name">Finance</div><div class="target__sub">${ORG} · vydaná Aplikace</div></div></div>
-            <p>Přihlaste se účtem Lazurio. Lazurio pak ověří, že máte v Aplikaci roli, a otevře ji. Nic neinstalujete.</p>
+            <h1>Máte pozvánku do Aplikace</h1>
+            <p>Přihlaste se účtem Lazurio. Po ověření, že pozvánka patří vám, uvidíte, o kterou Aplikaci jde. Data se otevřou až po ověření vaší role. Nic neinstalujete.</p>
             <div class="actions"><button class="btn" type="button">Přihlásit se</button></div>
-            <p class="note">Odkaz sám data neotevře. Když vám ho někdo přeposlal, uvidíte jen tuto stránku.</p>
+            <p class="note">Neplatný, odvolaný nebo přeposlaný odkaz nic dalšího neprozradí. Co smí pozvánka ukázat před přihlášením, je zatím nejasné.</p>
           </section></main></div>` },
         "g1-finance-telefon": { label: "G1 Telefon · Finance po přihlášení", w: 390, html: () => finance() },
         "g1-aplikace-desktop": { label: "G1 Počítač · obecný vstup", w: 1280, h: 800, html: () => `
@@ -269,15 +268,16 @@
             <p>Jste přihlášeni jako <strong>${ME.mail}</strong>. Aplikace a Prostředí vám přiděluje Admin vaší Organizace. Jakmile to udělá, uvidíte je tady.</p>
             <div class="actions"><button class="btn btn--outline" type="button">Zkopírovat zprávu pro Admina</button><button class="btn btn--outline" type="button">Přihlásit se jiným účtem</button></div>
           </section></main></div>` },
-        "g3-telefon": { label: "G3 Telefon · Pracovní Prostředí", w: 390, html: () => `
+        "g3-telefon": { label: "G3 Telefon · bez sítě Prostředí", w: 390, html: () => `
           <div class="page">${webbar(true)}<main class="main"><section class="card">
-            <span class="badge badge--muted">Návrh · nejasné (0245)</span>
-            <h1>Pracovní Prostředí otevřete na počítači</h1>
-            <p>Vstup do Prostředí dnes potřebuje schválené zařízení v síti Organizace. Tento telefon schválený není. Z telefonu můžete používat povolené Aplikace.</p>
+            <span class="badge badge--muted">Telefon mimo síť Prostředí</span>
+            <h1>Pracovní Prostředí tady neotevřete</h1>
+            <p>Toto Prostředí otevřete na schváleném zařízení připojeném k síti Organizace. Z tohoto telefonu teď můžete používat povolené Aplikace.</p>
             <div class="list"><div class="item"><div><div class="item__name">Finance</div><div class="item__why">Můžete číst a schvalovat</div></div><span class="item__go">Otevřít</span></div>
-            <div class="item item--off"><div><div class="item__name">Pracovní Prostředí · Nákup</div><div class="item__sub">Přiděleno vám · jen na schváleném zařízení</div></div></div></div>
+            <div class="item item--off"><div><div class="item__name">Pracovní Prostředí · Nákup</div><div class="item__sub">Přiděleno vám · na schváleném zařízení v síti Organizace</div></div></div></div>
+            <p class="note">Telefon sám může být schváleným zařízením: dnes přes Tailscale a web, cílově v mobilní Lazurio App (T10).</p>
           </section></main></div>` },
-        "g4-telefon": { label: "G4 Telefon · víc Prostředí a Aplikací", w: 390, html: () => `
+        "g4-telefon": { label: "G4 Telefon · schválené zařízení v síti", w: 390, html: () => `
           <div class="page">${webbar(true)}<main class="main"><section class="card">
             <h1>Kde chcete začít?</h1>
             <div class="group">Moje práce</div>
@@ -288,7 +288,7 @@
             </div>
             <div class="group">Aplikace</div>
             <div class="list"><div class="item"><div><div class="item__name">Finance</div><div class="item__why">Můžete číst a schvalovat · role přidělená přímo</div></div><span class="item__go">Otevřít</span></div></div>
-            <p class="note">Prostředí se z telefonu otevřou jen na schváleném zařízení (0245).</p>
+            <p class="note">Tento telefon je schválené zařízení v síti Organizace, proto se Prostředí otevřou přes HTTPS. Bez sítě by u nich stálo „na schváleném zařízení v síti Organizace“ (G3).</p>
           </section></main></div>` },
         "e1-seznam-nedostupny": { label: "E1 Seznam nedostupný", w: 390, html: () => `
           <div class="page">${webbar(true)}<main class="main"><section class="card card--warning" role="status">

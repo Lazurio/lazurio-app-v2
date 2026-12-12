@@ -233,6 +233,8 @@ export const switcherViewOf = (
 export interface EnvironmentSwitcher {
   readonly toggle: Effect.Effect<Dialog["_tag"]>;
   readonly close: Effect.Effect<void>;
+  // A different sign-in may be assigned the same id. Never restore the old choice by id.
+  readonly reset: Effect.Effect<void>;
   readonly type: (query: string) => Effect.Effect<void>;
   readonly move: (by: 1 | -1) => Effect.Effect<void>;
   // The Environment chosen under the cursor, none where no row is.
@@ -267,6 +269,7 @@ export const make = Effect.fn("EnvironmentSwitcher.make")(function* (
       return [next.dialog._tag, next] as const;
     }),
     close: step((_catalog, now) => [undefined, closed(now)] as const),
+    reset: Ref.set(state, initial).pipe(Effect.andThen(changed)),
     type: (query) => step((_catalog, now) => [undefined, typed(now, query)] as const),
     move: (by) => step((catalog, now) => [undefined, moved(catalog, now, by)] as const),
     choose: step((catalog, now) => {

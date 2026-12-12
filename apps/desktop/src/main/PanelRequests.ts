@@ -64,6 +64,8 @@ export interface PanelOpenings {
   // Another Environment was chosen: the panel shown or opening closes and opens again on it; the
   // earlier Environment's page, whenever it answers, shows nothing.
   readonly environmentChanged: () => void;
+  // An account change closes the page and cancels pending requests without a replacement.
+  readonly clear: () => void;
   // The window closed.
   readonly reset: () => void;
 }
@@ -95,6 +97,10 @@ export const makePanelOpenings = <Page>(options: PanelOpeningsOptions<Page>): Pa
       requests.reset();
       options.close();
       if (shown) toggle();
+    },
+    clear: () => {
+      requests.reset();
+      options.close();
     },
     reset: requests.reset,
   };

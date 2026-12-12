@@ -157,6 +157,7 @@ export interface UnifiedWindowControls {
   // The Environment switcher's dialog opened or closed: the top bar takes the keys while it is
   // open, also from Chat, where its shortcut came from; Chat gets them back once it closes.
   readonly switcherShown: (open: boolean) => void;
+  readonly clearChatAccount: () => void;
 }
 
 // The sender's frame must be a local window of the app. Compared through destinationOf, not URL
@@ -823,6 +824,10 @@ export const open = Effect.fn("UnifiedWindow.open")(function* (options: UnifiedW
     setFrame,
     environmentChanged: () => openings?.environmentChanged(),
     switcherShown,
+    clearChatAccount: () => {
+      openings?.clear();
+      setFrame(null);
+    },
   });
 
   // A BaseWindow does not close its views' pages; they close here or with the scope.

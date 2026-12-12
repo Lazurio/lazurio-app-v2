@@ -179,3 +179,20 @@ describe("the right panel when another Environment is chosen while it opens", ()
     assert.strictEqual(shown, "env-a");
   });
 });
+
+it.each(["pending", "shown"])(
+  "discards the %s panel at sign-out without opening another",
+  async (phase) => {
+    const panel = heldPanel();
+    panel.openings.toggle();
+    const first = panel.asked("A");
+    assert.isDefined(first);
+    if (phase === "shown") await first?.answer();
+    panel.openings.clear();
+    panel.choose("B");
+    if (phase === "pending") await first?.answer();
+    assert.isUndefined(panel.shown());
+    assert.isUndefined(panel.asked("B"));
+    assert.deepStrictEqual(panel.showings, phase === "shown" ? ["A"] : []);
+  },
+);

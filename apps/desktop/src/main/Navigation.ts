@@ -55,12 +55,6 @@ const isGitHubSignInPath = (path: string): boolean =>
 // A name may end with the root's dot and is still the same name.
 const nameOf = (hostname: string): string => hostname.replace(/\.+$/u, "");
 
-// Lazurio Auth or GitHub, whose pages a tab names a sign-in (TabTitle.ts); a lower-case name.
-export const isSignInHost = (hostname: string): boolean => {
-  const name = nameOf(hostname);
-  return name === LAZURIO_AUTH_HOST || name === GITHUB_HOST;
-};
-
 // The domain itself or a name below it, never a look-alike such as `evil-lazurio.io`.
 const isUnder = (name: string, domain: string): boolean =>
   name === domain || name.endsWith(`.${domain}`);

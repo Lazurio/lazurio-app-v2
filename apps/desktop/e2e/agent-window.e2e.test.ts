@@ -131,7 +131,7 @@ describe.each([
 
   it("says nothing and opens no window while no agent works", async () => {
     const strip = await localPage(app, "view=tabs");
-    await strip.locator("[data-tab]").first().waitFor();
+    await strip.locator('[data-action="tab-reload"]').waitFor();
     assert.strictEqual(await strip.locator("[data-strip-label]").count(), 0);
     const windows = await app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows().length);
     assert.strictEqual(windows, 1);

@@ -2,6 +2,8 @@
 // waiting for Auth; the refresh token waits sealed for its revocation, so a quit right after the
 // sign-out still revokes it: the next start is signed out and sends it once Auth answers. A fake
 // Lazurio Auth on the loopback signs the person in, as signed-out-networks.e2e.test.ts does.
+// @effect-diagnostics-next-line nodeBuiltinImport:off - A failure lists the app's processes.
+import * as NodeChildProcess from "node:child_process";
 // @effect-diagnostics-next-line nodeBuiltinImport:off - The test reads the app's data on disk.
 import * as NodeFS from "node:fs";
 // @effect-diagnostics-next-line nodeBuiltinImport:off - A plain HTTP server plays Lazurio Auth.
@@ -205,10 +207,42 @@ afterAll(async () => {
 // The step the test is at: a failure, such as a timeout, names it with the app's last lines, which
 // carry no token, so a failure in CI says which wait did not end.
 let step = "";
+// A close that never ends (#26: "quitting after the sign-in", seen in CI only among other files)
+// prints neither "quit-held" nor "ends": it also needs whether the app's process still runs and
+// which processes are left, Electron's and the helpers'. `ps` is missing on Windows, so it lists
+// nothing there.
+const processState = () => {
+  const listed = NodeChildProcess.spawnSync("ps", ["-eo", "pid,ppid,stat,etime,args"], {
+    encoding: "utf8",
+  });
+  const rows = (listed.stdout ?? "")
+    .split("\n")
+    .map((line) => ({ line, ids: /^\s*(\d+)\s+(\d+)/u.exec(line) }))
+    .filter((row) => row.ids !== null);
+  // The app's process and everything below it: Electron's own processes and the helpers.
+  const family = new Set([String(child?.pid)]);
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const row of rows) {
+      if (family.has(row.ids?.[2] ?? "") && !family.has(row.ids?.[1] ?? "")) {
+        family.add(row.ids?.[1] ?? "");
+        grew = true;
+      }
+    }
+  }
+  const tree = rows
+    .filter((row) => family.has(row.ids?.[1] ?? ""))
+    .map((row) => row.line)
+    .join("\n");
+  return [
+    `app process ${child?.pid}: exitCode ${child?.exitCode}, signal ${child?.signalCode}`,
+    `its processes:\n${tree || "(none, or not listed)"}`,
+  ].join("\n");
+};
 afterEach((context) => {
   if (context.task.result?.state !== "fail") return;
   const last = output.join("").split("\n").slice(-60).join("\n");
-  process.stderr.write(`sign-out-unanswered stopped at: ${step}\n${last}\n`);
+  process.stderr.write(`sign-out-unanswered stopped at: ${step}\n${processState()}\n${last}\n`);
 });
 
 describe("Lazurio App GEN4's sign-out while Lazurio Auth does not answer", () => {

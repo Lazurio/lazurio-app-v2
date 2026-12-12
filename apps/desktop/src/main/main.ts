@@ -18,6 +18,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Schedule from "effect/Schedule";
+import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
@@ -50,7 +51,11 @@ import * as DevicePanel from "./DevicePanel.ts";
 import * as DeviceService from "./DeviceService.ts";
 import * as DeviceSwitches from "./DeviceSwitches.ts";
 import * as ElectronUpdater from "./ElectronUpdater.ts";
+import * as EnvironmentFrame from "./EnvironmentFrame.ts";
+import * as EnvironmentShortcut from "./EnvironmentShortcut.ts";
+import * as EnvironmentSwitcher from "./EnvironmentSwitcher.ts";
 import * as Hardening from "./Hardening.ts";
+import * as ShellBridge from "./ShellBridge.ts";
 import { withAppToken } from "./UserAgent.ts";
 import * as KeystoreCheck from "./KeystoreCheck.ts";
 import * as Helpers from "./Helpers.ts";
@@ -65,12 +70,15 @@ import * as MacSelfUpdate from "./MacSelfUpdate.ts";
 import * as MainWindow from "./MainWindow.ts";
 import * as NativeChatCatalog from "./NativeChatCatalog.ts";
 import * as NativeChatPanel from "./NativeChatPanel.ts";
+import * as NativeChatRelay from "./NativeChatRelay.ts";
 import * as NativeChatSession from "./NativeChatSession.ts";
 import * as NativeChatTransport from "./NativeChatTransport.ts";
 import * as NativeChatView from "./NativeChatView.ts";
+import { environmentOriginOf } from "./Navigation.ts";
 import * as NetworkDirectory from "./NetworkDirectory.ts";
-import type * as Tabs from "./Tabs.ts";
+import * as PanelSessions from "./PanelSessions.ts";
 import * as NodeKeys from "./NodeKeys.ts";
+import * as RemotePageWatch from "./RemotePageWatch.ts";
 import * as RemoteUrl from "./RemoteUrl.ts";
 import * as ShellNames from "./ShellNames.ts";
 import * as SignInAddress from "./SignInAddress.ts";
@@ -95,6 +103,16 @@ import * as MacLoginItem from "./MacLoginItem.ts";
 LocalScheme.registerPrivilegesSync();
 Electron.app.enableSandbox();
 
+const decodeChatBundleLock = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(
+    Schema.Struct({
+      inlineScriptHashes: Schema.Array(
+        Schema.String.check(Schema.isPattern(/^sha256-[A-Za-z0-9+/]+={0,2}$/u)),
+      ).check(Schema.isMinLength(1)),
+    }),
+  ),
+);
+
 // The app's sign-in opens in the system's browser (AuthClient, RFC 8252).
 // The app's sign-in keeps waiting when the browser does not open; the person copies the address.
 const openInSystemBrowser = BrowserOpen.openOrOffer(
@@ -112,6 +130,11 @@ const systemNotice = (body: string) =>
 
 // End-to-end tests only, and never in a packaged app: a remote page to load, and an observer
 // that records instead of opening the system's browser.
+// The tests' Environment records for Native Chat, which testHooks reads behind its gate.
+const decodeTestRecords = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Array(Schema.Unknown)),
+);
+
 const testHooks = Effect.gen(function* () {
   const enabled =
     !Electron.app.isPackaged &&
@@ -137,7 +160,7 @@ const testHooks = Effect.gen(function* () {
       macPermissions: Option.none<MacPermissions.PermissionSystem>(),
       downloads: Option.none<string>(),
       revealFile: undefined,
-      nativeChatEnvironments: [] as ReadonlyArray<string>,
+      nativeChatEnvironments: [] as ReadonlyArray<unknown>,
       // The app's own restart (restartOnce); a test reads a line instead of a new process.
       restartApp: (args: ReadonlyArray<string>) => restartOnce(args),
       signInOffered: undefined as ((address: string) => void) | undefined,
@@ -152,13 +175,11 @@ const testHooks = Effect.gen(function* () {
   const nativeChatEnvironmentsRaw = yield* Config.option(
     Config.String("LAZURIO_APP_E2E_NATIVE_CHAT_ENVIRONMENTS"),
   );
+  // The tests' Environment records, as Auth's read would answer them (a JSON array).
   const nativeChatEnvironments = Option.match(nativeChatEnvironmentsRaw, {
-    onNone: () => [] as ReadonlyArray<string>,
+    onNone: () => [] as ReadonlyArray<unknown>,
     onSome: (value) =>
-      value
-        .split(",")
-        .map((entry) => entry.trim())
-        .filter((entry) => entry !== ""),
+      Option.getOrElse(decodeTestRecords(value), () => [] as ReadonlyArray<unknown>),
   });
   // A folder a download goes into without the Save dialog, which a test cannot click.
   const downloads = yield* Config.option(Config.String("LAZURIO_APP_E2E_DOWNLOADS"));
@@ -743,8 +764,9 @@ const program = Effect.gen(function* () {
   let statusShown = Lifecycle.showsStatus(process.argv);
   let statusFullWidth = false;
   let windowControls = Option.none<MainWindow.MainWindowControls>();
-  // How the window's page last ended, for Copy status (MainWindow.pageOutcome).
+  // How the main window's page and the unified right panel's page each last ended (Copy status).
   let page: PageOutcome = { outcome: "none" };
+  let panelPageOutcome: PageOutcome = { outcome: "none" };
   let refreshMenu = () => {};
   // Set once Agent Desktop's controls exist; until then no agent can work.
   let agentWorksNow = () => false;
@@ -887,6 +909,56 @@ const program = Effect.gen(function* () {
     Electron.app.getVersion(),
   );
   yield* Hardening.guardAllWebContents(hooks.observer);
+  // Native Chat's catalog, once Native Chat starts below.
+  let chatCatalog = Option.none<NativeChatCatalog.NativeChatCatalog>();
+  let chatRelay = Option.none<NativeChatRelay.NativeChatRelay>();
+  // The jump to an Environment (EnvironmentShortcut.ts), with Native Chat: it picks Chat's
+  // Environment from its catalog, and the unified window's top bar draws it (ShellBridge.ts).
+  let environmentSwitcher = Option.none<EnvironmentSwitcher.EnvironmentSwitcher>();
+  // The switcher's Environments, from Native Chat's catalog once it starts.
+  const switcherEnvironments = (): ReadonlyArray<EnvironmentSwitcher.SwitcherEnvironment> =>
+    Option.match(chatCatalog, {
+      onNone: () => [],
+      onSome: (catalog) =>
+        catalog.listAvailable().flatMap((choice) =>
+          Option.toArray(
+            Option.map(catalog.kindOf(choice.environmentId), (kind) => ({
+              ...choice,
+              kind,
+              access: Option.getOrElse(
+                catalog.accessOfEnvironment(choice.environmentId),
+                () => "service" as const,
+              ),
+            })),
+          ),
+        ),
+    });
+  // The 0248 frame around the Environment shown: the switcher's choice, else the catalog's first.
+  const shownFrame = (switcher: EnvironmentSwitcher.EnvironmentSwitcher) =>
+    Effect.map(switcher.state, (state) => {
+      const environments = switcherEnvironments();
+      const shown = Option.match(state.current, {
+        onNone: () => environments[0],
+        onSome: (id) => environments.find((each) => each.environmentId === id),
+      });
+      return EnvironmentFrame.frameOf(shown);
+    });
+  if (nativeChatEnabled) {
+    const switcher = yield* EnvironmentSwitcher.make(switcherEnvironments);
+    environmentSwitcher = Option.some(switcher);
+    const run = Effect.runForkWith(yield* Effect.context<never>());
+    yield* EnvironmentShortcut.catchSwitcherShortcut(
+      (yield* HostProcess.Platform) === "darwin",
+      () =>
+        run(
+          switcher.toggle.pipe(
+            Effect.flatMap((dialog) =>
+              Effect.logInfo(`Environment switcher ${dialog === "Open" ? "opened" : "closed"}`),
+            ),
+          ),
+        ),
+    );
+  }
   yield* Hardening.hardenSession(Electron.session.defaultSession);
   yield* LocalScheme.serve(path.join(appPath, "dist-ui"), { fixtures: hooks.fixtures });
 
@@ -979,9 +1051,36 @@ const program = Effect.gen(function* () {
               keystore,
               path: keyFile,
               allowWithoutKeystore: !Electron.app.isPackaged,
-            }).pipe(Effect.provideService(FileSystem.FileSystem, fileSystem)),
+            }).pipe(
+              Effect.provideService(FileSystem.FileSystem, fileSystem),
+              Effect.provideService(Path.Path, path),
+            ),
         })
       : Tailnet.noTailnets;
+  // The right panel's sessions (PanelSessions), off by default: with its own flag, or with Native
+  // Chat's, whose unified window shows the panel (round 6).
+  const rightPanelEnabled = yield* Config.Boolean(PanelSessions.RIGHT_PANEL_FLAG_ENV).pipe(
+    Config.withDefault(false),
+  );
+  const panelSessions =
+    rightPanelEnabled || nativeChatEnabled
+      ? Option.some(
+          yield* PanelSessions.make({
+            fromPartition: (partition) => Electron.session.fromPartition(partition),
+            harden: (session) => Hardening.hardenSession(session),
+            route: tailnets.routeSession,
+            signInKey: auth.sessionId.pipe(
+              Effect.flatMap(
+                Option.match({
+                  onNone: () => Effect.succeedNone,
+                  onSome: (id) => Effect.asSome(PanelSessions.signInKeyOf(id)),
+                }),
+              ),
+            ),
+            partitionsDirectory: path.join(Electron.app.getPath("userData"), "Partitions"),
+          }),
+        )
+      : Option.none<PanelSessions.PanelSessions>();
   // Agent Desktop (docs/adr/0006): the Device helper of the helpers list, if this build has it.
   // Its service reads the helper outside the helpers' scope, so the helper's last message after
   // Shutdown reaches the updater; without the helper the computer is always idle.
@@ -1089,7 +1188,9 @@ const program = Effect.gen(function* () {
   );
   const signOutApp = Effect.suspend(() => {
     signingOut = true;
-    return restartGate.hold.pipe(Effect.andThen(switches.signOut));
+    return restartGate.hold.pipe(
+      Effect.andThen(PanelSessions.signOutClearing(switches.signOut, panelSessions)),
+    );
   }).pipe(
     Effect.ensuring(
       Effect.suspend(() => {
@@ -1320,7 +1421,7 @@ const program = Effect.gen(function* () {
   let networksProblem: NetworksProblem | null = null;
   let networksByControlServer: ReadonlyArray<string> = [];
   let networksSkipped: ReadonlyArray<string> = [];
-  const status = (): AppStatus => ({
+  const status = (senderId?: number): AppStatus => ({
     appVersion: Electron.app.getVersion(),
     generation: "GEN4",
     helpers: helpers.map((helper) => helper.status),
@@ -1339,19 +1440,24 @@ const program = Effect.gen(function* () {
     signInCopyable: Option.isSome(signInAddress.current()),
     updates: updates.current(),
     updateWaits,
-    page,
+    page:
+      senderId !== undefined &&
+      Option.isSome(nativeChatPanel) &&
+      nativeChatPanel.value.ownsLocalSender(senderId)
+        ? panelPageOutcome
+        : page,
     ...(statusFullWidth ? { statusFullWidth: true } : {}),
   });
   // Every change of status goes to every local window, from before the first window exists. A
   // window reads the status after subscribing to these messages, so no change falls between.
   let labelShown = false;
   const broadcastStatus = () => {
-    const current = status();
+    const mainStatus = status();
     for (const contents of Hardening.localViews()) {
-      contents.send(STATUS_CHANGED_CHANNEL, current);
+      contents.send(STATUS_CHANGED_CHANNEL, status(contents.id));
     }
     // Without a page the strip takes height only while its label says something.
-    if ((stripLabelOf(null, current) !== "none") !== labelShown) {
+    if ((stripLabelOf(null, mainStatus) !== "none") !== labelShown) {
       labelShown = !labelShown;
       if (Option.isSome(windowControls)) windowControls.value.relayout();
     }
@@ -1514,31 +1620,78 @@ const program = Effect.gen(function* () {
   // Only the app's local windows see Agent Desktop's state and may press Stop (DeviceIpc.ts).
   yield* DeviceIpc.serve(deviceControls);
   // Feature-flagged Native Chat (default off): only when LAZURIO_APP_NATIVE_CHAT=true does the app
-  // harden persist:lazurio-chat, build the known-Environments catalog, start the session manager,
-  // register the 5 IPC channels, and open the isolated Native Chat panel. Without the flag, zero
-  // partition/IPC/UI side effects occur.
-  let chatCatalog = Option.none<NativeChatCatalog.NativeChatCatalog>();
+  // harden persist:lazurio-chat, serve the pinned Chat bundle, build the known-Environments
+  // catalog, start the session manager, and open the isolated Native Chat panel. Without the flag,
+  // zero partition/IPC/UI side effects occur.
+  const pageServices = yield* Effect.context<never>();
   const chatCatalogNamedOrigins = new Set<string>();
-  if (nativeChatEnabled) {
-    const chatSession = yield* NativeChatView.hardenChatSession();
-    yield* LocalScheme.serve(path.join(appPath, "dist-ui"), {
-      fixtures: hooks.fixtures,
-      session: chatSession,
+  const onRemotePageShown = (url: string, session: Electron.Session, source: "main" | "panel") => {
+    frontPage = RemotePageWatch.routePageShown({
+      source,
+      url,
+      frontPage,
+      entersOverview: NetworkDirectory.entersOverview,
+      onShellNames: () => {
+        if (Option.isNone(chatCatalog)) return;
+        const catalog = chatCatalog.value;
+        // A visited Launchpad only names an Environment Auth already listed; it adds none.
+        const launchpadOrigin = environmentOriginOf(url);
+        if (
+          launchpadOrigin !== undefined &&
+          catalog.knowsLaunchpad(launchpadOrigin) &&
+          !chatCatalogNamedOrigins.has(launchpadOrigin)
+        ) {
+          chatCatalogNamedOrigins.add(launchpadOrigin);
+          Effect.runForkWith(pageServices)(
+            ShellNames.read(launchpadOrigin, (fetchUrl, init) =>
+              session.fetch(fetchUrl, init),
+            ).pipe(
+              Effect.tap((names) =>
+                Option.isSome(names)
+                  ? Effect.sync(() => {
+                      catalog.updateNames(launchpadOrigin, names.value);
+                      if (Option.isSome(chatRelay)) {
+                        chatRelay.value.notifyEnvironmentsChanged();
+                      }
+                    })
+                  : Effect.void,
+              ),
+            ),
+          );
+        }
+      },
+      onDevicePageShown: (shown) => switches.pageShown(shown),
+      onOverviewEntered: () => {
+        Queue.offerUnsafe(overviewEntered, undefined);
+      },
     });
-    const catalogSeeds: Array<NativeChatCatalog.CatalogSeed> = [
-      ...deviceEnvironments.origins().map((origin) => ({
-        origin,
-        names: deviceEnvironments.names(origin),
-      })),
-      ...joining.tailnets.flatMap((tailnet) =>
-        tailnet.domains.flatMap((domain) => {
-          const origin = NativeChatCatalog.launchpadOriginFromPersonalDomain(domain);
-          return origin === undefined ? [] : [{ origin }];
-        }),
-      ),
-      ...hooks.nativeChatEnvironments.map((origin) => ({ origin })),
-    ];
-    const catalog = NativeChatCatalog.makeCatalog(catalogSeeds);
+  };
+  const onMainPageOutcome = (outcome: PageOutcome) => {
+    page = outcome;
+    broadcastStatus();
+  };
+  const onPanelPageOutcome = (outcome: PageOutcome) => {
+    panelPageOutcome = outcome;
+    broadcastStatus();
+  };
+  const servedByTailnet = (address: string): boolean => {
+    const url = URL.parse(address);
+    return url !== null && Option.isSome(tailnets.proxyFor(url.hostname));
+  };
+  const servingTailnet = (address: string): string | undefined =>
+    Tailnet.servingTailnet(joining.tailnets, address);
+  const isNetworkMissing = (): boolean => joining.networkMissing || networksWaitForSignIn;
+  if (nativeChatEnabled) {
+    const chatBundleLockText = yield* fileSystem.readFileString(
+      path.join(appPath, "chat-bundle.lock"),
+    );
+    const chatBundleLock = yield* decodeChatBundleLock(chatBundleLockText);
+    const chatSession = yield* NativeChatView.hardenChatSession();
+    // Only Lazurio Auth's records (NativeChatCatalog), and the tests' own records.
+    const catalog = NativeChatCatalog.makeCatalog(
+      [...NativeChatCatalog.noEnvironments.views(), ...hooks.nativeChatEnvironments],
+      (origin) => deviceEnvironments.names(origin),
+    );
     chatCatalog = Option.some(catalog);
     const chatTransport = NativeChatTransport.makeTransport({ proxyFor: tailnets.proxyFor });
     const chatManager = yield* NativeChatSession.make({
@@ -1548,18 +1701,145 @@ const program = Effect.gen(function* () {
       storageDir: path.join(Electron.app.getPath("userData"), "native-chat"),
       allowWithoutKeystore: !Electron.app.isPackaged,
     });
-    const chatBridge = yield* NativeChatView.serveNativeChatBridge({
-      session: chatManager,
+    const nativeChatText = messages[localeOf(Electron.app.getLocale())].nativeChat;
+    const relay = yield* NativeChatRelay.serveNativeChatRelay({
       catalog,
+      session: chatManager,
+      transport: chatTransport,
+      clockSkewMessage: nativeChatText.clockSkew,
+      retryLabel: nativeChatText.retry,
+      openExternal: (url) =>
+        Electron.shell.openExternal(url).then(
+          () => true,
+          () => false,
+        ),
+    });
+    chatRelay = Option.some(relay);
+    yield* LocalScheme.serveChatBundle(path.join(appPath, "dist-chat"), {
+      session: chatSession,
+      inlineScriptHashes: chatBundleLock.inlineScriptHashes,
+      fixtures: hooks.fixtures,
+      proxyEnvironmentRequest: relay.handleEnvironmentHttpRequest,
+    });
+    // The unified window's top bar and the main process: switcher, right panel, and status bubble.
+    const shellBridge = yield* Option.match(environmentSwitcher, {
+      onNone: () => Effect.succeedNone,
+      onSome: (switcher) =>
+        Effect.asSome(
+          ShellBridge.serve({
+            switcher,
+            frame: shownFrame(switcher),
+            panelOpen: () =>
+              Option.match(nativeChatPanel, {
+                onNone: () => false,
+                onSome: (panel) => panel.panelOpen(),
+              }),
+            togglePanel: () => Option.map(nativeChatPanel, (panel) => panel.togglePanel()),
+            bubbleRoom: (senderId) =>
+              Option.match(nativeChatPanel, {
+                onNone: () => undefined,
+                onSome: (panel) => panel.bubbleRoom(senderId),
+              }),
+            onBubble: (senderId, height) => {
+              if (Option.isSome(nativeChatPanel)) nativeChatPanel.value.setBubble(senderId, height);
+            },
+          }),
+        ),
     });
     nativeChatPanel = Option.some(
       yield* NativeChatPanel.make({
         preloadPath: path.join(appPath, "dist-electron", "chat-preload.cjs"),
-        title: messages[localeOf(Electron.app.getLocale())].nativeChat.title,
+        shellPreloadPath: path.join(appPath, "dist-electron", "preload.cjs"),
+        title: nativeChatText.title,
         parent: () => mainWindow,
-        bridge: chatBridge,
+        relay,
+        // The Launchpad of the chosen/first Environment; Overview never loads in the right panel.
+        panelPage: () =>
+          Effect.runPromiseWith(panelServices)(
+            Effect.gen(function* () {
+              const picked = yield* Option.match(environmentSwitcher, {
+                onNone: () => Effect.succeedNone,
+                onSome: (switcher) => Effect.map(switcher.state, (state) => state.current),
+              });
+              const environmentId = Option.orElse(picked, () =>
+                Option.map(
+                  Option.fromUndefinedOr(catalog.listAvailable()[0]),
+                  (first) => first.environmentId,
+                ),
+              );
+              if (Option.isSome(environmentId) && Option.isSome(panelSessions)) {
+                const address = catalog.launchpadOf(environmentId.value);
+                if (Option.isSome(address)) {
+                  const session = yield* panelSessions.value.sessionFor({
+                    environmentId: environmentId.value,
+                    access: Option.getOrElse(
+                      catalog.accessOfEnvironment(environmentId.value),
+                      () => "service" as const,
+                    ),
+                  });
+                  return Option.some({
+                    session,
+                    address: `${address.value}/`,
+                    firstTarget: "environment" as const,
+                  });
+                }
+              }
+              return Option.none();
+            }),
+          ),
+        topbarCreated: (contents) =>
+          Option.map(shellBridge, (bridge) => bridge.registerTopbar(contents)),
+        panelChanged: () => Option.map(shellBridge, (bridge) => bridge.changed()),
+        panelFailed: (cause) =>
+          Effect.runForkWith(panelServices)(
+            Effect.logWarning("The right panel's page could not be had", { cause: String(cause) }),
+          ),
+        whenReachable: tailnets.whenReachable,
+        servedByTailnet,
+        servingTailnet,
+        networkMissing: isNetworkMissing,
+        ...Option.match(hooks.navigationStallAfter, {
+          onNone: () => ({}),
+          onSome: (millis) => ({ navigationStallAfter: Duration.millis(millis) }),
+        }),
+        pageShown: (url, session) => onRemotePageShown(url, session, "panel"),
+        pageOutcome: onPanelPageOutcome,
+        historyChanged: () => refreshMenu(),
       }),
     );
+    // The window's 0248 frame and the right panel follow the Environment shown: the frame from the
+    // start and at each change, the panel (shown or opening, never the earlier one) at a new choice.
+    if (Option.isSome(environmentSwitcher)) {
+      const switcher = environmentSwitcher.value;
+      let chosen = Option.none<string>();
+      const follow = () =>
+        Effect.runForkWith(panelServices)(
+          Effect.all([shownFrame(switcher), switcher.state]).pipe(
+            Effect.map(([frame, state]) => {
+              Option.map(nativeChatPanel, (panel) => panel.setFrame(frame?.tone ?? null));
+              if (Option.getOrNull(state.current) === Option.getOrNull(chosen)) return;
+              chosen = state.current;
+              Option.map(nativeChatPanel, (panel) => panel.environmentChanged());
+            }),
+          ),
+        );
+      follow();
+      yield* Effect.acquireRelease(
+        Effect.sync(() => switcher.onChange(follow)),
+        (stop) => Effect.sync(stop),
+      );
+      // A Launchpad's names arriving rename the Environment shown: its frame's label and the top
+      // bar's switcher say them at once.
+      yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          catalog.onNamesChanged(() => {
+            follow();
+            Option.map(shellBridge, (bridge) => bridge.changed());
+          }),
+        ),
+        (stop) => Effect.sync(stop),
+      );
+    }
   }
   // The app ends only when it quits: Quit in the tray, Cmd+Q on a Mac, a session that ends, or
   // opening the window failing. Closing the window hides it (Lifecycle.closeStep), so the app and
@@ -1667,12 +1947,27 @@ const program = Effect.gen(function* () {
         : path.join(appPath, "build", "icon.png"),
       iconShown: hooks.trayIcon,
     });
+  } else {
+    yield* Tray.serveMenuBar({
+      text: text.tray,
+      show: showWindow,
+      stopAgent: () => Effect.runForkWith(services)(Effect.ignore(deviceControls.stop)),
+      agentWorking: () => workingAgent(deviceControls.current()) !== null,
+      changes: (listener) => deviceControls.subscribe(listener),
+      menuBuilt: hooks.trayMenu,
+      // Packaged under resources/icons (electron-builder.yml), in development from build/.
+      iconPath: Electron.app.isPackaged
+        ? path.join(process.resourcesPath, "icons", "trayTemplate.png")
+        : path.join(appPath, "build", "trayTemplate.png"),
+      iconShown: hooks.trayIcon,
+    });
   }
-  const tabKey = (key: Tabs.TabKey) => {
-    if (Option.isSome(windowControls)) windowControls.value.tabKey(key);
-  };
   // The window's menu in the app's language instead of Electron's English default (AppMenu.ts).
   refreshMenu = () => {
+    const unifiedActive =
+      Option.isSome(nativeChatPanel) &&
+      nativeChatPanel.value.focused() &&
+      nativeChatPanel.value.panelOpen();
     menuReadyVersion = AppMenu.readyVersion(updates.current().state);
     Electron.Menu.setApplicationMenu(
       Electron.Menu.buildFromTemplate(
@@ -1681,30 +1976,43 @@ const program = Effect.gen(function* () {
           appName: APP_NAME,
           platform,
           statusShown,
-          ...(Option.isSome(windowControls)
-            ? windowControls.value.history()
-            : { canGoBack: false, canGoForward: false }),
-          tabsOpen: Option.isSome(windowControls) && windowControls.value.tabs().open,
+          ...(unifiedActive && Option.isSome(nativeChatPanel)
+            ? nativeChatPanel.value.history()
+            : Option.isSome(windowControls)
+              ? windowControls.value.history()
+              : { canGoBack: false, canGoForward: false }),
           readyVersion: menuReadyVersion,
           actions: {
             toggleStatus: () => setStatusShown(!statusShown),
             openAgentDesktop,
-            ...(nativeChatEnabled ? { openNativeChat } : {}),
+            ...(nativeChatEnabled
+              ? {
+                  openNativeChat,
+                  toggleRightPanel: () =>
+                    Option.map(nativeChatPanel, (panel) => panel.togglePanel()),
+                }
+              : {}),
             reloadPage: () => {
-              if (Option.isSome(windowControls)) windowControls.value.reloadPage();
+              if (unifiedActive && Option.isSome(nativeChatPanel)) {
+                nativeChatPanel.value.reloadPage();
+              } else if (Option.isSome(windowControls)) {
+                windowControls.value.reloadPage();
+              }
             },
             goBack: () => {
-              if (Option.isSome(windowControls)) windowControls.value.goBack();
+              if (unifiedActive && Option.isSome(nativeChatPanel)) {
+                nativeChatPanel.value.goBack();
+              } else if (Option.isSome(windowControls)) {
+                windowControls.value.goBack();
+              }
             },
             goForward: () => {
-              if (Option.isSome(windowControls)) windowControls.value.goForward();
+              if (unifiedActive && Option.isSome(nativeChatPanel)) {
+                nativeChatPanel.value.goForward();
+              } else if (Option.isSome(windowControls)) {
+                windowControls.value.goForward();
+              }
             },
-            newTab: () => tabKey({ _tag: "New" }),
-            closeTab: () => tabKey({ _tag: "Close" }),
-            nextTab: () => tabKey({ _tag: "Step", by: 1 }),
-            previousTab: () => tabKey({ _tag: "Step", by: -1 }),
-            moveTabLeft: () => tabKey({ _tag: "Move", by: -1 }),
-            moveTabRight: () => tabKey({ _tag: "Move", by: 1 }),
             about: () => {
               void Electron.dialog.showMessageBox({
                 type: "info",
@@ -1725,16 +2033,17 @@ const program = Effect.gen(function* () {
   refreshMenu();
   yield* WindowIpc.serve({
     setStatusShown,
-    statusText: Effect.map(DateTime.now, (now) =>
-      statusText({
-        appName: APP_NAME,
-        platform,
-        logFile: logFileShown,
-        status: status(),
-        device: deviceControls.current(),
-        at: DateTime.formatIso(now),
-      }),
-    ),
+    statusText: (senderId) =>
+      Effect.map(DateTime.now, (now) =>
+        statusText({
+          appName: APP_NAME,
+          platform,
+          logFile: logFileShown,
+          status: status(senderId),
+          device: deviceControls.current(),
+          at: DateTime.formatIso(now),
+        }),
+      ),
     signInAddress: tailnets.signInAddress,
     // Only addresses the app kept, each on its own tailnet's control server (Tailnet.isSafeLoginUrl).
     openSignIn: (tailnet) =>
@@ -1767,12 +2076,22 @@ const program = Effect.gen(function* () {
         await Electron.dialog.showMessageBox(mainWindow.value, options);
       } else await Electron.dialog.showMessageBox(options);
     }),
-    retryPage: Effect.promise(() =>
-      Option.isSome(windowControls) ? windowControls.value.retryPage() : Promise.resolve(),
-    ),
-    firstPage: Effect.promise(() =>
-      Option.isSome(windowControls) ? windowControls.value.firstPage() : Promise.resolve(),
-    ),
+    retryPage: (senderId) =>
+      Effect.promise(() =>
+        Option.isSome(nativeChatPanel) && nativeChatPanel.value.ownsWaitingSender(senderId)
+          ? nativeChatPanel.value.retryPage()
+          : Option.isSome(windowControls)
+            ? windowControls.value.retryPage()
+            : Promise.resolve(),
+      ),
+    firstPage: (senderId) =>
+      Effect.promise(() =>
+        Option.isSome(nativeChatPanel) && nativeChatPanel.value.ownsWaitingSender(senderId)
+          ? nativeChatPanel.value.firstPage()
+          : Option.isSome(windowControls)
+            ? windowControls.value.firstPage()
+            : Promise.resolve(),
+      ),
   });
   // An agent holds the computer, or may (the helper was lost and nothing confirmed that its work
   // ended): the window stays in view, with the strip's label and Stop (docs/adr/0006).
@@ -1840,47 +2159,12 @@ const program = Effect.gen(function* () {
       }),
       whenReachable: tailnets.whenReachable,
       historyChanged: () => refreshMenu(),
-      pageShown: (url) => {
-        switches.pageShown(url);
-        if (Option.isSome(chatCatalog)) {
-          const catalog = chatCatalog.value;
-          const derived = NativeChatCatalog.targetFromLaunchpadOrigin(url);
-          if (derived !== undefined) {
-            catalog.observeUrl(
-              derived.launchpadOrigin,
-              deviceEnvironments.names(derived.launchpadOrigin),
-            );
-            if (!chatCatalogNamedOrigins.has(derived.launchpadOrigin)) {
-              chatCatalogNamedOrigins.add(derived.launchpadOrigin);
-              Effect.runForkWith(services)(
-                ShellNames.read(derived.launchpadOrigin, (fetchUrl, init) =>
-                  Electron.session.fromPartition(MainWindow.REMOTE_PARTITION).fetch(fetchUrl, init),
-                ).pipe(
-                  Effect.tap((names) =>
-                    Option.isSome(names)
-                      ? Effect.sync(() => catalog.updateNames(derived.launchpadOrigin, names.value))
-                      : Effect.void,
-                  ),
-                ),
-              );
-            }
-          }
-        }
-        if (NetworkDirectory.entersOverview(frontPage, url)) {
-          Queue.offerUnsafe(overviewEntered, undefined);
-        }
-        frontPage = url;
-      },
-      pageOutcome: (outcome) => {
-        page = outcome;
-        broadcastStatus();
-      },
-      networkMissing: () => joining.networkMissing || networksWaitForSignIn,
-      servingTailnet: (address) => Tailnet.servingTailnet(joining.tailnets, address),
-      servedByTailnet: (address) => {
-        const url = URL.parse(address);
-        return url !== null && Option.isSome(tailnets.proxyFor(url.hostname));
-      },
+      pageShown: (url) =>
+        onRemotePageShown(url, Electron.session.fromPartition(MainWindow.REMOTE_PARTITION), "main"),
+      pageOutcome: onMainPageOutcome,
+      networkMissing: isNetworkMissing,
+      servingTailnet,
+      servedByTailnet,
       created: (window) => {
         mainWindow = Option.some(window);
         window.once("show", () => {

@@ -19,12 +19,13 @@ export function Bubble({
   place,
   toggle,
   name,
+  onBubble,
   onClose,
   children,
 }: {
   readonly title: string;
   readonly closeLabel: string;
-  // The height under the strip (TabsView.bubbleRoom): the bubble scrolls within what is left of it.
+  // The height under the strip (TabsView.bubbleRoom or ShellView.bubbleRoom).
   readonly room: number | undefined;
   // At the strip's end, or from a point at the left (a tab's left edge).
   readonly place: { readonly end: true } | { readonly left: number };
@@ -32,6 +33,8 @@ export function Bubble({
   // Another button that toggles it too names it in data-bubble-toggle.
   readonly toggle: string;
   readonly name: string;
+  // Reports the bubble's needed height over the page; defaults to the legacy tab strip channel.
+  readonly onBubble?: ((height: number) => void) | undefined;
   readonly onClose: () => void;
   readonly children: ReactNode;
 }) {
@@ -41,9 +44,13 @@ export function Bubble({
   useLayoutEffect(() => {
     const element = bubble.current;
     if (element === null) return;
+    const send = (height: number) => {
+      if (onBubble !== undefined) onBubble(height);
+      else void window.lazurio.tabs.command({ _tag: "Bubble", height });
+    };
     const report = () => {
       const height = Math.ceil(element.getBoundingClientRect().bottom) - STRIP_HEIGHT + SHADOW;
-      void window.lazurio.tabs.command({ _tag: "Bubble", height });
+      send(height);
     };
     report();
     const observer = new ResizeObserver(report);
@@ -51,9 +58,9 @@ export function Bubble({
     element.focus();
     return () => {
       observer.disconnect();
-      void window.lazurio.tabs.command({ _tag: "Bubble", height: 0 });
+      send(0);
     };
-  }, []);
+  }, [onBubble]);
   useEffect(() => {
     const away = (event: PointerEvent) => {
       const target = event.target;

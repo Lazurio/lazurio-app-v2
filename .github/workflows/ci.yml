@@ -110,6 +110,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @lazurio/app-desktop ensure:electron
       - run: pnpm build:helpers
+      - run: pnpm build:chat-bundle
       - run: pnpm --filter @lazurio/app-desktop build
       - name: Operating system sandbox for Electron
         run: |
@@ -124,3 +125,4 @@ jobs:
       - run: pnpm build:helpers --release
       - run: pnpm --filter @lazurio/app-desktop package:dir
       - run: pnpm --filter @lazurio/app-desktop check:fuses
+      - run: pnpm --filter @lazurio/app-desktop check:packaged-chat

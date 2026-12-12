@@ -72,19 +72,19 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/plan-release.ts
 
-  # Fails closed before anything names the Environment: GitHub would create a missing one without
-  # protection.
+  # Fails closed before anything names an Environment: GitHub would create a missing one without
+  # protection. On every release run it checks the Environment the build names, and where the run
+  # publishes also the channel's release Environment (#29). A run with publishing off thus builds
+  # nothing until the Owner has set up the build's Environment.
   guard:
     needs: plan
-    # Only where the release job runs: a manual nightly with publishing off builds everything and
-    # publishes nothing, so it needs no Environment.
-    if: >-
-      needs.plan.outputs.release == 'true' &&
-      (needs.plan.outputs.channel == 'stable' || vars.LAZURIO_APP_NIGHTLY_PUBLISH == 'true')
+    if: needs.plan.outputs.release == 'true'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
       actions: read
+    outputs:
+      build-environment: ${{ steps.check.outputs.build-environment }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
@@ -93,22 +93,57 @@ jobs:
           node-version-file: .node-version
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - env:
+      - id: check
+        env:
           RELEASE_CHANNEL: ${{ needs.plan.outputs.channel }}
+          # The signing identities live in lazurio-app-signing, open only to main and the v* tags
+          # (docs/signing.md). The variable LAZURIO_APP_SIGNED_CHANNELS says which channels sign; a
+          # build of another channel takes lazurio-app-unsigned, which holds nothing.
+          RELEASE_BUILD_ENVIRONMENT: >-
+            ${{ contains(format(' {0} ', vars.LAZURIO_APP_SIGNED_CHANNELS || 'nightly stable'),
+            format(' {0} ', needs.plan.outputs.channel)) && 'lazurio-app-signing' || 'lazurio-app-unsigned' }}
+          RELEASE_PUBLISH: >-
+            ${{ needs.plan.outputs.channel == 'stable' || vars.LAZURIO_APP_NIGHTLY_PUBLISH == 'true' }}
           # Matěj (immakermatty) approves every stable release until he says otherwise (ADR 0005).
           RELEASE_STABLE_APPROVER_ID: "16311043"
           GITHUB_TOKEN: ${{ github.token }}
-        run: node scripts/check-release-environment.ts
+        run: |
+          node scripts/check-release-environment.ts
+          echo "build-environment=$RELEASE_BUILD_ENVIRONMENT" >> "$GITHUB_OUTPUT"
 
   # The update test from N to N+1 on Windows and Linux, and the Mac's launch (docs/adr/0005, point 9),
   # of the run's own commit, which is the one the release ships.
   trial:
-    needs: plan
+    needs: [plan, guard]
     if: needs.plan.outputs.release == 'true'
     uses: ./.github/workflows/desktop-update-trial.yml
 
+  # Builds and verifies the platform-independent Lazurio Chat web bundle once from the pinned
+  # Lazurio/t3code commit (apps/desktop/chat-bundle.lock), so every release target packages the
+  # exact verified dist-chat bytes inside app.asar.
+  chat-bundle:
+    needs: [plan, guard]
+    if: needs.plan.outputs.release == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build:chat-bundle
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: release-chat-bundle
+          path: apps/desktop/dist-chat
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+
   build:
-    needs: [plan, trial]
+    needs: [plan, guard, trial, chat-bundle]
     if: needs.plan.outputs.release == 'true'
     strategy:
       fail-fast: true
@@ -124,13 +159,10 @@ jobs:
             os: macos-15-intel
             targets: --mac dmg zip --x64
     runs-on: ${{ matrix.os }}
-    # The signing identities live in lazurio-app-signing, open only to main and the v* tags
-    # (docs/signing.md). The variable LAZURIO_APP_SIGNED_CHANNELS says which channels sign; a build
-    # of another channel takes lazurio-app-unsigned, which holds nothing. Without identities each
-    # build is what it was: Windows unsigned, the Mac ad hoc.
-    environment: >-
-      ${{ contains(format(' {0} ', vars.LAZURIO_APP_SIGNED_CHANNELS || 'nightly stable'),
-      format(' {0} ', needs.plan.outputs.channel)) && 'lazurio-app-signing' || 'lazurio-app-unsigned' }}
+    # The Environment guard chose and checked: lazurio-app-signing for a channel that signs,
+    # lazurio-app-unsigned, which holds nothing, otherwise. Without identities each build is what it
+    # was: Windows unsigned, the Mac ad hoc.
+    environment: ${{ needs.guard.outputs.build-environment }}
     # Each build attests what it built, from the run's own commit; the token also signs in to Azure.
     permissions:
       contents: read
@@ -163,13 +195,21 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: pnpm build:helpers --release --app-version "$VERSION"
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: release-chat-bundle
+          path: apps/desktop/dist-chat
+      - run: pnpm verify:chat-bundle
       - run: pnpm --filter @lazurio/app-desktop build
       # Signs only with a complete set of a system's names; a partial set, as while someone enters
-      # them one by one, builds as before and says what is missing, so no run fails on it.
+      # them one by one, builds as before and says what is missing. On a Mac of a channel that
+      # LAZURIO_APP_SIGNED_CHANNELS names itself, a missing part of the Developer ID fails the run
+      # (scripts/mac-developer-id-required.sh); while the variable is unset, the Mac builds ad hoc.
       - name: Signing identities
         id: identities
         shell: bash
         env:
+          SIGNED_CHANNELS: ${{ vars.LAZURIO_APP_SIGNED_CHANNELS }}
           MAC_NAMES: >-
             CSC_LINK=${{ secrets.CSC_LINK != '' }}
             CSC_KEY_PASSWORD=${{ secrets.CSC_KEY_PASSWORD != '' }}
@@ -201,7 +241,11 @@ jobs:
             fi
           }
           case "${{ runner.os }}" in
-            macOS) complete mac "$MAC_NAMES"; echo "windows=false" >> "$GITHUB_OUTPUT" ;;
+            macOS)
+              complete mac "$MAC_NAMES"
+              echo "windows=false" >> "$GITHUB_OUTPUT"
+              scripts/mac-developer-id-required.sh
+              ;;
             Windows) complete windows "$WINDOWS_NAMES"; echo "mac=false" >> "$GITHUB_OUTPUT" ;;
             *) printf 'mac=false\nwindows=false\n' >> "$GITHUB_OUTPUT" ;;
           esac
@@ -217,9 +261,8 @@ jobs:
       # for a nightly too (#31): a nightly writes nightly*.yml, a stable latest*.yml. The feed is this
       # repository's GitHub Releases (electron-builder.yml).
       # Opens the Developer ID certificate before electron-builder does, so that a run says why it
-      # cannot sign. `security import` refuses a .p12 sealed the OpenSSL 3 way (AES-256, SHA-256)
-      # with the same words as a wrong password (#36, 2026-11-29); the certificate is therefore
-      # sealed again the legacy way under a password of this run, in RUNNER_TEMP only.
+      # cannot sign (missing, a wrong password, another team, expired), and seals it again for
+      # macOS in RUNNER_TEMP only (scripts/developer-id-certificate.sh, its test tries every case).
       - name: Developer ID certificate
         if: steps.identities.outputs.mac == 'true'
         shell: bash
@@ -227,44 +270,7 @@ jobs:
           CSC_LINK: ${{ secrets.CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
           APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
-        run: |
-          set -euo pipefail
-          openssl="$(brew --prefix openssl@3)/bin/openssl"
-          "$openssl" version | grep -q '^OpenSSL 3' || { echo "no OpenSSL 3 on this runner"; exit 1; }
-          umask 077
-          given="$RUNNER_TEMP/given.p12"
-          pem="$RUNNER_TEMP/given.pem"
-          trap 'rm -f "$given" "$pem"' EXIT
-          printf '%s' "$CSC_LINK" | tr -d ' \r\n' | "$openssl" base64 -d -A > "$given"
-          [[ -s "$given" ]] || { echo "::error::CSC_LINK is not a .p12 in base64"; exit 1; }
-          opens() { "$openssl" pkcs12 -in "$given" -passin env:PASS -noout "$@" 2>/dev/null; }
-          export PASS="$CSC_KEY_PASSWORD"
-          legacy=()
-          if opens; then :; elif opens -legacy; then legacy=(-legacy); else
-            PASS="$(printf '%s' "$CSC_KEY_PASSWORD" | tr -d '\r\n' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
-            if [[ "$PASS" != "$CSC_KEY_PASSWORD" ]] && { opens || opens -legacy; }; then
-              echo "::error::CSC_KEY_PASSWORD opens the certificate only without its spaces or line ends: enter the password again without them"
-            else
-              echo "::error::CSC_KEY_PASSWORD does not open the certificate in CSC_LINK: export the .p12 again and enter its password, or check that both secrets belong to the same export"
-            fi
-            exit 1
-          fi
-          subject="$("$openssl" pkcs12 -in "$given" -passin env:PASS -nokeys ${legacy[@]+"${legacy[@]}"} 2>/dev/null |
-            "$openssl" x509 -noout -subject -nameopt multiline,utf8)"
-          grep -q 'Developer ID Application' <<<"$subject" ||
-            { echo "::error::the certificate in CSC_LINK is not a Developer ID Application"; exit 1; }
-          grep -q "organizationalUnitName *= *$APPLE_TEAM_ID\$" <<<"$subject" ||
-            { echo "::error::the certificate belongs to another team than APPLE_TEAM_ID"; exit 1; }
-          echo "Developer ID Application of team $APPLE_TEAM_ID; the password opens it"
-          # The same key and certificate, sealed the way macOS imports, under a password of this run.
-          sealed_pass="$("$openssl" rand -hex 24)"
-          echo "::add-mask::$sealed_pass"
-          printf '%s' "$sealed_pass" > "$RUNNER_TEMP/developer-id.pass"
-          # pkcs12 -export reads its input twice, for the key and the certificate, so not a pipe.
-          "$openssl" pkcs12 -in "$given" -passin env:PASS -nodes ${legacy[@]+"${legacy[@]}"} > "$pem" 2>/dev/null
-          SEALED="$sealed_pass" "$openssl" pkcs12 -export -legacy -in "$pem" -passout env:SEALED \
-            -out "$RUNNER_TEMP/developer-id.p12"
-          chmod 600 "$RUNNER_TEMP/developer-id.p12" "$RUNNER_TEMP/developer-id.pass"
+        run: scripts/developer-id-certificate.sh "$(brew --prefix openssl@3)/bin/openssl" "$RUNNER_TEMP"
       # Signed and notarized on a Mac only with the Environment's Developer ID and notary key, ad hoc
       # otherwise; signed on Windows only once the Artifact Signing identity is named.
       - name: Package
@@ -321,6 +327,17 @@ jobs:
             -c.extraMetadata.version="$VERSION" -c.publish.channel="$feed_channel" "${sign[@]}"
           rm -f "$RUNNER_TEMP/notary-key.p8" "$RUNNER_TEMP/developer-id.p12" "$RUNNER_TEMP/developer-id.pass"
       - run: pnpm --filter @lazurio/app-desktop check:fuses
+      - name: Packaged Chat bundle in app.asar
+        shell: bash
+        working-directory: apps/desktop
+        run: |
+          set -euo pipefail
+          case "${{ matrix.name }}" in
+            win-x64) asar="release/win-unpacked/resources/app.asar" ;;
+            mac-arm64) asar="release/mac-arm64/Lazurio App.app/Contents/Resources/app.asar" ;;
+            mac-x64) asar="release/mac/Lazurio App.app/Contents/Resources/app.asar" ;;
+          esac
+          node scripts/check-packaged-chat.ts --asar "$asar"
       # The packaged helpers say Hello as the release's version (#22).
       - name: Helper versions
         shell: bash
@@ -365,6 +382,16 @@ jobs:
             codesign --display --entitlements - --xml "$app" 2>/dev/null |
               grep -q "com.apple.security.automation.apple-events" ||
               { echo "the app lacks the Apple Events entitlement: $app"; return 1; }
+            # Chat's dictation: the microphone's entitlement, and the sentence macOS asks with, in
+            # English and in Czech.
+            codesign --display --entitlements - --xml "$app" 2>/dev/null |
+              grep -q "com.apple.security.device.audio-input" ||
+              { echo "the app lacks the microphone's entitlement: $app"; return 1; }
+            /usr/libexec/PlistBuddy -c "Print :NSMicrophoneUsageDescription" \
+              "$app/Contents/Info.plist" >/dev/null ||
+              { echo "the app's Info.plist lacks NSMicrophoneUsageDescription: $app"; return 1; }
+            grep -q '"NSMicrophoneUsageDescription"' "$app/Contents/Resources/cs.lproj/InfoPlist.strings" ||
+              { echo "the app lacks the Czech NSMicrophoneUsageDescription: $app"; return 1; }
             spctl --assess --type execute --verbose=4 "$app"
             xcrun stapler validate "$app"
           }

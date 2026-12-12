@@ -9,12 +9,6 @@ const actions = (calls: Array<string>) => ({
   reloadPage: () => calls.push("reload"),
   goBack: () => calls.push("back"),
   goForward: () => calls.push("forward"),
-  newTab: () => calls.push("new-tab"),
-  closeTab: () => calls.push("close-tab"),
-  nextTab: () => calls.push("next-tab"),
-  previousTab: () => calls.push("previous-tab"),
-  moveTabLeft: () => calls.push("move-tab-left"),
-  moveTabRight: () => calls.push("move-tab-right"),
   about: () => calls.push("about"),
   checkUpdates: () => calls.push("check-updates"),
 });
@@ -31,7 +25,6 @@ describe("AppMenu.menuTemplate", () => {
       statusShown: false,
       canGoBack: true,
       canGoForward: false,
-      tabsOpen: false,
       readyVersion: null,
       actions: actions(calls),
     });
@@ -75,7 +68,6 @@ describe("AppMenu.menuTemplate", () => {
       statusShown: true,
       canGoBack: false,
       canGoForward: false,
-      tabsOpen: false,
       readyVersion: null,
       actions: actions([]),
     });
@@ -92,49 +84,12 @@ describe("AppMenu.menuTemplate", () => {
     );
   });
 
-  it("lists the tabs' items with their keys once the window has tabs", () => {
-    const calls: Array<string> = [];
-    const menu = menuTemplate({
-      text: messages.cs.menu,
-      appName: "Lazurio App",
-      platform: "linux",
-      statusShown: false,
-      canGoBack: false,
-      canGoForward: false,
-      tabsOpen: true,
-      readyVersion: null,
-      actions: actions(calls),
-    });
-    const tabs = (menu[1]?.submenu ?? []).slice(-6);
-    assert.deepStrictEqual(
-      tabs.map((item) => [item.label, item.accelerator, item.registerAccelerator]),
-      [
-        ["Nová záložka", "CmdOrCtrl+T", false],
-        ["Zavřít záložku", "CmdOrCtrl+W", false],
-        ["Další záložka", "Ctrl+Tab", false],
-        ["Předchozí záložka", "Ctrl+Shift+Tab", false],
-        ["Přesunout záložku doleva", "Ctrl+Shift+PageUp", false],
-        ["Přesunout záložku doprava", "Ctrl+Shift+PageDown", false],
-      ],
-    );
-    for (const item of tabs) item.click?.();
-    assert.deepStrictEqual(calls, [
-      "new-tab",
-      "close-tab",
-      "next-tab",
-      "previous-tab",
-      "move-tab-left",
-      "move-tab-right",
-    ]);
-  });
-
   it("offers Check for updates after About, and the ready version's restart instead", () => {
     const options = {
       appName: "Lazurio App",
       statusShown: false,
       canGoBack: false,
       canGoForward: false,
-      tabsOpen: false,
       actions: actions([]),
     };
     const mac = menuTemplate({
@@ -206,7 +161,6 @@ describe("AppMenu.aboutDetail", () => {
       statusShown: false,
       canGoBack: false,
       canGoForward: false,
-      tabsOpen: false,
       readyVersion: null,
       actions: actions(calls),
     });
@@ -220,7 +174,6 @@ describe("AppMenu.aboutDetail", () => {
       statusShown: false,
       canGoBack: false,
       canGoForward: false,
-      tabsOpen: false,
       readyVersion: null,
       actions: {
         ...actions(calls),

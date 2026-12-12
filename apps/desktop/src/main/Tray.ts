@@ -100,3 +100,60 @@ export const serve = Effect.fn("Tray.serve")(function* (options: TrayOptions) {
   tray.on("click", options.show);
   tray.on("double-click", options.show);
 });
+
+export interface MenuBarOptions {
+  readonly text: TrayText;
+  readonly show: () => void;
+  // The same Stop as the strip's label: the Device helper's stop (DeviceIpc).
+  readonly stopAgent: () => void;
+  readonly agentWorking: () => boolean;
+  readonly changes: (listener: () => void) => () => void;
+  // The template image (build/trayTemplate.png with its @2x beside it, packaged under resources/icons).
+  readonly iconPath: string;
+  // Each menu and image the menu bar shows, for the end-to-end tests; an empty image once it goes.
+  readonly menuBuilt: (menu: Electron.Menu) => void;
+  readonly iconShown: (image: Electron.NativeImage) => void;
+}
+
+// A Mac keeps the app in the Dock and has no tray. While an agent works, an icon in the menu bar
+// says so, as the tray's dot does elsewhere, with Stop at hand: a template silhouette of Lazurio's
+// symbol, which macOS draws in the menu bar's colour. It goes when the agent stops, and with the
+// app's process if the app ends.
+export const serveMenuBar = Effect.fn("Tray.serveMenuBar")(function* (options: MenuBarOptions) {
+  const image = Electron.nativeImage.createFromPath(options.iconPath);
+  image.setTemplateImage(true);
+  yield* Effect.logInfo("menu-bar icon", {
+    empty: image.isEmpty(),
+    scales: image.getScaleFactors(),
+  });
+  let tray: Electron.Tray | undefined;
+  const remove = () => {
+    if (tray === undefined) return;
+    if (!tray.isDestroyed()) tray.destroy();
+    tray = undefined;
+    options.iconShown(Electron.nativeImage.createEmpty());
+  };
+  const update = () => {
+    const working = options.agentWorking();
+    if (!working) {
+      remove();
+      return;
+    }
+    if (tray !== undefined) return;
+    tray = new Electron.Tray(image);
+    tray.setToolTip(options.text.workingTooltip);
+    const menu = Electron.Menu.buildFromTemplate([
+      { label: options.text.working, enabled: false },
+      { label: options.text.stopAgent, click: options.stopAgent },
+      { label: options.text.open, click: options.show },
+    ]);
+    tray.setContextMenu(menu);
+    options.menuBuilt(menu);
+    options.iconShown(image);
+  };
+  yield* Effect.acquireRelease(Effect.sync(update), () => Effect.sync(remove));
+  yield* Effect.acquireRelease(
+    Effect.sync(() => options.changes(update)),
+    (stop) => Effect.sync(stop),
+  );
+});

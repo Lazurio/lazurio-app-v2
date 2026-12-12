@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 
 import {
+  firstTargetOf,
   pageKindOf,
   problemOf,
   problemQuery,
@@ -8,6 +9,7 @@ import {
   servingTailnetOf,
   signInProviderName,
   waitingQuery,
+  withFirstTarget,
   type PageProblem,
 } from "./pageProblem.ts";
 
@@ -52,6 +54,22 @@ describe("pageProblem", () => {
     assert.strictEqual(servingTailnetOf(waitingQuery("example-org")), "example-org");
     assert.strictEqual(waitingQuery(undefined), "");
     assert.isUndefined(servingTailnetOf(""));
+  });
+
+  it("encodes and reads back the First page target for Environment panels vs Overview", () => {
+    assert.strictEqual(firstTargetOf(""), "overview");
+    assert.strictEqual(withFirstTarget("?problem=failed", "overview"), "?problem=failed");
+    const envQuery = withFirstTarget(
+      problemQuery({ kind: "failed", code: -105, host: "broken.env.example.lazurio.io" }),
+      "environment",
+    );
+    assert.strictEqual(firstTargetOf(envQuery), "environment");
+    assert.deepStrictEqual(problemOf(envQuery), {
+      kind: "failed",
+      code: -105,
+      host: "broken.env.example.lazurio.io",
+    });
+    assert.strictEqual(firstTargetOf(withFirstTarget("", "environment")), "environment");
   });
 
   it("words a failed load by its network error", () => {

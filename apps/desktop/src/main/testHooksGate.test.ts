@@ -4,9 +4,13 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 
-// Test-only timing overrides are read only inside main.ts's testHooks, which a packaged app
-// or a start without LAZURIO_APP_E2E leaves before it reads anything.
-const LIMITS = ["LAZURIO_APP_E2E_REVOCATION_WITHIN_MS", "LAZURIO_APP_E2E_STALL_MS"] as const;
+// Test-only timing overrides, and the tests' Native Chat Environments, are read only inside
+// main.ts's testHooks, which a packaged app or a start without LAZURIO_APP_E2E leaves first.
+const LIMITS = [
+  "LAZURIO_APP_E2E_REVOCATION_WITHIN_MS",
+  "LAZURIO_APP_E2E_STALL_MS",
+  "LAZURIO_APP_E2E_NATIVE_CHAT_ENVIRONMENTS",
+] as const;
 
 describe("main.ts's test hooks", () => {
   it.effect("read timing overrides for tests only behind their gate", () =>

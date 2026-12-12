@@ -4,6 +4,7 @@ node_modules/
 dist/
 dist-electron/
 dist-ui/
+dist-chat/
 release/
 coverage/
 test-results/

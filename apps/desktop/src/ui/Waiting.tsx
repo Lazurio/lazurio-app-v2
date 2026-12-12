@@ -3,6 +3,7 @@ import { useState } from "react";
 import type { AppStatus } from "../shared/bridge.ts";
 import { offersSignIn, type NetworkBarStep } from "../shared/networkBar.ts";
 import {
+  firstTargetOf,
   pageKindOf,
   problemOf,
   reasonOf,
@@ -23,6 +24,8 @@ export function Waiting() {
   const text = messages[localeOf(navigator.language)];
   const problem = problemOf(location.search);
   const served = servingTailnetOf(location.search);
+  const environmentPanel = firstTargetOf(location.search) === "environment";
+  const backLabel = environmentPanel ? text.page.backToEnvironment : text.page.back;
   const [retrying, setRetrying] = useState(false);
   const network = useNetworkSignIn();
   // Unknown until the app answers: a page that waits for a tailnet says nothing until then, so it
@@ -78,15 +81,21 @@ export function Waiting() {
           window's messages): the person can only leave for the Overview. */}
       {waitsWithoutAction(waitsForTailnet, step) ? (
         <div className="waiting__actions">
-          <button
-            type="button"
-            className="waiting__secondary"
-            data-action="page-first"
-            disabled={retrying}
-            onClick={back}
-          >
-            {text.page.back}
-          </button>
+          {environmentPanel ? (
+            <button type="button" data-action="page-retry" disabled={retrying} onClick={retry}>
+              {retrying ? text.page.retrying : text.page.retry}
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="waiting__secondary"
+              data-action="page-first"
+              disabled={retrying}
+              onClick={back}
+            >
+              {backLabel}
+            </button>
+          )}
         </div>
       ) : (
         <div className="waiting__actions">
@@ -139,7 +148,7 @@ export function Waiting() {
             disabled={retrying}
             onClick={back}
           >
-            {text.page.back}
+            {backLabel}
           </button>
           <button
             type="button"

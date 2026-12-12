@@ -178,7 +178,7 @@ const downloadFrom = async (linkId: string): Promise<string> => {
 describe("Lazurio App single-page remote view", () => {
   it("opens module apps from target=_blank in the same view with session and Back/Forward history", async () => {
     await waitForUrl(LAUNCHPAD);
-    const strip = await localPage(app, "view=tabs");
+    const strip = await localPage(app, "view=unified-topbar");
     assert.strictEqual(await strip.locator("[data-tab]").count(), 0);
     assert.strictEqual(await strip.locator('[data-action="tab-new"]').count(), 0);
 
@@ -248,7 +248,7 @@ describe("Lazurio App single-page remote view", () => {
 
   it("handles Launchpad's window.open(about:blank) + location.href for Lazurio, foreign URLs, and closed blanks", async () => {
     await waitForUrl(LAUNCHPAD);
-    const strip = await localPage(app, "view=tabs");
+    const strip = await localPage(app, "view=unified-topbar");
     const runOnLaunchpad = (code: string) =>
       app.evaluate(async ({ BaseWindow }, expr) => {
         const view = (BaseWindow.getAllWindows()[0]?.contentView.children ?? [])
@@ -433,7 +433,7 @@ describe("Lazurio App single-page remote view", () => {
     });
     assert.strictEqual(await downloadFrom("long"), "completed");
     assert.strictEqual(NodeFS.readFileSync(NodePath.join(downloads, LONG), "utf8"), `# ${LONG}\n`);
-    const strip = await localPage(app, "view=tabs");
+    const strip = await localPage(app, "view=unified-topbar");
     await strip.locator('[data-download="saved"] .tabs__note-text').waitFor({ state: "visible" });
     const note = await strip.evaluate(() => {
       const text = document.querySelector<HTMLElement>(".tabs__note-text");

@@ -1447,6 +1447,24 @@ body:has(.tabs) {
   letter-spacing: -0.01em;
 }
 
+@media (max-width: 559px) {
+  .unified-topbar {
+    gap: 4px;
+    padding: 0 6px;
+  }
+
+  .unified-topbar[data-page="shown"] .unified-topbar__brand {
+    display: none;
+  }
+}
+
+@media (max-width: 389px) {
+  .unified-topbar {
+    gap: 2px;
+    padding: 0 4px;
+  }
+}
+
 /* The 0248 frame's label at the top of the unified window, as the prototype's `.frame-0248__label`:
    in the frame's tone, hanging from the window's top edge over the bar's middle. */
 .unified-topbar {

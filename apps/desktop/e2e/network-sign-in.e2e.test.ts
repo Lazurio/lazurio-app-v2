@@ -190,7 +190,7 @@ const shot = async (page: import("playwright-core").Page, name: string) => {
   }
 };
 
-// The strip at narrow and normal widths of the window: nothing wraps out of its 40 px, the label
+// The top bar at narrow and normal widths of the window: nothing wraps out of its 46 px, the label
 // stays whole inside the window, and a tab keeps room to be read.
 const fitsAtWidths = async (strip: import("playwright-core").Page, name: string) => {
   for (const width of [390, 600, 1280]) {
@@ -205,7 +205,7 @@ const fitsAtWidths = async (strip: import("playwright-core").Page, name: string)
       tabs: document.querySelector(".tabs__strip")?.clientWidth ?? 0,
       window: innerWidth,
     }));
-    assert.isAtMost(fit.height, 40, `${name} at ${width} px`);
+    assert.isAtMost(fit.height, 46, `${name} at ${width} px`);
     assert.isAtMost(fit.label, fit.window, `${name} at ${width} px`);
     assert.isAtLeast(fit.tabs, 96, `${name} at ${width} px`);
     await shot(strip, `${name}-${width}.png`);
@@ -214,7 +214,7 @@ const fitsAtWidths = async (strip: import("playwright-core").Page, name: string)
 
 describe("Lazurio App GEN4 at a first start without the Organization's network", () => {
   it("offers the account's sign-in in the strip's label and in the Environment's place", async () => {
-    const strip = await localPage(app, "view=tabs");
+    const strip = await localPage(app, "view=unified-topbar");
     const network = strip.locator('[data-strip-label="network"][data-network-step="sign-in"]');
     await network.waitFor();
     assert.match(
@@ -270,7 +270,7 @@ describe("Lazurio App GEN4 at a first start without the Organization's network",
   });
 
   it("signs in through the browser and reads the networks with exactly the directory's scope", async () => {
-    const bar = await localPage(app, "view=tabs");
+    const bar = await localPage(app, "view=unified-topbar");
     const shell = await columnPage(app);
     const from = output.join("").length;
     await bar.locator('[data-action="networks-sign-in"]').click();

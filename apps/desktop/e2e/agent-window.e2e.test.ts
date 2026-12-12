@@ -22,7 +22,8 @@ const stripBounds = (app: ElectronApplication) =>
     const main = BaseWindow.getAllWindows().find((each) => each.getParentWindow() === null);
     const strip = main?.contentView.children.find(
       (child): child is Electron.WebContentsView =>
-        child instanceof WebContentsView && child.webContents.getURL().includes("view=tabs"),
+        child instanceof WebContentsView &&
+        child.webContents.getURL().includes("view=unified-topbar"),
     );
     return strip === undefined ? null : strip.getBounds();
   });
@@ -130,7 +131,7 @@ describe.each([
   });
 
   it("says nothing and opens no window while no agent works", async () => {
-    const strip = await localPage(app, "view=tabs");
+    const strip = await localPage(app, "view=unified-topbar");
     await strip.locator('[data-action="tab-reload"]').waitFor();
     assert.strictEqual(await strip.locator("[data-strip-label]").count(), 0);
     const windows = await app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows().length);
@@ -138,7 +139,7 @@ describe.each([
   });
 
   it("says in the strip that an agent works, its ? says more over the page, and Agent Desktop opens one window", async () => {
-    const strip = await localPage(app, "view=tabs");
+    const strip = await localPage(app, "view=unified-topbar");
     // The fake helper's agent takes the computer: written whole, then moved into place.
     const file = NodePath.join(userData, "agent");
     NodeFS.writeFileSync(`${file}.new`, `${ENVIRONMENT}|Bob`);
@@ -146,8 +147,8 @@ describe.each([
     const agent = strip.locator('[data-strip-label="agent"]');
     await agent.locator(`[data-agent-environment="${ENVIRONMENT}"]`).waitFor();
     assert.match(await agent.locator(".tabs__state").innerText(), label);
-    // No bar over the window any more: the strip keeps its place over the page.
-    assert.deepInclude(await stripBounds(app), { y: 0, height: 40 });
+    // No bar over the window any more: the top bar keeps its place over the page.
+    assert.deepInclude(await stripBounds(app), { y: 0, height: 46 });
     // The status column does not open for the agent's work (Matěj, 2026-11-23): only the label says it.
     const columnShown = () =>
       app.evaluate(({ BaseWindow }) => {
@@ -162,6 +163,7 @@ describe.each([
     assert.isTrue(await columnShown());
     await app.evaluate(({ BaseWindow }) => {
       const main = BaseWindow.getAllWindows().find((each) => each.getParentWindow() === null);
+      main?.setMinimumSize(100, 100);
       main?.setContentSize(320, 480);
       main?.contentView.emit("bounds-changed");
     });
@@ -185,12 +187,12 @@ describe.each([
     const bubble = strip.locator("[data-status-bubble]");
     await bubble.locator('[data-bubble-item="agent"]').waitFor();
     assert.match(await bubble.innerText(), bubbleSentence);
-    await expect.poll(async () => (await stripBounds(app))?.height ?? 0).toBeGreaterThan(40);
-    assert.strictEqual(await pageTop(), 40);
+    await expect.poll(async () => (await stripBounds(app))?.height ?? 0).toBeGreaterThan(46);
+    assert.strictEqual(await pageTop(), 46);
     await windowShot(app, `adwin61-bubble-${tag}.png`);
     await strip.keyboard.press("Escape");
     await bubble.waitFor({ state: "detached" });
-    await expect.poll(async () => (await stripBounds(app))?.height).toBe(40);
+    await expect.poll(async () => (await stripBounds(app))?.height).toBe(46);
     // In a low window the bubble fits the room under the strip and scrolls, so its last line, the
     // way to the app's status, can still be reached.
     const resize = (width: number, height: number) =>
@@ -238,18 +240,18 @@ describe.each([
   });
 
   it("stops the agent from the strip, and the label goes", async () => {
-    const strip = await localPage(app, "view=tabs");
+    const strip = await localPage(app, "view=unified-topbar");
     assert.match(await strip.locator('[data-action="device-stop"]').innerText(), stop);
     await strip.locator('[data-action="device-stop"]').click();
     await strip.locator('[data-strip-label="agent"]').waitFor({ state: "detached" });
     assert.include(stderr.join(""), "lazurio-fake-device stop-agent");
-    assert.deepInclude(await stripBounds(app), { y: 0, height: 40 });
+    assert.deepInclude(await stripBounds(app), { y: 0, height: 46 });
   });
 
   // Last: it ends the Device helper. Lost in the middle of an agent's work, with the Agent Desktop
   // window closed, the warning still shows there, since the label goes with the agent.
   it("opens the Agent Desktop window with the warning when the helper is lost while an agent works", async () => {
-    const strip = await localPage(app, "view=tabs");
+    const strip = await localPage(app, "view=unified-topbar");
     const file = NodePath.join(userData, "agent");
     NodeFS.writeFileSync(`${file}.new`, `${ENVIRONMENT}|Bob`);
     NodeFS.renameSync(`${file}.new`, file);

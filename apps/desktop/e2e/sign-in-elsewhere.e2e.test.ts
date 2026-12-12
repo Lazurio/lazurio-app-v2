@@ -206,7 +206,7 @@ const signInOnAnotherComputer = async (address: string) => {
 };
 
 // The strip with the status column closed, at narrow and normal widths, as network-sign-in checks:
-// nothing wraps out of its 40 px, the label and its "?" stay inside the window, a tab keeps 96 px,
+// nothing wraps out of its 46 px, the label and its "?" stay inside the window, a tab keeps 96 px,
 // and the label says why.
 const fitsWithReason = async (strip: Page, lang: string) => {
   await strip.evaluate(() => window.lazurio.setStatusPanel(false));
@@ -230,7 +230,7 @@ const fitsWithReason = async (strip: Page, lang: string) => {
       window: innerWidth,
     }));
     const at = `${lang} at ${width} px: ${JSON.stringify(fit)}`;
-    assert.isAtMost(fit.height, 40, `the strip, ${at}`);
+    assert.isAtMost(fit.height, 46, `the strip, ${at}`);
     assert.isAtMost(fit.label, fit.window, `the label, ${at}`);
     assert.isAtMost(fit.help, fit.window, `the bubble's button, ${at}`);
     assert.isAtLeast(fit.tabs, 96, `the tabs, ${at}`);
@@ -272,7 +272,7 @@ const fitsWithReason = async (strip: Page, lang: string) => {
 
 describe("Lazurio App GEN4's sign-in in another browser", () => {
   it("opens no browser here, copies the address, and finishes with the return address pasted from another computer", async () => {
-    const strip = await localPage(app, "view=tabs");
+    const strip = await localPage(app, "view=unified-topbar");
     const shell = await columnPage(app);
     await shell.locator('[data-action="networks-sign-in-elsewhere"]').click();
     const address = await offered();
@@ -304,7 +304,7 @@ describe("Lazurio App GEN4's sign-in in another browser", () => {
   });
 
   it("says in the strip's label that another account than last time signed in, with its name", async () => {
-    const strip = await localPage(app, "view=tabs");
+    const strip = await localPage(app, "view=unified-topbar");
     await strip.evaluate(() => window.lazurio.signOut());
     subject = "e2e-person-2";
     const shell = await columnPage(app);
@@ -337,7 +337,7 @@ describe("Lazurio App GEN4's sign-in in another browser", () => {
     // The longer Czech words fit too: a new start in Czech keeps the notice, sealed with the session.
     await app.close();
     await launch("cs");
-    const czech = await localPage(app, "view=tabs");
+    const czech = await localPage(app, "view=unified-topbar");
     const czechLabel = czech.locator(
       '[data-strip-label="network"][data-network-step="other-account"]',
     );

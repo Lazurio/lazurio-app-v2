@@ -361,8 +361,8 @@ export interface DownloadNote {
   readonly folder: string;
 }
 
-// What the strip asks for; the main process decodes it (TabCommandSchema in MainWindow).
-export type TabCommand =
+// Legacy tab-strip command shape kept for LazurioBridge.tabs until Kolo 7.4 removes TABS_* from preload.
+type TabCommand =
   | { readonly _tag: "Back" }
   | { readonly _tag: "Forward" }
   // Shows the file of the download the strip speaks of in the system's file manager.
@@ -396,11 +396,20 @@ export interface ShellView {
     }>;
     readonly current: { readonly name: string; readonly organization?: string } | null;
   };
-  readonly panel: { readonly open: boolean };
+  readonly panel: {
+    readonly open: boolean;
+    readonly loading?: boolean;
+    readonly canGoBack?: boolean;
+    readonly canGoForward?: boolean;
+    // The current remote page asked for the microphone, which the app refused.
+    readonly microphone?: true;
+  };
   // The 0248 frame around the Environment shown (EnvironmentFrame.ts), none around one's own.
   readonly frame: { readonly tone: "blue" | "red"; readonly environment: string } | null;
   // The height under the top bar, where its status bubble may lie over the page.
   readonly bubbleRoom?: number;
+  // The sentence about the last download a page started, for a few seconds after it ends.
+  readonly download?: DownloadNote;
 }
 
 // What the top bar asks for; the main process decodes it (ShellCommandSchema in ShellBridge.ts).
@@ -411,7 +420,11 @@ type ShellCommand =
   | { readonly _tag: "SwitcherMove"; readonly by: 1 | -1 }
   | { readonly _tag: "SwitcherChoose" }
   | { readonly _tag: "PanelToggle" }
-  | { readonly _tag: "Bubble"; readonly height: number };
+  | { readonly _tag: "Bubble"; readonly height: number }
+  | { readonly _tag: "Back" }
+  | { readonly _tag: "Forward" }
+  | { readonly _tag: "Reload" }
+  | { readonly _tag: "ShowDownload" };
 
 export interface LazurioBridge {
   readonly status: () => Promise<AppStatus>;

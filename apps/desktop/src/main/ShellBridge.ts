@@ -8,6 +8,7 @@ import {
   SHELL_COMMAND_CHANNEL,
   SHELL_STATE_CHANGED_CHANNEL,
   SHELL_STATE_CHANNEL,
+  type DownloadNote,
   type ShellView,
 } from "../shared/bridge.ts";
 
@@ -51,18 +52,37 @@ const ShellCommandSchema = Schema.Union([
   Schema.TaggedStruct("SwitcherChoose", {}),
   Schema.TaggedStruct("PanelToggle", {}),
   Schema.TaggedStruct("Bubble", { height: Schema.Number }),
+  Schema.TaggedStruct("Back", {}),
+  Schema.TaggedStruct("Forward", {}),
+  Schema.TaggedStruct("Reload", {}),
+  Schema.TaggedStruct("ShowDownload", {}),
 ]);
 export const decodeShellCommand = Schema.decodeUnknownOption(ShellCommandSchema);
 
+const EMPTY_SWITCHER: ShellView["switcher"] = {
+  open: false,
+  query: "",
+  cursor: 0,
+  sections: [],
+  current: null,
+};
+
 export interface ShellBridgeOptions {
-  readonly switcher: EnvironmentSwitcher;
+  // Absent while Native Chat is off: switcher state stays empty and switcher commands are no-ops.
+  readonly switcher?: EnvironmentSwitcher;
   // The 0248 frame around the Environment shown.
   readonly frame: Effect.Effect<ShellView["frame"]>;
-  readonly panelOpen: () => boolean;
+  readonly panelState: () => ShellView["panel"];
   readonly togglePanel: () => void;
   // The height below a registered top bar where its status bubble may expand.
   readonly bubbleRoom?: (senderId: number) => number | undefined;
   readonly onBubble?: (senderId: number, height: number) => void;
+  // Download sentence and page navigation actions for the active remote page.
+  readonly download?: () => DownloadNote | undefined;
+  readonly onBack?: () => void;
+  readonly onForward?: () => void;
+  readonly onReload?: () => void;
+  readonly onShowDownload?: () => void;
 }
 
 interface ShellBridge {
@@ -75,19 +95,20 @@ interface ShellBridge {
 export const serve = Effect.fn("ShellBridge.serve")(function* (options: ShellBridgeOptions) {
   const run = Effect.runPromiseWith(yield* Effect.context<never>());
   const topbars = new Set<number>();
+  const switcherView =
+    options.switcher === undefined ? Effect.succeed(EMPTY_SWITCHER) : options.switcher.view;
   const viewFor = (senderId: number) =>
-    Effect.map(
-      Effect.all([options.switcher.view, options.frame]),
-      ([switcher, frame]): ShellView => {
-        const room = options.bubbleRoom?.(senderId);
-        return {
-          switcher,
-          panel: { open: options.panelOpen() },
-          frame,
-          ...(room === undefined ? {} : { bubbleRoom: Math.max(0, Math.round(room)) }),
-        };
-      },
-    );
+    Effect.map(Effect.all([switcherView, options.frame]), ([switcher, frame]): ShellView => {
+      const room = options.bubbleRoom?.(senderId);
+      const download = options.download?.();
+      return {
+        switcher,
+        panel: options.panelState(),
+        frame,
+        ...(room === undefined ? {} : { bubbleRoom: Math.max(0, Math.round(room)) }),
+        ...(download === undefined ? {} : { download }),
+      };
+    });
   const changed = () => {
     for (const id of topbars) {
       void run(viewFor(id)).then((state) => {
@@ -103,7 +124,7 @@ export const serve = Effect.fn("ShellBridge.serve")(function* (options: ShellBri
   };
   yield* Effect.acquireRelease(
     Effect.sync(() => {
-      const stopListening = options.switcher.onChange(changed);
+      const stopListening = options.switcher?.onChange(changed) ?? (() => {});
       Electron.ipcMain.handle(SHELL_STATE_CHANNEL, (event) =>
         mayAskShell(topbars, event) ? run(viewFor(event.sender.id)) : refuse(),
       );
@@ -113,20 +134,40 @@ export const serve = Effect.fn("ShellBridge.serve")(function* (options: ShellBri
         if (Option.isNone(command)) throw new Error("refused: not a command of the top bar");
         switch (command.value._tag) {
           case "SwitcherToggle":
-            return run(Effect.asVoid(options.switcher.toggle));
+            return options.switcher === undefined
+              ? undefined
+              : run(Effect.asVoid(options.switcher.toggle));
           case "SwitcherClose":
-            return run(options.switcher.close);
+            return options.switcher === undefined ? undefined : run(options.switcher.close);
           case "SwitcherType":
-            return run(options.switcher.type(command.value.query));
+            return options.switcher === undefined
+              ? undefined
+              : run(options.switcher.type(command.value.query));
           case "SwitcherMove":
-            return run(options.switcher.move(command.value.by));
+            return options.switcher === undefined
+              ? undefined
+              : run(options.switcher.move(command.value.by));
           case "SwitcherChoose":
-            return run(Effect.asVoid(options.switcher.choose));
+            return options.switcher === undefined
+              ? undefined
+              : run(Effect.asVoid(options.switcher.choose));
           case "PanelToggle":
             options.togglePanel();
             return undefined;
           case "Bubble":
             options.onBubble?.(event.sender.id, command.value.height);
+            return undefined;
+          case "Back":
+            options.onBack?.();
+            return undefined;
+          case "Forward":
+            options.onForward?.();
+            return undefined;
+          case "Reload":
+            options.onReload?.();
+            return undefined;
+          case "ShowDownload":
+            options.onShowDownload?.();
             return undefined;
         }
       });

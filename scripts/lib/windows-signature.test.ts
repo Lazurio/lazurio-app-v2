@@ -155,6 +155,49 @@ describe("updateConfigProblems", () => {
     }
   });
 
+  it("passes Alpha's real shape, which leaves host and protocol out", () => {
+    const alpha = {
+      owner: "Lazurio",
+      repo: "lazurio-app",
+      provider: "github",
+      channel: "nightly",
+      publisherName: [PUBLISHER],
+      updaterCacheDirName: "lazurio-app-updater",
+    };
+    assert.deepStrictEqual(
+      updateConfigProblems({
+        expectedPublisher: PUBLISHER,
+        feed: { owner: "Lazurio", repo: "lazurio-app" },
+        config: alpha,
+      }),
+      [],
+    );
+    assert.deepStrictEqual(
+      check(config({ host: "github.com", protocol: "https", publisherName: [PUBLISHER] })),
+      [],
+    );
+  });
+
+  it("stops on another host with the right publisher, provider, owner and repo", () => {
+    assert.deepStrictEqual(check(config({ host: "example.invalid", publisherName: [PUBLISHER] })), [
+      "app-update.yml host is not github.com",
+    ]);
+  });
+
+  it("stops on another protocol with the right publisher, provider, owner and repo", () => {
+    assert.deepStrictEqual(check(config({ protocol: "http", publisherName: [PUBLISHER] })), [
+      "app-update.yml protocol is not https",
+    ]);
+  });
+
+  it("stops on a token or a private feed", () => {
+    for (const extra of [{ token: "synthetic" }, { private: true }]) {
+      assert.deepStrictEqual(check(config({ ...extra, publisherName: [PUBLISHER] })), [
+        "app-update.yml names a token or a private feed",
+      ]);
+    }
+  });
+
   it("stops on another feed", () => {
     assert.deepStrictEqual(check(config({ repo: "other-app", publisherName: [PUBLISHER] })), [
       "app-update.yml repo is not example-app",

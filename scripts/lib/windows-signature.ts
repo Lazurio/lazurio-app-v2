@@ -90,6 +90,15 @@ export const updateConfigProblems = (input: {
   for (const [key, value] of Object.entries(expected)) {
     if (config[key] !== value) problems.push(`app-update.yml ${key} is not ${value}`);
   }
+  // The same owner and repo can point elsewhere: electron-updater 6.8.9 builds the feed's address
+  // from host and protocol (builder-util-runtime 9.7.0 githubUrl), and a token or `private` turns
+  // to the API of PrivateGitHubProvider (providerFactory.js l. 22-30). Only github.com over HTTPS.
+  if (config["host"] !== undefined && config["host"] !== "github.com")
+    problems.push("app-update.yml host is not github.com");
+  if (config["protocol"] !== undefined && config["protocol"] !== "https")
+    problems.push("app-update.yml protocol is not https");
+  if (config["token"] !== undefined || config["private"] !== undefined)
+    problems.push("app-update.yml names a token or a private feed");
   const names = config["publisherName"];
   if (names === undefined || names === null) {
     problems.push("app-update.yml names no publisher, so updates would not be verified");

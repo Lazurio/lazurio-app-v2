@@ -192,6 +192,31 @@ const report = (running: ElectronApplication, environmentId: string | null) =>
     `(window.lazurioDesktopHost.reportActiveEnvironment(${JSON.stringify(environmentId)}), true)`,
   );
 
+// The test stands in for Chat's side of the open contract (v2-boundary §4) through the real
+// preload: it records the orders the page gets and answers them. The pinned Chat drops them.
+type Order = { readonly kind: string; readonly requestId: number; readonly environmentId?: string };
+const listenToOrders = (running: ElectronApplication) =>
+  inPage(
+    running,
+    "chat",
+    `(window.__orders = [], window.lazurioDesktopHost.onOpenEnvironmentRequest((order) => window.__orders.push(order)), true)`,
+  );
+const ordersWhen = async (
+  running: ElectronApplication,
+  ready: (orders: ReadonlyArray<Order>) => boolean,
+) => {
+  for (;;) {
+    const orders = (await inPage(running, "chat", "window.__orders")) as ReadonlyArray<Order>;
+    if (ready(orders)) return orders;
+  }
+};
+const answer = (running: ElectronApplication, kind: string, requestId: number) =>
+  inPage(
+    running,
+    "chat",
+    `(window.lazurioDesktopHost.answerOpenEnvironmentRequest(${JSON.stringify({ kind, requestId })}), true)`,
+  );
+
 describe("the 0248 frame and the switcher with Chat's open thread", () => {
   it("follow the listed Environment Chat reports, and a choice asks Chat to open one", async () => {
     const running = await launch();
@@ -231,35 +256,37 @@ describe("the 0248 frame and the switcher with Chat's open thread", () => {
     await report(running, null);
     await barWhen(running, sameAs(before));
     await drawnWhen(running, (drawn) => drawn.label === null);
-    // A choice in the switcher asks Chat to open exactly the Environment chosen.
-    const idOf = new Map([
-      [team.name, TEAM],
-      [serviced.name, SERVICED],
-      [before.name, OWN],
+    // A choice in the switcher asks Chat to open exactly the Environment chosen; the right
+    // panel, and so the bar without Chat's report, stays until Chat says it opened it.
+    const nameOf = new Map([
+      [TEAM, team.name],
+      [SERVICED, serviced.name],
+      [OWN, before.name],
     ]);
-    await inPage(
-      running,
-      "chat",
-      `(window.__opened = [], window.lazurioDesktopHost.onOpenEnvironmentRequest((id) => window.__opened.push(id)), true)`,
-    );
+    await listenToOrders(running);
     await chooseNext(running);
-    const chosen = await barWhen(running, (state) => state.name !== before.name);
-    const expected = idOf.get(chosen.name);
-    assert.isDefined(expected);
-    for (;;) {
-      const opened = (await inPage(running, "chat", "window.__opened")) as ReadonlyArray<string>;
-      if (opened.length === 0) continue;
-      assert.deepStrictEqual(opened, [expected]);
-      break;
-    }
-    // The top bar says Chat is opening a thread there until Chat reports that Environment.
+    const [prepared] = await ordersWhen(running, (orders) => orders.length > 0);
+    assert.strictEqual(prepared?.kind, "prepare");
+    assert.strictEqual(prepared?.requestId, 1);
+    const expected = prepared?.environmentId ?? "";
+    assert.include([TEAM, SERVICED], expected);
     const opening = await noteWhen(running, (note) => note !== null);
     assert.strictEqual(opening?.phase, "opening");
-    assert.include(opening?.text ?? "", chosen.name ?? "");
-    await report(running, expected ?? null);
+    assert.include(opening?.text ?? "", nameOf.get(expected) ?? "");
+    await barWhen(running, sameAs(before));
+    // Ready: the main process commits; the bar says Chat finishes it; opened moves the panel.
+    await answer(running, "ready", 1);
+    await ordersWhen(running, (orders) => orders.length === 2);
+    assert.deepStrictEqual((await ordersWhen(running, () => true))[1], {
+      kind: "commit",
+      requestId: 1,
+    });
+    await noteWhen(running, (note) => note?.phase === "finishing");
+    await barWhen(running, sameAs(before));
+    await answer(running, "opened", 1);
     await noteWhen(running, (note) => note === null);
-    // Choosing the Environment Chat already works in asks nothing of Chat, and says nothing; the
-    // next choice of another one is the first request after it, so none came in between.
+    await barWhen(running, (state) => state.name === nameOf.get(expected));
+    // Choosing the Environment Chat already works in asks Chat too: no shortcut on this side.
     const chooseNamed = (name: string | null) =>
       inPage(
         running,
@@ -271,33 +298,28 @@ describe("the 0248 frame and the switcher with Chat's open thread", () => {
           return true;
         })()`,
       );
-    await chooseNamed(chosen.name);
-    assert.isNull(await chatOpenNote(running));
+    await chooseNamed(nameOf.get(expected) ?? null);
+    const third = await ordersWhen(running, (orders) => orders.length === 3);
+    assert.deepStrictEqual(third[2], { kind: "prepare", requestId: 2, environmentId: expected });
+    await answer(running, "ready", 2);
+    await ordersWhen(running, (orders) => orders.length === 4);
+    // A newer choice after that commit: only the cancel goes until Chat confirms it.
     await chooseNamed(before.name);
-    for (;;) {
-      const opened = (await inPage(running, "chat", "window.__opened")) as ReadonlyArray<string>;
-      if (opened.length === 1) continue;
-      assert.deepStrictEqual(opened, [expected, OWN]);
-      break;
-    }
-    const again = await noteWhen(running, (note) => note !== null);
-    assert.strictEqual(again?.phase, "opening");
-    // Chat still works in the first one and waits on the second: choosing the first again is the
-    // latest choice, so it reaches Chat (ending that wait there) and nothing waits any more.
-    await chooseNamed(chosen.name);
-    for (;;) {
-      const opened = (await inPage(running, "chat", "window.__opened")) as ReadonlyArray<string>;
-      if (opened.length === 2) continue;
-      assert.deepStrictEqual(opened, [expected, OWN, expected]);
-      break;
-    }
+    const cancelled = await ordersWhen(running, (orders) => orders.length === 5);
+    assert.deepStrictEqual(cancelled[4], { kind: "cancel", requestId: 2 });
+    await answer(running, "cancelled", 2);
+    const sixth = await ordersWhen(running, (orders) => orders.length === 6);
+    assert.deepStrictEqual(sixth[5], { kind: "prepare", requestId: 3, environmentId: OWN });
+    await answer(running, "ready", 3);
+    await answer(running, "opened", 3);
     await noteWhen(running, (note) => note === null);
+    await barWhen(running, sameAs(before));
   });
 
   it("keeps a choice made before Chat has its list, and sends it once Chat reports", async () => {
     const running = await launch(false);
     app = running;
-    const before = await barWhen(running, (state) => state.name !== null);
+    await barWhen(running, (state) => state.name !== null);
     // Record, in the main process, Chat's reports and the open requests sent to any page, in the
     // order they happen: a report is recorded before the relay acts on it.
     await running.evaluate(({ ipcMain, session, webContents }) => {
@@ -317,7 +339,10 @@ describe("the 0248 frame and the switcher with Chat's open thread", () => {
       const send = prototype.send;
       prototype.send = function (this: Electron.WebContents, ...args: Array<unknown>) {
         if (args[0] === "lazurio:chat-open-environment") {
-          log.push(`open ${String(args[1])} ${this.session === chatSession ? "chat" : "other"}`);
+          const order = args[1] as { kind?: unknown; environmentId?: unknown };
+          log.push(
+            `open ${String(order.kind)} ${String(order.environmentId)} ${this.session === chatSession ? "chat" : "other"}`,
+          );
         }
         send.apply(this, args);
       };
@@ -335,10 +360,8 @@ describe("the 0248 frame and the switcher with Chat's open thread", () => {
     // No Chat yet: the choice has nobody to go to, and the top bar says Chat opens it.
     assert.strictEqual(await chatPages(), 0);
     await chooseNext(running);
-    const chosen = await barWhen(running, (state) => state.name !== before.name);
     const opening = await noteWhen(running, (note) => note !== null);
     assert.strictEqual(opening?.phase, "opening");
-    assert.include(opening?.text ?? "", chosen.name ?? "");
     assert.deepStrictEqual(await chatLog(), []);
     // Opening the right panel mounts Chat. Its page has its list once it reports first; only
     // then does the kept choice go to it, once.
@@ -357,32 +380,34 @@ describe("the 0248 frame and the switcher with Chat's open thread", () => {
     assert.isAbove(openAt, 0);
     assert.isTrue(log.slice(0, openAt).every((entry) => entry.startsWith("report ")));
     const sent = log[openAt]?.split(" ") ?? [];
-    assert.strictEqual(sent[2], "chat");
-    const expected = [OWN, TEAM, SERVICED].find((id) => id === sent[1]);
-    assert.isDefined(expected);
-    // Chat reports the Environment chosen: the sentence goes, and nothing more is sent.
-    await report(running, expected ?? null);
-    await noteWhen(running, (note) => note === null);
-    await barWhen(running, (state) => state.name === chosen.name);
+    assert.strictEqual(sent[1], "prepare");
+    assert.strictEqual(sent[3], "chat");
+    assert.isDefined([OWN, TEAM, SERVICED].find((id) => id === sent[2]));
+    // Chat's report of that Environment confirms nothing: the choice still waits, and only the
+    // one prepare was sent.
+    await report(running, sent[2] ?? null);
+    assert.strictEqual((await chatOpenNote(running))?.phase, "opening");
     assert.lengthOf(
       (await chatLog()).filter((entry) => entry.startsWith("open ")),
       1,
     );
   });
 
-  it("says when Chat did not open a thread in the Environment chosen", async () => {
-    // The tests' Chat has no project in any Environment, so it cannot start a thread there.
+  it("says when Chat did not open the Environment chosen, and the panel stays", async () => {
+    // The pinned Chat drops the orders (they are objects): no ready, so the deadline passes.
     const running = await launch(true, 1_500);
     app = running;
     const before = await barWhen(running, (state) => state.name !== null);
+    await listenToOrders(running);
     await chooseNext(running);
-    const chosen = await barWhen(running, (state) => state.name !== before.name);
     const failed = await noteWhen(running, (note) => note?.phase === "failed");
     assert.match(
       failed?.text ?? "",
-      /^(Chat did not open a new thread in .+\. Try choosing it again\.|Chat nové vlákno v Prostředí .+ neotevřel\. Zkuste volbu znovu\.)$/u,
+      /^(Chat did not open .+\. Try choosing it again\.|Chat Prostředí .+ neotevřel\. Zkuste volbu znovu\.)$/u,
     );
-    assert.include(failed?.text ?? "", chosen.name ?? "");
+    const orders = await ordersWhen(running, (each) => each.length === 2);
+    assert.deepStrictEqual(orders[1], { kind: "cancel", requestId: 1 });
+    await barWhen(running, (state) => state.name === before.name);
     // Only that sentence: nothing says a thread opens or opened.
     const notes = (await inPage(
       running,

@@ -1756,21 +1756,23 @@ const program = Effect.gen(function* () {
   // The unified main window's top bar bridge: always active (round 7.3); switcher and 0248 frame
   // populate only when Native Chat is enabled and mounted.
   const shellBridge = yield* ShellBridge.serve({
-    // A choice in the switcher opens that Environment in Chat too, besides the right panel.
+    // With Native Chat a choice in the switcher goes to Chat first; the right panel follows once
+    // Chat opened it (relay.onOpened below, v2-boundary §4).
     ...(Option.isSome(environmentSwitcher)
       ? {
-          switcher: {
-            ...environmentSwitcher.value,
-            choose: environmentSwitcher.value.choose.pipe(
-              Effect.tap((picked) =>
-                Effect.sync(() =>
-                  Option.map(picked, (environmentId) =>
-                    Option.map(chatRelay, (relay) => relay.openEnvironment(environmentId)),
+          switcher: Option.match(chatRelay, {
+            onNone: () => environmentSwitcher.value,
+            onSome: (relay) => ({
+              ...environmentSwitcher.value,
+              choose: environmentSwitcher.value.pick.pipe(
+                Effect.tap((picked) =>
+                  Effect.sync(() =>
+                    Option.map(picked, (environmentId) => relay.openEnvironment(environmentId)),
                   ),
                 ),
               ),
-            ),
-          },
+            }),
+          }),
         }
       : {}),
     frame: Option.match(environmentSwitcher, {
@@ -1863,9 +1865,18 @@ const program = Effect.gen(function* () {
       Effect.sync(() => switcher.onChange(follow)),
       (stop) => Effect.sync(stop),
     );
-    // Chat's open thread moved to another Environment: the frame and the bar follow it.
+    // Chat's open thread moved to another Environment: the frame and the bar follow it. Chat
+    // opened the switcher's latest choice: the right panel follows it.
     if (Option.isSome(chatRelay)) {
       const relay = chatRelay.value;
+      yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          relay.onOpened((environmentId) => {
+            Effect.runForkWith(panelServices)(switcher.select(environmentId));
+          }),
+        ),
+        (stop) => Effect.sync(stop),
+      );
       yield* Effect.acquireRelease(
         Effect.sync(() =>
           // The bar subscribes to the switcher (ShellBridge), so this redraws it and the frame.

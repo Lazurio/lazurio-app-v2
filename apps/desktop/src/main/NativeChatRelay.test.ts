@@ -636,7 +636,9 @@ describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252
             relay.openEnvironment("not-listed");
             assert.strictEqual(sentToView.length, openedBefore);
             relay.openEnvironment(ENV_ID);
-            assert.deepStrictEqual(sentToView.slice(openedBefore), [ENV_ID]);
+            assert.deepStrictEqual(sentToView.slice(openedBefore), [
+              { kind: "prepare", requestId: 1, environmentId: ENV_ID },
+            ]);
             assert.deepStrictEqual(sentChannels.slice(openedBefore), [
               CHAT_OPEN_ENVIRONMENT_CHANNEL,
             ]);
@@ -700,7 +702,9 @@ describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252
               },
               { environmentId: null },
             );
-            assert.deepStrictEqual(newSent, [ENV_ID]);
+            assert.deepStrictEqual(newSent, [
+              { kind: "prepare", requestId: 2, environmentId: ENV_ID },
+            ]);
             activeHandler(
               {
                 sender: { id: 56, isDestroyed: () => false, mainFrame: newMain },
@@ -1364,7 +1368,7 @@ describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252
 // The switcher's choice reaches Chat only once Chat has its list, and the top bar learns whether
 // Chat opened it (Lazurio/lazurio-app-v2#63): Chat ignores an open request before its list arrives
 // and always reports once when it does.
-describe("NativeChatRelay keeps the switcher's choice until Chat opens it", () => {
+describe("NativeChatRelay opens the switcher's choice in Chat by numbered orders (§4)", () => {
   const ENV_B = "00000000-0000-4000-8000-0000000e0002";
   const TIMEOUT = 20_000;
   const FAILED_SHOWN = 8_000;
@@ -1398,6 +1402,7 @@ describe("NativeChatRelay keeps the switcher's choice until Chat opens it", () =
         now = until;
       },
       pending: () => timers.size,
+      now: () => now,
     };
   };
 
@@ -1407,6 +1412,9 @@ describe("NativeChatRelay keeps the switcher's choice until Chat opens it", () =
       readonly timers: ReturnType<typeof makeTimers>;
       readonly addView: (id: number) => Array<unknown>;
       readonly report: (viewId: number, environmentId: string | null) => void;
+      readonly answer: (viewId: number, answer: unknown) => void;
+      readonly unregister: (viewId: number) => void;
+      readonly panel: Array<string>;
       readonly signOut: () => void;
       readonly unlist: (environmentId: string) => void;
       readonly states: Array<string>;
@@ -1455,6 +1463,7 @@ describe("NativeChatRelay keeps the switcher's choice until Chat opens it", () =
             ipc,
             openTimeoutMs: TIMEOUT,
             failedShownMs: FAILED_SHOWN,
+            now: timers.now,
             setTimer: timers.setTimer,
             clearTimer: timers.clearTimer,
           });
@@ -1466,6 +1475,18 @@ describe("NativeChatRelay keeps the switcher's choice until Chat opens it", () =
             const state = relay.openState();
             states.push(state === null ? "none" : `${state.phase} ${state.environmentId}`);
           });
+          const panel: Array<string> = [];
+          relay.onOpened((environmentId) => panel.push(environmentId));
+          const fromView = (viewId: number, payload: unknown) => {
+            const frame = makeMainFrame("lazurio-app://shell/index.html");
+            activeHandler(
+              {
+                sender: { id: viewId, isDestroyed: () => false, mainFrame: frame },
+                senderFrame: frame,
+              },
+              payload,
+            );
+          };
           test({
             relay,
             timers,
@@ -1480,16 +1501,10 @@ describe("NativeChatRelay keeps the switcher's choice until Chat opens it", () =
               });
               return opened;
             },
-            report: (viewId, environmentId) => {
-              const frame = makeMainFrame("lazurio-app://shell/index.html");
-              activeHandler(
-                {
-                  sender: { id: viewId, isDestroyed: () => false, mainFrame: frame },
-                  senderFrame: frame,
-                },
-                { environmentId },
-              );
-            },
+            report: (viewId, environmentId) => fromView(viewId, { environmentId }),
+            answer: fromView,
+            unregister: (viewId) => relay.unregisterChatView(viewId),
+            panel,
             signOut: () => {
               for (const listener of invalidationListeners) {
                 listener({ environmentId: ENV_ID, reason: "signed-out" });
@@ -1507,53 +1522,56 @@ describe("NativeChatRelay keeps the switcher's choice until Chat opens it", () =
       assert.strictEqual(timers.pending(), 0);
     });
 
-  it.effect("waits for a Chat view's first report before it sends a choice made at startup", () =>
-    withRelay(({ relay, addView, report, states }) => {
+  const prepare = (requestId: number, environmentId: string) => ({
+    kind: "prepare",
+    requestId,
+    environmentId,
+  });
+
+  it.effect("waits for a Chat view's first report, then prepares, commits and follows opened", () =>
+    withRelay(({ relay, addView, report, answer, panel, states }) => {
       relay.openEnvironment("not-listed");
       assert.isNull(relay.openState());
       // The choice comes before any Chat view: nobody to send it to, but it is kept.
       relay.openEnvironment(ENV_B);
       assert.deepStrictEqual(relay.openState(), { phase: "opening", environmentId: ENV_B });
-      // Chat's view registers, its list not there yet: Chat would ignore the request.
       const first = addView(31);
       const other = addView(32);
       assert.deepStrictEqual(first, []);
-      // Its list arrives and Chat reports once (no thread open yet): now the request goes, once,
-      // only to that view.
+      // Its list arrives and Chat reports once: the order goes, once, only to that view.
       report(31, null);
-      assert.deepStrictEqual(first, [ENV_B]);
+      assert.deepStrictEqual(first, [prepare(1, ENV_B)]);
       assert.deepStrictEqual(other, []);
-      report(31, null);
-      report(31, ENV_ID);
-      assert.deepStrictEqual(first, [ENV_B]);
-      assert.deepStrictEqual(relay.openState(), { phase: "opening", environmentId: ENV_B });
-      // Chat opened a thread there: done.
+      // Only Chat's answer counts, not its report of the chosen id.
       report(31, ENV_B);
+      assert.deepStrictEqual(panel, []);
+      answer(31, { kind: "ready", requestId: 1 });
+      assert.deepStrictEqual(first, [prepare(1, ENV_B), { kind: "commit", requestId: 1 }]);
+      assert.deepStrictEqual(relay.openState(), { phase: "finishing", environmentId: ENV_B });
+      answer(31, { kind: "opened", requestId: 1 });
+      assert.deepStrictEqual(panel, [ENV_B]);
       assert.isNull(relay.openState());
-      assert.deepStrictEqual(states, [`opening ${ENV_B}`, "none"]);
+      assert.deepStrictEqual(states, [`opening ${ENV_B}`, `finishing ${ENV_B}`, "none"]);
     }),
   );
 
-  it.effect("sends a choice at once to a ready view and ends when Chat reports it", () =>
-    withRelay(({ relay, addView, report, timers, states }) => {
-      const opened = addView(41);
+  it.effect("takes only well-formed answers of the view the order went to", () =>
+    withRelay(({ relay, addView, report, answer, panel }) => {
+      const view = addView(41);
       report(41, null);
-      relay.openEnvironment(ENV_ID);
-      assert.deepStrictEqual(opened, [ENV_ID]);
-      report(41, ENV_ID);
-      assert.isNull(relay.openState());
-      timers.advance(TIMEOUT * 2);
-      assert.deepStrictEqual(states, [`opening ${ENV_ID}`, "none"]);
-      // A view whose first report is the chosen id already works there: it keeps its thread.
       relay.openEnvironment(ENV_B);
-      const late = addView(42);
-      report(42, ENV_B);
-      assert.deepStrictEqual(late, []);
-      assert.isNull(relay.openState());
+      answer(41, { kind: "ready", requestId: 0 });
+      answer(41, { kind: "ready", requestId: 1.5 });
+      answer(41, { kind: "done", requestId: 1 });
+      answer(41, { kind: "ready" });
+      answer(42, { kind: "ready", requestId: 1 });
+      assert.deepStrictEqual(view, [prepare(1, ENV_B)]);
+      answer(41, { kind: "opened", requestId: 1 });
+      assert.deepStrictEqual(panel, []);
     }),
   );
 
-  it.effect("says Chat did not open it after the timeout, then stops saying so", () =>
+  it.effect("cancels at the deadline, says so a while, and a later view gets nothing", () =>
     withRelay(({ relay, addView, report, timers, states }) => {
       const opened = addView(51);
       report(51, null);
@@ -1562,113 +1580,71 @@ describe("NativeChatRelay keeps the switcher's choice until Chat opens it", () =
       assert.deepStrictEqual(relay.openState(), { phase: "opening", environmentId: ENV_B });
       timers.advance(1);
       assert.deepStrictEqual(relay.openState(), { phase: "failed", environmentId: ENV_B });
-      // A view ready now gets no request that has already ended.
+      assert.deepStrictEqual(opened, [prepare(1, ENV_B), { kind: "cancel", requestId: 1 }]);
       const late = addView(52);
       report(52, null);
       assert.deepStrictEqual(late, []);
-      timers.advance(FAILED_SHOWN - 1);
-      assert.deepStrictEqual(relay.openState(), { phase: "failed", environmentId: ENV_B });
-      timers.advance(1);
+      timers.advance(FAILED_SHOWN);
       assert.isNull(relay.openState());
       assert.deepStrictEqual(states, [`opening ${ENV_B}`, `failed ${ENV_B}`, "none"]);
-      assert.deepStrictEqual(opened, [ENV_B]);
-      // Chose again after a failure: a new request, and Chat opening it late still clears the note.
-      relay.openEnvironment(ENV_B);
-      timers.advance(TIMEOUT);
-      assert.strictEqual(relay.openState()?.phase, "failed");
-      report(51, ENV_B);
-      assert.isNull(relay.openState());
-      assert.deepStrictEqual(opened, [ENV_B, ENV_B]);
     }),
   );
 
-  it.effect("lets a new choice replace the pending one without a failure", () =>
-    withRelay(({ relay, addView, report, timers, states }) => {
-      const opened = addView(61);
+  it.effect("prepares a choice after a commit only once Chat confirmed the cancel", () =>
+    withRelay(({ relay, addView, report, answer, panel }) => {
+      const view = addView(61);
       report(61, null);
-      relay.openEnvironment(ENV_ID);
-      timers.advance(TIMEOUT - 10);
       relay.openEnvironment(ENV_B);
-      assert.deepStrictEqual(relay.openState(), { phase: "opening", environmentId: ENV_B });
-      // The first choice's timeout is gone; the new one counts from the new choice.
-      timers.advance(10);
-      assert.deepStrictEqual(relay.openState(), { phase: "opening", environmentId: ENV_B });
-      // Chat opening the earlier choice does not end the new one.
-      report(61, ENV_ID);
-      assert.deepStrictEqual(relay.openState(), { phase: "opening", environmentId: ENV_B });
-      report(61, ENV_B);
-      assert.isNull(relay.openState());
-      assert.deepStrictEqual(opened, [ENV_ID, ENV_B]);
-      assert.deepStrictEqual(states, [`opening ${ENV_ID}`, `opening ${ENV_B}`, "none"]);
+      answer(61, { kind: "ready", requestId: 1 });
+      relay.openEnvironment(ENV_ID);
+      assert.deepStrictEqual(view.slice(2), [{ kind: "cancel", requestId: 1 }]);
+      // Opened by the earlier order while a newer choice waits: the panel stays.
+      answer(61, { kind: "opened", requestId: 1 });
+      answer(61, { kind: "cancelled", requestId: 1 });
+      assert.deepStrictEqual(view.slice(3), [prepare(2, ENV_ID)]);
+      answer(61, { kind: "ready", requestId: 2 });
+      answer(61, { kind: "opened", requestId: 2 });
+      assert.deepStrictEqual(panel, [ENV_ID]);
     }),
   );
 
-  it.effect("ends the choice on sign-out and when its Environment leaves the catalog", () =>
-    withRelay(({ relay, addView, report, timers, signOut, unlist, states }) => {
-      relay.openEnvironment(ENV_ID);
-      signOut();
-      assert.isNull(relay.openState());
-      // No failure follows, and a view ready later gets nothing.
-      timers.advance(TIMEOUT * 2);
-      assert.isNull(relay.openState());
-      const opened = addView(71);
-      report(71, null);
-      assert.deepStrictEqual(opened, []);
-      // A failure on show clears with a sign-out too.
-      relay.openEnvironment(ENV_ID);
-      timers.advance(TIMEOUT);
-      assert.strictEqual(relay.openState()?.phase, "failed");
-      signOut();
-      assert.isNull(relay.openState());
-      // The chosen Environment leaves the catalog: Chat cannot open it.
-      relay.openEnvironment(ENV_B);
-      unlist(ENV_ID);
-      assert.deepStrictEqual(relay.openState(), { phase: "opening", environmentId: ENV_B });
-      unlist(ENV_B);
-      assert.isNull(relay.openState());
-      timers.advance(TIMEOUT * 2);
-      assert.isNull(relay.openState());
-      assert.deepStrictEqual(states, [
-        `opening ${ENV_ID}`,
-        "none",
-        `opening ${ENV_ID}`,
-        `failed ${ENV_ID}`,
-        "none",
-        `opening ${ENV_B}`,
-        "none",
-      ]);
-      assert.deepStrictEqual(opened, [ENV_ID, ENV_B]);
-    }),
-  );
-
-  it.effect("asks nothing of Chat when it already works in the Environment chosen", () =>
-    withRelay(({ relay, addView, report, timers, states }) => {
-      const opened = addView(81);
+  it.effect("asks Chat even for the Environment it already works in", () =>
+    withRelay(({ relay, addView, report }) => {
+      const view = addView(81);
       report(81, ENV_ID);
       relay.openEnvironment(ENV_ID);
-      // Chat keeps its thread there: a request could not be confirmed (its report would not
-      // change), so none is sent and nothing waits.
-      assert.deepStrictEqual(opened, []);
-      assert.isNull(relay.openState());
-      assert.strictEqual(timers.pending(), 0);
-      assert.deepStrictEqual(states, []);
+      assert.deepStrictEqual(view, [prepare(1, ENV_ID)]);
     }),
   );
 
-  it.effect("lets a later choice of Chat's own Environment stop an earlier one Chat waits on", () =>
-    withRelay(({ relay, addView, report, timers }) => {
-      const opened = addView(91);
-      report(91, ENV_ID);
-      relay.openEnvironment(ENV_B);
-      // Chat is in ENV_ID and waits on ENV_B; choosing ENV_ID again must reach Chat, which stops
-      // that wait only on another request.
+  it.effect("ends the choice on sign-out, with its document and when it leaves the catalog", () =>
+    withRelay(({ relay, addView, report, answer, timers, signOut, unlist, unregister, panel }) => {
+      const view = addView(71);
+      report(71, null);
       relay.openEnvironment(ENV_ID);
-      assert.deepStrictEqual(opened, [ENV_B, ENV_ID]);
+      signOut();
       assert.isNull(relay.openState());
-      assert.strictEqual(timers.pending(), 0);
-      // With nothing waiting, choosing it again asks nothing.
-      relay.openEnvironment(ENV_ID);
-      assert.deepStrictEqual(opened, [ENV_B, ENV_ID]);
+      timers.advance(TIMEOUT * 2);
+      assert.isNull(relay.openState());
+      // A new document after sign-out; the old request's answer takes nothing.
+      const next = addView(72);
+      report(72, null);
+      relay.openEnvironment(ENV_B);
+      answer(71, { kind: "ready", requestId: 1 });
+      answer(72, { kind: "ready", requestId: 1 });
+      assert.deepStrictEqual(next, [prepare(2, ENV_B)]);
+      // The view goes: the request ends quietly.
+      unregister(72);
+      assert.isNull(relay.openState());
+      // The chosen Environment leaves the catalog before the commit: Chat stops.
+      const third = addView(73);
+      report(73, null);
+      relay.openEnvironment(ENV_B);
+      unlist(ENV_B);
+      assert.deepStrictEqual(third, [prepare(3, ENV_B), { kind: "cancel", requestId: 3 }]);
+      assert.isNull(relay.openState());
+      assert.deepStrictEqual(view, [prepare(1, ENV_ID)]);
+      assert.deepStrictEqual(panel, []);
     }),
   );
 

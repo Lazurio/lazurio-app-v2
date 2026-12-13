@@ -215,10 +215,11 @@ export interface TabsText {
     // The saved file's sentence is a button that shows the file in its folder.
     readonly show: string;
   };
-  // The switcher's choice while Chat opens a new thread there, and when it did not
-  // (main/NativeChatRelay.ts): {environment} is the Environment as the frame's label names it.
+  // The switcher's choice while Chat opens it, finishes it, and when it did not
+  // (main/ChatOpenRequests.ts): {environment} is the Environment as the frame's label names it.
   readonly chatOpen: {
     readonly opening: string;
+    readonly finishing: string;
     readonly failed: string;
   };
   // The strip without a page (no tab): its place says so, and the label stays.
@@ -971,8 +972,9 @@ const cs: Text = {
       show: "Zobrazit ve složce",
     },
     chatOpen: {
-      opening: "Otevírám nové vlákno v Prostředí {environment}…",
-      failed: "Chat nové vlákno v Prostředí {environment} neotevřel. Zkuste volbu znovu.",
+      opening: "Otevírám v Chatu Prostředí {environment}…",
+      finishing: "Dokončuji otevření Prostředí {environment}…",
+      failed: "Chat Prostředí {environment} neotevřel. Zkuste volbu znovu.",
     },
     noPage: "Žádná otevřená stránka",
     microphone: {
@@ -1478,8 +1480,9 @@ const en: Text = {
       show: "Show in folder",
     },
     chatOpen: {
-      opening: "Opening a new thread in {environment}…",
-      failed: "Chat did not open a new thread in {environment}. Try choosing it again.",
+      opening: "Opening {environment} in Chat…",
+      finishing: "Finishing opening {environment}…",
+      failed: "Chat did not open {environment}. Try choosing it again.",
     },
     noPage: "No page open",
     microphone: {

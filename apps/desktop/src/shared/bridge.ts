@@ -389,7 +389,10 @@ export interface ShellView {
   // The sentence about the switcher's choice while Chat opens a new thread there, and for a few
   // seconds after Chat did not (NativeChatRelay.openState). The Environment as the frame's label
   // names it, never its id.
-  readonly chatOpen?: { readonly phase: "opening" | "failed"; readonly environment: string };
+  readonly chatOpen?: {
+    readonly phase: "opening" | "finishing" | "failed";
+    readonly environment: string;
+  };
 }
 
 // What the top bar asks for; the main process decodes it (ShellCommandSchema in ShellBridge.ts).

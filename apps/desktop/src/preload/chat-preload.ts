@@ -132,6 +132,30 @@ const openEnvironmentSocket = (
   };
 };
 
+type OpenOrder =
+  | { readonly kind: "prepare"; readonly requestId: number; readonly environmentId: string }
+  | { readonly kind: "cancel"; readonly requestId: number }
+  | { readonly kind: "commit"; readonly requestId: number };
+interface OpenAnswer {
+  readonly kind: "ready" | "opened" | "cancelled" | "failed";
+  readonly requestId: number;
+}
+const isRequestId = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+const isAnswerKind = (value: unknown): value is OpenAnswer["kind"] =>
+  value === "ready" || value === "opened" || value === "cancelled" || value === "failed";
+// Only the three orders, a request id and, for prepare, an Environment id: nothing else passes.
+const openOrderOf = (value: unknown): OpenOrder | null => {
+  if (typeof value !== "object" || value === null) return null;
+  const { kind, requestId, environmentId } = value as Record<string, unknown>;
+  if (!isRequestId(requestId)) return null;
+  if (kind === "cancel" || kind === "commit") return { kind, requestId };
+  if (kind === "prepare" && typeof environmentId === "string" && environmentId.length > 0) {
+    return { kind, requestId, environmentId };
+  }
+  return null;
+};
+
 const desktopHost = Object.freeze({
   contractVersion: "lazurio.remote-desktop-bridge.v2" as const,
   getAppBranding: () => null,
@@ -169,21 +193,29 @@ const desktopHost = Object.freeze({
     };
   },
   openEnvironmentSocket,
-  // Optional hooks of bridge v2 (Lazurio/t3code#361): Chat reports its open thread's Environment,
-  // and opens one the app asks for. The main process keeps only ids its catalog lists.
+  // Optional hooks of bridge v2 (Lazurio/t3code#361): Chat reports its open thread's Environment.
+  // The open contract (v2-boundary §4) adds numbered orders and Chat's answers, on the same two
+  // channels; an order is an object, which Chat before it drops. The main process checks both.
   reportActiveEnvironment: (environmentId: string | null): void => {
     Electron.ipcRenderer.send(CHAT_ACTIVE_ENVIRONMENT_CHANNEL, {
       environmentId: typeof environmentId === "string" ? environmentId : null,
     });
   },
-  onOpenEnvironmentRequest: (listener: (environmentId: string) => void): (() => void) => {
-    const handler = (_event: Electron.IpcRendererEvent, environmentId: unknown) => {
-      if (typeof environmentId === "string") listener(environmentId);
+  onOpenEnvironmentRequest: (listener: (order: OpenOrder) => void): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, order: unknown) => {
+      const decoded = openOrderOf(order);
+      if (decoded !== null) listener(decoded);
     };
     Electron.ipcRenderer.on(CHAT_OPEN_ENVIRONMENT_CHANNEL, handler);
     return () => {
       Electron.ipcRenderer.off(CHAT_OPEN_ENVIRONMENT_CHANNEL, handler);
     };
+  },
+  answerOpenEnvironmentRequest: (answer: OpenAnswer): void => {
+    const kind = (answer as { readonly kind?: unknown } | null)?.kind;
+    const requestId = (answer as { readonly requestId?: unknown } | null)?.requestId;
+    if (!isAnswerKind(kind) || !isRequestId(requestId)) return;
+    Electron.ipcRenderer.send(CHAT_ACTIVE_ENVIRONMENT_CHANNEL, { kind, requestId });
   },
 });
 

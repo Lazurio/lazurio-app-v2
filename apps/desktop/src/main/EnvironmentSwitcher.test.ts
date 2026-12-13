@@ -112,6 +112,21 @@ describe("the Environment switcher's model", () => {
     });
   });
 
+  it("picks for Native Chat: the dialog closes, the row is recent, the current one stays", () => {
+    const before: Switcher.SwitcherState = { ...Switcher.initial, current: Option.some("a") };
+    const state = Switcher.moved(ALL, Switcher.toggled(before), 1);
+    const choice = Switcher.picked(ALL, state);
+    assert.deepStrictEqual(choice.environmentId, Switcher.chosen(ALL, state).environmentId);
+    assert.deepStrictEqual(choice.state.current, Option.some("a"));
+    assert.deepStrictEqual(choice.state.dialog, Switcher.closed(state).dialog);
+    assert.deepStrictEqual(choice.state.recent, Switcher.chosen(ALL, state).state.recent);
+  });
+
+  it("selects only a listed Environment once Chat opened it", () => {
+    assert.deepStrictEqual(Switcher.selected(ALL, Switcher.initial, "b").current, Option.some("b"));
+    assert.deepStrictEqual(Switcher.selected(ALL, Switcher.initial, "gone"), Switcher.initial);
+  });
+
   it("keeps five recent ones at most", () => {
     let state = Switcher.initial;
     for (const id of ["a", "b", "c", "d", "e", "f"]) {

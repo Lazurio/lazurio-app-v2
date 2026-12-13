@@ -71,6 +71,20 @@ const inBarWhen = async (running: ElectronApplication, ready: string, script: st
   }
 };
 
+// An async script's result in the top bar, awaited there (inBarWhen's value is not awaited).
+const inBarAsync = async (running: ElectronApplication, script: string): Promise<unknown> => {
+  for (;;) {
+    const result = await running.evaluate(async ({ webContents }, code) => {
+      const bar = webContents
+        .getAllWebContents()
+        .find((each) => each.getURL().includes("view=unified-topbar") && !each.isLoading());
+      if (bar === undefined) return { found: false } as const;
+      return { found: true, value: (await bar.executeJavaScript(code, true)) as unknown } as const;
+    }, script);
+    if (result.found) return result.value;
+  }
+};
+
 // Keys as a person presses them, in Chat's page or in the top bar.
 const press = (
   running: ElectronApplication,
@@ -182,12 +196,55 @@ describe("the unified window's Environment switcher", () => {
             `(document.querySelector(".unified-switch").click(), true)`,
           );
           await inBarWhen(running, `${DIALOG_OPEN} && ${SEARCH_FOCUSED}`, "true");
-          await running.evaluate(({ webContents }) => {
-            webContents
-              .getAllWebContents()
-              .find((each) => each.getURL().includes("view=unified-topbar"))
-              ?.insertText("zzz");
-          });
+          // An input method's own arrows and Enter pick its candidate: the cursor stays and nothing
+          // is chosen. The state is asked after the keys, so it answers after anything they sent.
+          assert.deepStrictEqual(
+            await inBarAsync(
+              running,
+              `(async () => {
+                const search = document.querySelector(".switcher__search");
+                for (const key of ["ArrowDown", "Enter"]) {
+                  search.dispatchEvent(
+                    new KeyboardEvent("keydown", { key, isComposing: true, bubbles: true }),
+                  );
+                }
+                const state = await window.lazurio.shell.getState();
+                return { open: state.switcher.open, cursor: state.switcher.cursor };
+              })()`,
+            ),
+            { open: true, cursor: 0 },
+          );
+          const typeInBar = (text: string) =>
+            running.evaluate(({ webContents }, typed) => {
+              webContents
+                .getAllWebContents()
+                .find((each) => each.getURL().includes("view=unified-topbar"))
+                ?.insertText(typed);
+            }, text);
+          // A search takes as much as the main process takes, so the rows follow what it shows.
+          await typeInBar("x".repeat(250));
+          await inBarWhen(
+            running,
+            `document.querySelector(".switcher__search").value.length > 0`,
+            "true",
+          );
+          assert.deepStrictEqual(
+            await inBarAsync(
+              running,
+              `(async () => {
+                const shown = document.querySelector(".switcher__search").value.length;
+                const state = await window.lazurio.shell.getState();
+                return { shown, taken: state.switcher.query.length };
+              })()`,
+            ),
+            { shown: 200, taken: 200 },
+          );
+          await inBarWhen(
+            running,
+            "true",
+            `(document.querySelector(".switcher__search").select(), true)`,
+          );
+          await typeInBar("zzz");
           assert.isTrue(
             await inBarWhen(
               running,

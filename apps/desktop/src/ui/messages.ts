@@ -525,8 +525,8 @@ interface SwitcherText {
   readonly home: string;
   readonly withoutOrganization: string;
   // The kinds a person knows (decision 0207): Osobní, Pracovní, Týmové; one with automations is a
-  // Work Environment. The catalog's "services", someone else's Environment the person services, is
-  // marked as the 0248 frame names it (Matěj, 2026-12-11).
+  // Work Environment. One the person services (`access: service`) is someone else's, as the 0248
+  // frame names it (Matěj, 2026-12-11); the catalog's "services" kind has no name for people.
   readonly kinds: {
     readonly personal: string;
     readonly work: string;

@@ -20,9 +20,11 @@ export const sectionTitle = (title: Title, words: Text["switcher"]): string => {
   }
 };
 
-// The kind as people name it (decision 0207); the catalog's "services" as someone else's.
-const kindOf = (kind: Row["kind"], words: Text["switcher"]): string => {
-  switch (kind) {
+// The kind as people name it (decision 0207), none for the catalog's "services". An Environment the
+// person services is someone else's, whatever its kind, as the red 0248 frame around it says.
+const kindOf = (row: Row, words: Text["switcher"]): string | undefined => {
+  if (row.serviced === true) return words.kinds.serviced;
+  switch (row.kind) {
     case "personal":
       return words.kinds.personal;
     case "work":
@@ -31,13 +33,13 @@ const kindOf = (kind: Row["kind"], words: Text["switcher"]): string => {
     case "team":
       return words.kinds.team;
     case "services":
-      return words.kinds.serviced;
+      return undefined;
   }
 };
 
 // The line under a row's name: its Organization and its kind, as far as they are known.
 export const rowDetail = (row: Row, words: Text["switcher"]): string =>
-  [row.organization, kindOf(row.kind, words)].filter((part) => part !== undefined).join(" · ");
+  [row.organization, kindOf(row, words)].filter((part) => part !== undefined).join(" · ");
 
 // The cursor's index of each row: the rows in the sections' order, as the main process counts them.
 export const indexed = (

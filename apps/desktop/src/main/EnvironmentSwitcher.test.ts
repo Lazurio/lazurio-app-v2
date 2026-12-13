@@ -180,6 +180,16 @@ describe("the Environment switcher's model", () => {
     assert.strictEqual(Switcher.switcherViewOf([], Switcher.initial).current, null);
   });
 
+  it("marks only an Environment the person services, by its access, whatever its kind", () => {
+    const rows = Switcher.switcherViewOf(ALL, Switcher.initial).sections.flatMap(
+      (section) => section.rows,
+    );
+    const serviced = rows.filter((row) => row.serviced === true).map((row) => row.name);
+    // A serviced Team Environment is someone else's first, as the red frame around it.
+    assert.deepStrictEqual(serviced.toSorted(), [LOOSE.name, SERVICED.name].toSorted());
+    assert.isUndefined(rows.find((row) => row.name === TEAM.name)?.serviced);
+  });
+
   it.effect("types, moves and chooses through the store, and tells each change", () =>
     Effect.gen(function* () {
       const switcher = yield* Switcher.make(() => ALL);

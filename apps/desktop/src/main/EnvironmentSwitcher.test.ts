@@ -234,3 +234,20 @@ describe("the Environment switcher's model", () => {
     }),
   );
 });
+
+it.effect(
+  "forgets the selection, recent entries and query even when the next account has the same id",
+  () =>
+    Effect.gen(function* () {
+      let rows = [MINE];
+      const switcher = yield* Switcher.make(() => rows);
+      yield* switcher.toggle;
+      yield* switcher.choose;
+      yield* switcher.toggle;
+      yield* switcher.type("private");
+      rows = [];
+      yield* switcher.reset;
+      rows = [MINE];
+      assert.deepStrictEqual(yield* switcher.state, Switcher.initial);
+    }),
+);

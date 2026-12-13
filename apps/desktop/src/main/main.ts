@@ -67,6 +67,7 @@ import * as LocalScheme from "./LocalScheme.ts";
 import * as LogFile from "./LogFile.ts";
 import * as MacPermissions from "./MacPermissions.ts";
 import * as MacSelfUpdate from "./MacSelfUpdate.ts";
+import * as ChatCatalogSession from "./ChatCatalogSession.ts";
 import * as NativeChatCatalog from "./NativeChatCatalog.ts";
 import * as NativeChatRelay from "./NativeChatRelay.ts";
 import * as NativeChatSession from "./NativeChatSession.ts";
@@ -904,8 +905,7 @@ const program = Effect.gen(function* () {
   );
   yield* Hardening.guardAllWebContents(hooks.observer);
   // Native Chat's catalog, once Native Chat starts below.
-  let chatCatalog = Option.none<NativeChatCatalog.NativeChatCatalog>();
-  let chatRelay = Option.none<NativeChatRelay.NativeChatRelay>();
+  let chatCatalog = Option.none<ChatCatalogSession.ChatCatalogSession>();
   // The jump to an Environment (EnvironmentShortcut.ts), with Native Chat: it picks Chat's
   // Environment from its catalog, and the unified window's top bar draws it (ShellBridge.ts).
   let environmentSwitcher = Option.none<EnvironmentSwitcher.EnvironmentSwitcher>();
@@ -913,8 +913,9 @@ const program = Effect.gen(function* () {
   const switcherEnvironments = (): ReadonlyArray<EnvironmentSwitcher.SwitcherEnvironment> =>
     Option.match(chatCatalog, {
       onNone: () => [],
-      onSome: (catalog) =>
-        catalog.listAvailable().flatMap((choice) =>
+      onSome: (session) => {
+        const catalog = session.current();
+        return catalog.listAvailable().flatMap((choice) =>
           Option.toArray(
             Option.map(catalog.kindOf(choice.environmentId), (kind) => ({
               ...choice,
@@ -925,7 +926,8 @@ const program = Effect.gen(function* () {
               ),
             })),
           ),
-        ),
+        );
+      },
     });
   // The 0248 frame around the Environment shown: the switcher's choice, else the catalog's first.
   const shownFrame = (switcher: EnvironmentSwitcher.EnvironmentSwitcher) =>
@@ -1172,9 +1174,19 @@ const program = Effect.gen(function* () {
           Effect.provideService(FileSystem.FileSystem, fileSystem),
         ),
   );
+  const forgetChatAccount = Effect.suspend(() =>
+    ChatCatalogSession.forgetChatAccount(windowControls, environmentSwitcher),
+  );
   const signOutApp = Effect.suspend(() => {
     signingOut = true;
     return restartGate.hold.pipe(
+      Effect.andThen(
+        Effect.suspend(() => {
+          if (Option.isNone(chatCatalog)) return Effect.void;
+          chatCatalog.value.signOut();
+          return forgetChatAccount;
+        }),
+      ),
       Effect.andThen(PanelSessions.signOutClearing(switches.signOut, panelSessions)),
     );
   }).pipe(
@@ -1478,22 +1490,25 @@ const program = Effect.gen(function* () {
   };
   yield* auth.changes.pipe(
     Stream.runForEach((state) =>
-      Effect.flatMap(auth.otherAccount, (other) =>
-        Effect.sync(() => {
-          otherAccount = Option.getOrUndefined(other);
-          if (state === "signedIn") {
-            unrevokedByArgument = false;
-            signOutUnrevoked = undefined;
-          }
-          account = state;
-          signInAddress.clear();
-          if (state === "signedOut") {
-            needsSignIn = false;
-            networksProblem = null;
-          }
-          broadcastStatus();
-        }),
-      ).pipe(
+      Effect.gen(function* () {
+        // Also covers expiry and replacing a sign-in without a separate sign-out action.
+        if (Option.isSome(chatCatalog) && (yield* chatCatalog.value.sync)) {
+          yield* forgetChatAccount;
+        }
+        const other = yield* auth.otherAccount;
+        otherAccount = Option.getOrUndefined(other);
+        if (state === "signedIn") {
+          unrevokedByArgument = false;
+          signOutUnrevoked = undefined;
+        }
+        account = state;
+        signInAddress.clear();
+        if (state === "signedOut") {
+          needsSignIn = false;
+          networksProblem = null;
+        }
+        broadcastStatus();
+      }).pipe(
         // A sign-out: the networks' list and states go. When the networks run, the app starts
         // again so the nodes stop: after the person's sign-out ended (signOutApp), or at once for
         // a session that ended by itself, as when Lazurio Auth refuses its refresh.
@@ -1604,7 +1619,6 @@ const program = Effect.gen(function* () {
   // catalog, start the session manager, and open the isolated Native Chat panel. Without the flag,
   // zero partition/IPC/UI side effects occur.
   const pageServices = yield* Effect.context<never>();
-  const chatCatalogNamedOrigins = new Set<string>();
   const onRemotePageShown = (url: string, session: Electron.Session, source: "main" | "panel") => {
     frontPage = RemotePageWatch.routePageShown({
       source,
@@ -1613,32 +1627,11 @@ const program = Effect.gen(function* () {
       entersOverview: NetworkDirectory.entersOverview,
       onShellNames: () => {
         if (Option.isNone(chatCatalog)) return;
-        const catalog = chatCatalog.value;
-        // A visited Launchpad only names an Environment Auth already listed; it adds none.
-        const launchpadOrigin = environmentOriginOf(url);
-        if (
-          launchpadOrigin !== undefined &&
-          catalog.knowsLaunchpad(launchpadOrigin) &&
-          !chatCatalogNamedOrigins.has(launchpadOrigin)
-        ) {
-          chatCatalogNamedOrigins.add(launchpadOrigin);
-          Effect.runForkWith(pageServices)(
-            ShellNames.read(launchpadOrigin, (fetchUrl, init) =>
-              session.fetch(fetchUrl, init),
-            ).pipe(
-              Effect.tap((names) =>
-                Option.isSome(names)
-                  ? Effect.sync(() => {
-                      catalog.updateNames(launchpadOrigin, names.value);
-                      if (Option.isSome(chatRelay)) {
-                        chatRelay.value.notifyEnvironmentsChanged();
-                      }
-                    })
-                  : Effect.void,
-              ),
-            ),
-          );
-        }
+        const origin = environmentOriginOf(url);
+        if (origin === undefined) return;
+        Effect.runForkWith(pageServices)(
+          chatCatalog.value.readNames(origin, (fetchUrl, init) => session.fetch(fetchUrl, init)),
+        );
       },
       onDevicePageShown: (shown) => switches.pageShown(shown),
       onOverviewEntered: () => {
@@ -1665,10 +1658,10 @@ const program = Effect.gen(function* () {
     const chatBundleLock = yield* decodeChatBundleLock(chatBundleLockText);
     const chatSession = yield* NativeChatView.hardenChatSession();
     // Only Lazurio Auth's records (NativeChatCatalog), and the tests' own records.
-    const catalog = NativeChatCatalog.makeCatalog(
-      [...NativeChatCatalog.noEnvironments.views(), ...hooks.nativeChatEnvironments],
-      (origin) => deviceEnvironments.names(origin),
-    );
+    const catalog = yield* ChatCatalogSession.make(auth.sessionId, hooks.nativeChatEnvironments);
+    if (hooks.nativeChatEnvironments.length === 0) {
+      yield* catalog.read(Effect.sync(NativeChatCatalog.noEnvironments.views));
+    }
     chatCatalog = Option.some(catalog);
     const chatTransport = NativeChatTransport.makeTransport({ proxyFor: tailnets.proxyFor });
     const chatManager = yield* NativeChatSession.make({
@@ -1691,7 +1684,10 @@ const program = Effect.gen(function* () {
           () => false,
         ),
     });
-    chatRelay = Option.some(relay);
+    yield* Effect.acquireRelease(
+      Effect.sync(() => catalog.onChange(relay.notifyEnvironmentsChanged)),
+      (stop) => Effect.sync(stop),
+    );
     yield* LocalScheme.serveChatBundle(path.join(appPath, "dist-chat"), {
       session: chatSession,
       inlineScriptHashes: chatBundleLock.inlineScriptHashes,
@@ -1711,40 +1707,11 @@ const program = Effect.gen(function* () {
       // The Launchpad of the chosen/first Environment; Overview never loads in the right panel.
       panelPage: () =>
         Effect.runPromiseWith(panelServices)(
-          Effect.gen(function* () {
-            const picked = yield* Option.match(environmentSwitcher, {
-              onNone: () => Effect.succeedNone,
-              onSome: (switcher) => Effect.map(switcher.state, (state) => state.current),
-            });
-            const environmentId = Option.orElse(picked, () =>
-              Option.map(
-                Option.fromUndefinedOr(catalog.listAvailable()[0]),
-                (first) => first.environmentId,
-              ),
-            );
-            if (Option.isSome(environmentId) && Option.isSome(panelSessions)) {
-              const address = catalog.launchpadOf(environmentId.value);
-              if (Option.isSome(address)) {
-                const session = yield* panelSessions.value.sessionFor({
-                  environmentId: environmentId.value,
-                  access: Option.getOrElse(
-                    catalog.accessOfEnvironment(environmentId.value),
-                    () => "service" as const,
-                  ),
-                });
-                return Option.some({
-                  session,
-                  address: `${address.value}/`,
-                  firstTarget: "environment" as const,
-                });
-              }
-            }
-            return Option.none();
-          }),
+          ChatCatalogSession.panelPage(catalog, environmentSwitcher, panelSessions),
         ),
-      panelFailed: (cause) =>
+      panelFailed: () =>
         Effect.runForkWith(panelServices)(
-          Effect.logWarning("The right panel's page could not be had", { cause: String(cause) }),
+          Effect.logWarning("The right panel's page could not be had"),
         ),
     });
   }
@@ -1820,7 +1787,7 @@ const program = Effect.gen(function* () {
     );
     yield* Effect.acquireRelease(
       Effect.sync(() =>
-        catalog.onNamesChanged(() => {
+        catalog.onChange(() => {
           follow();
           shellBridge.changed();
         }),

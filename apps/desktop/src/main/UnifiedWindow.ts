@@ -157,6 +157,7 @@ export interface UnifiedWindowControls {
   // The Environment switcher's dialog opened or closed: the top bar takes the keys while it is
   // open, also from Chat, where its shortcut came from; Chat gets them back once it closes.
   readonly switcherShown: (open: boolean) => void;
+  readonly clearChatAccount: () => void;
 }
 
 // The sender's frame must be a local window of the app. Compared through destinationOf, not URL
@@ -467,7 +468,10 @@ export const open = Effect.fn("UnifiedWindow.open")(function* (options: UnifiedW
     registerIsolatedLocalView(view.webContents);
     chatWebContentsId = view.webContents.id;
     nativeChat.relay.registerChatView(view.webContents);
-    view.webContents.once("destroyed", unregisterChat);
+    const mountedId = chatWebContentsId;
+    view.webContents.once("destroyed", () => {
+      if (chatWebContentsId === mountedId) unregisterChat();
+    });
     catchReloadKey(view.webContents);
     chatView = view;
     window.contentView.addChildView(view, window.contentView.children.indexOf(topbar));
@@ -698,6 +702,7 @@ export const open = Effect.fn("UnifiedWindow.open")(function* (options: UnifiedW
             active.watch = watch;
             contents.on("did-navigate", (_event, address, responseCode) => {
               active.microphone = false;
+              if (Option.isNone(rightPanel) || rightPanel.value !== active) return;
               if (responseCode > 0) options.pageShown(address, page.session, "panel");
               options.historyChanged();
               notifyShell();
@@ -823,6 +828,18 @@ export const open = Effect.fn("UnifiedWindow.open")(function* (options: UnifiedW
     setFrame,
     environmentChanged: () => openings?.environmentChanged(),
     switcherShown,
+    clearChatAccount: () => {
+      openings?.clear();
+      setFrame(null);
+      // A new sign-in must not inherit the previous document, its history or its live ports.
+      const previous = chatView;
+      if (previous === undefined || window.isDestroyed()) return;
+      unregisterChat();
+      chatView = undefined;
+      window.contentView.removeChildView(previous);
+      liveContents(previous)?.close();
+      mountChat(false);
+    },
   });
 
   // A BaseWindow does not close its views' pages; they close here or with the scope.

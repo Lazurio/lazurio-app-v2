@@ -1,7 +1,7 @@
 // The right panel's openings in the unified window (UnifiedWindow.ts), each a request whose page
 // comes asynchronously. Only the latest waiting request may show its page or end the wait; a toggle
-// or a closing window calls off what waits, so a late answer opens and cancels nothing. Every
-// failure is logged, also one of a request called off.
+// or a closing window calls off what waits, so a late answer opens and cancels nothing. Only the
+// current request can report a failure to the window.
 
 import * as Option from "effect/Option";
 
@@ -11,7 +11,7 @@ export interface PanelRequests {
   // Request `id` has its page: whether it may show it now. Settles it either way.
   readonly settle: (id: number) => boolean;
   // Request `id` failed: it no longer waits; a later request still does.
-  readonly fail: (id: number) => void;
+  readonly fail: (id: number) => boolean;
   // The window closed: nothing waits any more.
   readonly reset: () => void;
   // Whether a request waits for its page.
@@ -21,6 +21,11 @@ export interface PanelRequests {
 export const makePanelRequests = (): PanelRequests => {
   let latest = 0;
   let waiting: number | undefined;
+  const settle = (id: number) => {
+    if (waiting !== id) return false;
+    waiting = undefined;
+    return true;
+  };
   return {
     toggle: () => {
       if (waiting !== undefined) {
@@ -31,14 +36,8 @@ export const makePanelRequests = (): PanelRequests => {
       waiting = latest;
       return latest;
     },
-    settle: (id) => {
-      if (waiting !== id) return false;
-      waiting = undefined;
-      return true;
-    },
-    fail: (id) => {
-      if (waiting === id) waiting = undefined;
-    },
+    settle,
+    fail: settle,
     reset: () => {
       waiting = undefined;
     },
@@ -64,6 +63,8 @@ export interface PanelOpenings {
   // Another Environment was chosen: the panel shown or opening closes and opens again on it; the
   // earlier Environment's page, whenever it answers, shows nothing.
   readonly environmentChanged: () => void;
+  // An account change closes the page and cancels pending requests without a replacement.
+  readonly clear: () => void;
   // The window closed.
   readonly reset: () => void;
 }
@@ -83,8 +84,7 @@ export const makePanelOpenings = <Page>(options: PanelOpeningsOptions<Page>): Pa
         options.show(page.value);
       },
       (cause: unknown) => {
-        requests.fail(id);
-        options.failed(cause);
+        if (requests.fail(id)) options.failed(cause);
       },
     );
   };
@@ -95,6 +95,10 @@ export const makePanelOpenings = <Page>(options: PanelOpeningsOptions<Page>): Pa
       requests.reset();
       options.close();
       if (shown) toggle();
+    },
+    clear: () => {
+      requests.reset();
+      options.close();
     },
     reset: requests.reset,
   };

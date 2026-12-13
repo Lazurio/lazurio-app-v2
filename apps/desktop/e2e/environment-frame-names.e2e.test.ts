@@ -6,10 +6,11 @@ import * as NodeHttps from "node:https";
 // @effect-diagnostics-next-line nodeBuiltinImport:off - The test resolves the app's path.
 import * as NodePath from "node:path";
 
-import { afterAll, afterEach, assert, beforeAll, describe, it } from "@effect/vitest";
+import { afterAll, afterEach, assert, beforeAll, describe, expect, it } from "@effect/vitest";
 import { _electron, type ElectronApplication } from "playwright-core";
 
 import { selfSigned } from "./certificate.ts";
+import { localPage } from "./local-page.ts";
 import { removeUserData, temporaryUserData } from "./user-data.ts";
 
 const BASE_HOST = "team-01.e2e.lazurio.io";
@@ -148,4 +149,79 @@ describe("the 0248 frame's label in a window already open", () => {
     const named = await labelWhen(app, (label) => label.includes(ENVIRONMENT_NAME));
     assert.strictEqual(named, `${ENVIRONMENT_NAME} · ${ORGANIZATION_NAME}`);
   });
+});
+
+// This fixture supplies records at startup without a real issuer. Exercise the normal sign-out
+// action on an already rendered Launchpad while its shell.json is still in flight.
+// With no explicit selection there is no selection change to close the panel for us.
+it.each(["chosen", "default"])("sign-out drops the %s panel and Chat", async (choice) => {
+  const running = await launch();
+  app = running;
+  const bar = await localPage(running, "view=unified-topbar");
+  await bar.evaluate(async (choose) => {
+    if (choose) {
+      await window.lazurio.shell.command({ _tag: "SwitcherToggle" });
+      await window.lazurio.shell.command({ _tag: "SwitcherChoose" });
+    }
+    await window.lazurio.shell.command({ _tag: "PanelToggle" });
+  }, choice === "chosen");
+  await readHeld(running);
+  const old = await running.evaluate(({ webContents, session }, address) => {
+    const all = webContents.getAllWebContents();
+    return {
+      panel: all.find((page) => page.getURL() === address)?.id,
+      chat: all.find((page) => page.session === session.fromPartition("persist:lazurio-chat"))?.id,
+    };
+  }, `${LAUNCHPAD}/`);
+  assert.isDefined(old.panel);
+  assert.isDefined(old.chat);
+  // An empty catalog masks a stale choice but cannot hide a retained search.
+  const previous = await bar.evaluate(async () => {
+    await window.lazurio.shell.command({ _tag: "SwitcherToggle" });
+    await window.lazurio.shell.command({ _tag: "SwitcherType", query: "previous search" });
+    return window.lazurio.shell.getState();
+  });
+  assert.isDefined(previous.switcher);
+  assert.isNotNull(previous.switcher.current);
+  assert.isTrue(previous.switcher.open);
+  assert.strictEqual(previous.switcher.query, "previous search");
+  assert.isTrue(previous.panel.open);
+  await bar.evaluate(() => window.lazurio.signOut());
+  for (const release of heldReads.splice(0)) release();
+  await expect
+    .poll(() =>
+      running.evaluate(
+        ({ webContents }, ids) =>
+          webContents.getAllWebContents().some((page) => ids.includes(page.id)),
+        [old.panel, old.chat],
+      ),
+    )
+    .toBe(false);
+  // The replacement view already exists. Wait for its document, which may still be
+  // loading the pinned bundle when the old view disappears.
+  const hosted = await running.evaluate(async ({ webContents, session }) => {
+    const chat = webContents
+      .getAllWebContents()
+      .find((page) => page.session === session.fromPartition("persist:lazurio-chat"));
+    if (chat === undefined) throw new Error("Missing replacement Chat view");
+    if (chat.isLoading() || chat.getURL() === "") {
+      await new Promise<void>((resolve) => chat.once("did-stop-loading", () => resolve()));
+    }
+    const rows: unknown = await chat.executeJavaScript(
+      "window.lazurioDesktopHost.getHostedEnvironments()",
+    );
+    return rows;
+  });
+  expect(hosted).toEqual([]);
+  const after = await bar.evaluate(() => window.lazurio.shell.getState());
+  assert.isFalse(after.panel.open);
+  assert.isNull(after.frame);
+  assert.isDefined(after.switcher);
+  assert.isNull(after.switcher.current);
+  assert.isFalse(after.switcher.open);
+  assert.strictEqual(after.switcher.query, "");
+  assert.deepStrictEqual(
+    after.switcher.sections.flatMap((section) => section.rows),
+    [],
+  );
 });

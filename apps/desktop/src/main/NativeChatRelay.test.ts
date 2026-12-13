@@ -716,6 +716,11 @@ describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252
               { environmentId: ENV_ID },
             );
             assert.strictEqual(relay.activeEnvironment(), ENV_ID);
+            // A sign-out ends the report at once, before any view goes.
+            for (const listener of invalidationListeners) {
+              listener({ environmentId: ENV_ID, reason: "signed-out" });
+            }
+            assert.isNull(relay.activeEnvironment());
             relay.unregisterChatView(56);
             assert.isNull(relay.activeEnvironment());
           }),

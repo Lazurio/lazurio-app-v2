@@ -735,9 +735,25 @@ export const serveNativeChatRelay = Effect.fn("NativeChatRelay.serve")(function*
     }
   };
 
+  // Chat's open thread's Environment: only one the catalog lists, from a registered Chat view.
+  let activeEnvironment: string | null = null;
+  // The Chat view that reported it; its report ends with that view (sign-out, account switch).
+  let activeReporter: number | null = null;
+  const activeListeners = new Set<() => void>();
+  const isListed = (environmentId: string) =>
+    listHostedEnvironments().some((entry) => entry.environmentId === environmentId);
+  const setActiveEnvironment = (next: string | null, reporter: number | null = null) => {
+    const listed = next !== null && isListed(next) ? next : null;
+    activeReporter = listed === null ? null : reporter;
+    if (listed === activeEnvironment) return;
+    activeEnvironment = listed;
+    for (const listener of Array.from(activeListeners)) listener();
+  };
   const unsubscribeInvalidations = options.session.onCredentialsInvalidated((event) => {
     if (event.reason === "signed-out") {
       closeAllPorts(4401, "signed out");
+      // The account's Chat thread is no longer the person's work.
+      setActiveEnvironment(null);
       return;
     }
     const code = event.reason === "refused" ? 4401 : 1001;
@@ -1319,20 +1335,6 @@ export const serveNativeChatRelay = Effect.fn("NativeChatRelay.serve")(function*
     (removeListener) => Effect.sync(removeListener),
   );
 
-  // Chat's open thread's Environment: only one the catalog lists, from a registered Chat view.
-  let activeEnvironment: string | null = null;
-  // The Chat view that reported it; its report ends with that view (sign-out, account switch).
-  let activeReporter: number | null = null;
-  const activeListeners = new Set<() => void>();
-  const isListed = (environmentId: string) =>
-    listHostedEnvironments().some((entry) => entry.environmentId === environmentId);
-  const setActiveEnvironment = (next: string | null, reporter: number | null = null) => {
-    const listed = next !== null && isListed(next) ? next : null;
-    activeReporter = listed === null ? null : reporter;
-    if (listed === activeEnvironment) return;
-    activeEnvironment = listed;
-    for (const listener of Array.from(activeListeners)) listener();
-  };
   yield* Effect.acquireRelease(
     Effect.sync(() =>
       ipc.onMessage(CHAT_ACTIVE_ENVIRONMENT_CHANNEL, (event, argument) => {

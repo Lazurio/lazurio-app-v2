@@ -515,7 +515,7 @@ interface SwitcherText {
   readonly title: string;
   // "{keys}" stands for the shortcut, as the system writes it.
   readonly shortcut: string;
-  // What the choice changes: the right panel and the window's frame, never Chat (v2#48).
+  // What the frame shows and what a choice does: a new thread there in Chat, the right panel's.
   readonly scope: string;
   readonly search: string;
   readonly close: string;
@@ -543,7 +543,7 @@ const cs: Text = {
     title: "Prostředí",
     shortcut: "Zkratka: {keys}",
     scope:
-      "Rámeček okna ukazuje Prostředí vlákna, ve kterém pracujete. Volba ho otevře v Chatu i v pravém panelu.",
+      "Rámeček okna ukazuje Prostředí vlákna, ve kterém pracujete. Volba v něm otevře nové vlákno a ukáže ho v pravém panelu, když je otevřený.",
     search: "Hledat Prostředí",
     close: "Zavřít",
     current: "Aktuální",
@@ -1046,7 +1046,7 @@ const en: Text = {
     title: "Environment",
     shortcut: "Shortcut: {keys}",
     scope:
-      "The window's frame shows the Environment of the thread you work in. Choosing one opens it in Chat and in the right panel.",
+      "The window's frame shows the Environment of the thread you work in. Choosing one starts a thread there and shows it in the right panel when that is open.",
     search: "Search Environments",
     close: "Close",
     current: "Current",

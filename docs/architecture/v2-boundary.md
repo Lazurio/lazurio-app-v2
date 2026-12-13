@@ -27,12 +27,12 @@ This document states the binding architectural boundary for **`Lazurio/lazurio-a
 
 ## 4. Token-Free Chat Transport & Upstream Semantic Dependencies (`Varianta C+`)
 
-- **Isolated `persist:lazurio-chat` IPC boundary (0 → 5 channels, all sender-authorized via `authorizeChatSender`):**
+- **Isolated `persist:lazurio-chat` IPC boundary (0 → 5 channels; the four from Chat are sender-authorized via `authorizeChatSender`, the one to Chat goes only to registered Chat views):**
   1. `lazurio:chat-environments` — lists and updates main-process-managed Environment descriptors (`environmentId`, `label`, optional `organization`); carries zero tokens, keys, or upstream URLs.
   2. `lazurio:chat-socket-open` — transfers a `MessagePort` for an allowlisted Environment socket (`/ws` using `use: "rpc"` or `/ws/voice` using `use: "media"`); strips any renderer-supplied `wsTicket`/`dpop`/`token` query parameters and closes all ports for an Environment immediately on credential generation change, `0252` refusal, disconnect, or sign-out.
   3. `lazurio:chat-open-external` — opens allowlisted `https:` / `http:` links only.
-  4. `lazurio:chat-active-environment` — Chat reports the Environment of its open thread (`environmentId` or `null`; Lazurio/t3code#361). The main process keeps only an id its catalog lists, from a registered Chat view, and drops it when that view goes (sign-out, account switch) or the id leaves the catalog; the 0248 frame and the switcher follow it.
-  5. `lazurio:chat-open-environment` — the main process asks the registered Chat views to open a listed Environment (a new thread there) when the person chooses it in the switcher. It carries only that id.
+  4. `lazurio:chat-active-environment` — Chat reports the Environment of its open thread (`environmentId` or `null`; Lazurio/t3code#361). The main process keeps only an id its catalog lists, from a registered Chat view, and drops it on sign-out, when that view goes, or when the id leaves the catalog; an id listed again does not bring it back. The 0248 frame and the switcher follow it.
+  5. `lazurio:chat-open-environment` — the main process asks the registered Chat views to open a listed Environment (a new thread there) when the person chooses it in the switcher. It carries only that id; a view not registered yet gets no request.
 - **Main-process HTTP proxy (`lazurio-app://<envId>.env/`):**
   - Runs on a separate subhost origin from `lazurio-app://shell` (`corsEnabled: true`, `Access-Control-Allow-Origin: lazurio-app://shell`) so `script-src` on `lazurio-app://shell` never permits executing proxied responses.
   - Enforces an explicit deny-before-allow blocklist for `/api/auth/**`, `/oauth/**`, `/.lazurio/**`, `/api/peer-link/**`, `/api/t3-connect/**`, `/api/connect/**`, and `/.well-known/oauth-*` (each individually mutation-tested in `NativeChatRelay.test.ts`), followed by a strict allowlist of `EnvironmentHttpApi` routes (including `/api/voice/*` with a 20 MiB body cap restricted strictly to `/api/voice/transcribe` and `/api/voice/cloud/:provider/transcribe`).

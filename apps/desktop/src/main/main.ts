@@ -1831,9 +1831,9 @@ const program = Effect.gen(function* () {
       const relay = chatRelay.value;
       yield* Effect.acquireRelease(
         Effect.sync(() =>
+          // The bar subscribes to the switcher (ShellBridge), so this redraws it and the frame.
           relay.onActiveEnvironmentChange(() => {
             Effect.runForkWith(panelServices)(switcher.refreshed);
-            shellBridge.changed();
           }),
         ),
         (stop) => Effect.sync(stop),

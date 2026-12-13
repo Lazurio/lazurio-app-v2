@@ -394,10 +394,15 @@ describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252
 
         const { ipc, handlers, portHandlers, messageHandlers } = makeFakeRelayIpc();
 
+        let listsNone = false;
         yield* Effect.scoped(
           Effect.gen(function* () {
             const relay = yield* serveNativeChatRelay({
-              catalog,
+              // The catalog can empty (sign-out) and list the same id again (account switch).
+              catalog: {
+                ...catalog,
+                listAvailable: () => (listsNone ? [] : catalog.listAvailable()),
+              },
               session: {
                 connect: () => Effect.die(new Error("connect not needed while grant is active")),
                 getActiveGrant: (envId) =>
@@ -687,6 +692,22 @@ describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252
             assert.strictEqual(sentToView.length, sentBeforeSwitch);
             assert.deepStrictEqual(newSent.slice(-1), [ENV_ID]);
             const newMain = makeMainFrame("lazurio-app://shell/index.html");
+            activeHandler(
+              {
+                sender: { id: 56, isDestroyed: () => false, mainFrame: newMain },
+                senderFrame: newMain,
+              },
+              { environmentId: ENV_ID },
+            );
+            assert.strictEqual(relay.activeEnvironment(), ENV_ID);
+            // The catalog empties and lists the same id again: the earlier report does not
+            // come back; only a new report from Chat sets it.
+            listsNone = true;
+            relay.notifyEnvironmentsChanged();
+            assert.isNull(relay.activeEnvironment());
+            listsNone = false;
+            relay.notifyEnvironmentsChanged();
+            assert.isNull(relay.activeEnvironment());
             activeHandler(
               {
                 sender: { id: 56, isDestroyed: () => false, mainFrame: newMain },

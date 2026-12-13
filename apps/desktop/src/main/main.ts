@@ -647,8 +647,8 @@ const program = Effect.gen(function* () {
   const hooks = yield* testHooks;
   // Electron quits by itself once the last window closes and nothing listens for it. While the
   // program ends, its own listener (endByLastWindow) goes before the windows of parts that started
-  // later, Native Chat's and Agent Desktop's: their close would start a second quit, which the start's
-  // hold (holdQuit) keeps waiting. This listener does nothing and stays to the program's end (#26).
+  // later, as Agent Desktop's: their close would start a second quit, which the start's hold
+  // (holdQuit) keeps waiting. This listener does nothing and stays to the program's end (#26).
   yield* Effect.acquireRelease(
     Effect.sync(() => {
       const lastWindowKept = () => {};

@@ -1,8 +1,8 @@
-// End-to-end: a quit with Native Chat's window open ends as one quit (#26). While the program ends,
-// its parts end last-started first, and Native Chat's window closes after the program's own
-// "window-all-closed" listener went: Electron would then start a second quit by itself, which the
-// start's hold (holdQuit, main.ts) keeps waiting and says as "quit-held". The app keeps a listener
-// to its end, so no second quit comes.
+// End-to-end: a quit with Native Chat and Agent Desktop's window open ends as one quit (#26). While
+// the program ends, its parts end last-started first, and Agent Desktop's window closes after the
+// program's own "window-all-closed" listener went: Electron would then start a second quit by
+// itself, which the start's hold (holdQuit, main.ts) keeps waiting and says as "quit-held". The app
+// keeps a listener to its end, so no second quit comes.
 // @effect-diagnostics-next-line nodeBuiltinImport:off - The test reads the app's data on disk.
 import * as NodeFS from "node:fs";
 // @effect-diagnostics-next-line nodeBuiltinImport:off - The test resolves the app's path.
@@ -35,6 +35,15 @@ const launch = () => {
       LAZURIO_APP_E2E: "true",
       LAZURIO_APP_E2E_USER_DATA: userData,
       LAZURIO_APP_NATIVE_CHAT: "true",
+      LAZURIO_APP_E2E_NODE: process.execPath,
+      LAZURIO_APP_E2E_DEVICE_HELPER: NodePath.resolve(
+        import.meta.dirname,
+        "..",
+        "src",
+        "main",
+        "fake-device-helper.ts",
+      ),
+      LAZURIO_FAKE_DEVICE_AGENT_FILE: NodePath.join(userData, "agent"),
       LAZURIO_APP_E2E_NATIVE_CHAT_ENVIRONMENTS: JSON.stringify([
         {
           id: "00000000-0000-4000-8000-0000000e0001",
@@ -48,7 +57,7 @@ const launch = () => {
   });
 };
 
-describe("a quit with Native Chat's window open", () => {
+describe("a quit with Native Chat and Agent Desktop's window open", () => {
   it("ends as one quit: its windows close without starting a second, held one", async () => {
     const running = await launch();
     app = running;
@@ -62,6 +71,15 @@ describe("a quit with Native Chat's window open", () => {
           .some((each) => each.getURL().includes("view=unified-topbar") && !each.isLoading()),
       );
       if (open) break;
+    }
+    // Agent Desktop's window from the View menu: the window that closes last while the program ends.
+    await running.evaluate(({ Menu }) => {
+      const items = Menu.getApplicationMenu()?.items.flatMap((item) => item.submenu?.items ?? []);
+      items?.find((item) => item.label === "Agent Desktop…")?.click();
+    });
+    for (;;) {
+      const count = await running.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows().length);
+      if (count >= 2) break;
     }
     await running.close();
     app = undefined;

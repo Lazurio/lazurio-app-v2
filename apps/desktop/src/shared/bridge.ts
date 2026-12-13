@@ -48,12 +48,8 @@ export const RETRY_PAGE_CHANNEL = "lazurio:retry-page";
 export const FIRST_PAGE_CHANNEL = "lazurio:first-page";
 // Opens the Agent Desktop window (DevicePanel.ts), from the label that says an agent works.
 export const DEVICE_OPEN_WINDOW_CHANNEL = "lazurio:device-open-window";
-// The main window's tabs (#82): their state, every change of it, and what the strip asks for.
-export const TABS_CHANNEL = "lazurio:tabs";
-export const TABS_CHANGED_CHANNEL = "lazurio:tabs-changed";
-export const TAB_COMMAND_CHANNEL = "lazurio:tab-command";
-// The unified window's top bar (round 6), with Native Chat's flag only: the Environment switcher's
-// and the right panel's state, its changes, and what the bar asks for (ShellBridge.ts).
+// The unified window's top bar (ShellBridge.ts): navigation, download sentence, microphone notice,
+// status bubble clearance, and (with Native Chat) Environment switcher and 0248 frame.
 export const SHELL_STATE_CHANNEL = "lazurio:shell-state";
 export const SHELL_STATE_CHANGED_CHANNEL = "lazurio:shell-state-changed";
 export const SHELL_COMMAND_CHANNEL = "lazurio:shell-command";
@@ -337,39 +333,13 @@ export interface AppStatus {
   readonly statusFullWidth?: boolean;
 }
 
-// The main window's top bar state, as the main process gives it: single-page navigation,
-// microphone-refused notice, download sentence, and bubble clearance.
-export interface TabsView {
-  readonly hasPage: boolean;
-  readonly loading: boolean;
-  // The page asked for the microphone, which the app refused (main/PagePermissions.ts).
-  readonly microphone?: true;
-  // Where the page can go in its history.
-  readonly canGoBack: boolean;
-  readonly canGoForward: boolean;
-  // A download a page started, said in one sentence in the strip (main/Downloads.ts).
-  readonly download?: DownloadNote;
-  // The height under the strip, where its bubble may lie over the page.
-  readonly bubbleRoom?: number;
-}
-
-// A download as the strip says it: its file's name and the name of the folder it goes to, never a
+// A download as the top bar says it: its file's name and the name of the folder it goes to, never a
 // path. A cancelled download says nothing: the person chose it.
 export interface DownloadNote {
   readonly phase: "saving" | "saved" | "failed";
   readonly name: string;
   readonly folder: string;
 }
-
-// Legacy tab-strip command shape kept for LazurioBridge.tabs until Kolo 7.4 removes TABS_* from preload.
-type TabCommand =
-  | { readonly _tag: "Back" }
-  | { readonly _tag: "Forward" }
-  // Shows the file of the download the strip speaks of in the system's file manager.
-  | { readonly _tag: "ShowDownload" }
-  // The bubble "Status" under the strip: the height it takes over the page, 0 once it closed.
-  | { readonly _tag: "Bubble"; readonly height: number }
-  | { readonly _tag: "Reload" };
 
 // The Environment switcher as the top bar draws it (EnvironmentSwitcher.ts): names, kinds and the
 // cursor only, never an Environment's id, address or token. The bar chooses by the cursor.
@@ -468,8 +438,7 @@ export interface LazurioBridge {
   readonly signOut: () => Promise<void>;
   // Agent Desktop. Only the app's local windows have it, never a remote page.
   readonly device: DeviceBridge;
-  readonly tabs: TabsBridge;
-  // The unified window's top bar; its main process answers only with Native Chat's flag.
+  // The unified window's top bar (ShellBridge.ts): answers only registered top-bar main frames.
   readonly shell: ShellBridge;
 }
 
@@ -478,13 +447,6 @@ interface ShellBridge {
   // Calls the listener with the whole state after every change; the result stops it.
   readonly subscribe: (listener: (view: ShellView) => void) => () => void;
   readonly command: (command: ShellCommand) => Promise<void>;
-}
-
-interface TabsBridge {
-  readonly getState: () => Promise<TabsView>;
-  // Calls the listener with the whole state after every change; the result stops it.
-  readonly subscribe: (listener: (view: TabsView) => void) => () => void;
-  readonly command: (command: TabCommand) => Promise<void>;
 }
 
 interface DeviceBridge {

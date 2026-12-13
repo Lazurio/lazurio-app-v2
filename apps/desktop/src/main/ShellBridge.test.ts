@@ -1,5 +1,9 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 
 import { decodeShellCommand, mayAskShell, type ShellAsk } from "./ShellBridge.ts";
 
@@ -89,4 +93,31 @@ describe("the shell's bridge", () => {
   ])("refuses $case", ({ command }) => {
     assert.isTrue(Option.isNone(decodeShellCommand(command)));
   });
+
+  it.effect("removes legacy TABS_* channels from preload.ts and bridge.ts in favor of shell", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const srcRoot = path.resolve(import.meta.dirname, "..");
+      const preload = yield* fileSystem.readFileString(path.join(srcRoot, "preload/preload.ts"));
+      const bridge = yield* fileSystem.readFileString(path.join(srcRoot, "shared/bridge.ts"));
+
+      for (const removed of [
+        "TABS_CHANNEL",
+        "TABS_CHANGED_CHANNEL",
+        "TAB_COMMAND_CHANNEL",
+        "lazurio:tabs",
+        "lazurio:tab-command",
+        "TabsView",
+        "TabCommand",
+        "TabsBridge",
+      ]) {
+        assert.notInclude(preload, removed);
+        assert.notInclude(bridge, removed);
+      }
+      assert.include(preload, "SHELL_STATE_CHANNEL");
+      assert.include(preload, "SHELL_STATE_CHANGED_CHANNEL");
+      assert.include(preload, "SHELL_COMMAND_CHANNEL");
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
 });

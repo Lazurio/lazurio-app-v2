@@ -173,6 +173,7 @@ it("drops the old panel, Chat document, frame and selection on sign-out", async 
   assert.isDefined(old.panel);
   assert.isDefined(old.chat);
   const previous = await bar.evaluate(() => window.lazurio.shell.getState());
+  assert.isDefined(previous.switcher);
   assert.isNotNull(previous.switcher.current);
   assert.isTrue(previous.panel.open);
   await bar.evaluate(() => window.lazurio.signOut());
@@ -205,6 +206,7 @@ it("drops the old panel, Chat document, frame and selection on sign-out", async 
   const after = await bar.evaluate(() => window.lazurio.shell.getState());
   assert.isFalse(after.panel.open);
   assert.isNull(after.frame);
+  assert.isDefined(after.switcher);
   assert.isNull(after.switcher.current);
   assert.deepStrictEqual(
     after.switcher.sections.flatMap((section) => section.rows),

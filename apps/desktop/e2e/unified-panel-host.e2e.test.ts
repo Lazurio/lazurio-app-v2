@@ -244,7 +244,9 @@ describe("unified right panel host (Round 7.2)", () => {
                 view.webContents.session !== session.defaultSession &&
                 view.webContents.session !== chat,
             );
-          return panel?.webContents.getURL() ?? "";
+          return panel !== undefined && !panel.webContents.isLoadingMainFrame()
+            ? panel.webContents.getURL()
+            : "";
         });
       try {
         const bar = await localPage(envApp, "view=unified-topbar");
@@ -311,7 +313,7 @@ describe("unified right panel host (Round 7.2)", () => {
         });
         await expect.poll(panelUrl).toBe(ENV_LAUNCHPAD);
 
-        await envApp.evaluate(({ BaseWindow, session }) => {
+        const clickedBroken = await envApp.evaluate(async ({ BaseWindow, session }) => {
           const window = BaseWindow.getAllWindows().find((each) =>
             each.contentView.children.some(
               (child) =>
@@ -329,12 +331,13 @@ describe("unified right panel host (Round 7.2)", () => {
                 view.webContents.session !== session.defaultSession &&
                 view.webContents.session !== chat,
             );
-          void panel?.webContents.executeJavaScript(
-            `document.getElementById("broken").click()`,
+          return (await panel?.webContents.executeJavaScript(
+            `(() => { const link = document.getElementById("broken"); if (link === null) return "missing"; link.click(); return "clicked"; })()`,
             true,
-          );
+          )) as string;
         });
-        await expect.poll(() => unifiedWaitingCount(envApp)).toBe(1);
+        assert.strictEqual(clickedBroken, "clicked");
+        await expect.poll(() => unifiedWaitingCount(envApp), { timeout: 10_000 }).toBe(1);
 
         const cover = await localPage(envApp, "problem=failed");
         const retryButton = cover.locator('[data-action="page-retry"]');
@@ -468,7 +471,9 @@ describe("unified right panel host (Round 7.2)", () => {
               view.webContents.session !== session.defaultSession &&
               view.webContents.session !== chat,
           );
-        return panel?.webContents.getURL() ?? "";
+        return panel !== undefined && !panel.webContents.isLoadingMainFrame()
+          ? panel.webContents.getURL()
+          : "";
       });
     try {
       const bar = await localPage(envApp, "view=unified-topbar");
@@ -501,7 +506,7 @@ describe("unified right panel host (Round 7.2)", () => {
 
       // A failed subpage shows the failed cover (no auto-retry); F5 on the cover reloads it.
       flakyAllowed = false;
-      await envApp.evaluate(({ BaseWindow, session }) => {
+      const clickedFlaky = await envApp.evaluate(async ({ BaseWindow, session }) => {
         const window = BaseWindow.getAllWindows().find((each) =>
           each.contentView.children.some(
             (child) =>
@@ -519,8 +524,12 @@ describe("unified right panel host (Round 7.2)", () => {
               view.webContents.session !== session.defaultSession &&
               view.webContents.session !== chat,
           );
-        void panel?.webContents.executeJavaScript(`document.getElementById("flaky").click()`, true);
+        return (await panel?.webContents.executeJavaScript(
+          `(() => { const link = document.getElementById("flaky"); if (link === null) return "missing"; link.click(); return "clicked"; })()`,
+          true,
+        )) as string;
       });
+      assert.strictEqual(clickedFlaky, "clicked");
       await expect.poll(() => unifiedWaitingCount(envApp), { timeout: 10_000 }).toBe(1);
 
       const failedCover = await localPage(envApp, "problem=failed");

@@ -351,8 +351,9 @@ describe("readUpdateConfig", () => {
 
   it.effect("refuses two documents with a fixed message, though js-yaml gives no line", () =>
     Effect.gen(function* () {
-      const error = yield* Effect.flip(
-        readUpdateConfig(`provider: github\n---\ntoken: ${MARKER}\n`),
+      const error = yield* readUpdateConfig(`provider: github\n---\ntoken: ${MARKER}\n`).pipe(
+        Effect.asVoid,
+        Effect.flip,
       );
       assert.strictEqual(error._tag, "UnreadableUpdateConfig");
       assert.strictEqual(error.message, "app-update.yml is not readable as YAML");
@@ -367,7 +368,7 @@ describe("readUpdateConfig", () => {
         `${MARKER}: a\n${MARKER}: b\n`,
         `owner: !<tag:${MARKER}> x\n`,
       ]) {
-        const error = yield* Effect.flip(readUpdateConfig(text));
+        const error = yield* readUpdateConfig(text).pipe(Effect.asVoid, Effect.flip);
         assert.match(error.message, /^app-update\.yml is not readable as YAML( \(line \d+\))?$/);
         assert.notInclude(String(error), MARKER);
         assert.notInclude(JSON.stringify(error), MARKER);

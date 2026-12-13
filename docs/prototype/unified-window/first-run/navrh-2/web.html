@@ -599,6 +599,10 @@
           </section></main></div>`;
       const item = (name, why, sub = "", off = false) =>
         `<div class="item${off ? " item--off" : ""}"><div><div class="item__name">${name}</div>${sub ? `<div class="item__sub">${sub}</div>` : ""}${why ? `<div class="item__why">${why}</div>` : ""}</div>${off ? "" : '<span class="item__go">Otevřít</span>'}</div>`;
+      // Simulation only: the request exists after an explicit click and only once; Back, Cancel
+      // and another account submit nothing. No network call.
+      const invite = { requested: false, submitted: 0 };
+      window.__invite = invite;
       const S = {
         vetveni: {
           label: "0 Větvení po přihlášení",
@@ -609,7 +613,7 @@
               <div class="node node--q"><b>Ověření z Auth</b>členství v Organizaci, účinné role v Aplikacích, přidělená Prostředí (Auth#291)</div><span class="arrow">→</span>
               <div class="node node--q"><b>Odkud přišel?</b>přímý odkaz do přidělené Aplikace, pozvánka ke členství, nebo obecný vstup</div></div>
             <div class="lanes">
-              <div class="lane"><h2>G1 · vydaná Aplikace</h2><small>host, žádné Prostředí</small><div class="node"><b>Přímý odkaz do přidělené Aplikace</b>po ověření role rovnou do ní (Finance)</div><div class="node"><b>Pozvánka ke členství</b>po přihlášení jen žádost Adminovi, žádná role (Auth B1)</div><div class="node"><b>Obecný vstup</b>jen povolené Aplikace s rolí</div><div class="node">Bez schválení zařízení, Buddyho, GitHubu, instalace i Tailscale</div></div>
+              <div class="lane"><h2>G1 · vydaná Aplikace</h2><small>host, žádné Prostředí</small><div class="node"><b>Přímý odkaz do přidělené Aplikace</b>po ověření role rovnou do ní (Finance)</div><div class="node"><b>Pozvánka ke členství</b>po přihlášení jen žádost Adminovi, žádná role (Auth B1)</div><div class="node node--q"><b>Náš návrh UX, ne pravidlo B1</b>před podáním ukázat použitý účet; „Požádat o členství“, „Použít jiný účet“ nebo „Zrušit“</div><div class="node"><b>Obecný vstup</b>jen povolené Aplikace s rolí</div><div class="node">Bez schválení zařízení, Buddyho, GitHubu, instalace i Tailscale</div></div>
               <div class="lane"><h2>G2 · bez přístupu</h2><small>účet ano, Aplikace a Prostředí ne</small><div class="node">Zatím nemá přidělenou žádnou Aplikaci ani Prostředí</div><div class="node">Obecná žádost o přístup ke zkopírování pro vlastního Admina, nic se neodesílá</div></div>
               <div class="lane"><h2>G3 · jedno Pracovní, bez Buddyho</h2><small>Lazurio App na počítači</small><div class="node">Otevře se rovnou Chat v tom Prostředí</div><div class="node">Aplikace tlačítkem Aplikace vpravo nahoře, návrat do stejného vlákna</div><div class="node">Telefon mimo síť Prostředí: nejdřív to, co jde otevřít hned; u Prostředí, kde ho otevřít</div></div>
               <div class="lane"><h2>G4 · víc Prostředí a Aplikací</h2><small>s Buddym, i víc Organizací</small><div class="node">Jedna volba: Moje práce a Aplikace, u každé důvod a Organizace</div><div class="node">Přepnutí znovu ověří práva a oddělí vlákna</div></div>
@@ -633,16 +637,41 @@
         "g1-pozvanka-telefon": {
           label: "G1 Telefon · pozvánka ke členství",
           w: 390,
-          html: () => generic("g1-zadost-telefon"),
+          html: () => generic("g1-pozvanka-potvrzeni"),
         },
-        "g1-zadost-telefon": {
-          label: "G1 Telefon · po pozvánce jen žádost",
+        "g1-pozvanka-potvrzeni": {
+          label: "G1 Telefon · pozvánka: potvrzení účtu (návrh UX)",
           w: 390,
           html: () => `
-          <div class="page">${webbar(true)}<main class="main"><section class="card" role="status">
+          <div class="page">${webbar(true, "")}<main class="main"><section class="card">
+            <span class="badge badge--muted">Pozvánka ke členství</span>
+            <h1>Požádat o členství tímto účtem?</h1>
+            <div class="target"><span class="target__icon">${ME.ini}</span><div><div class="target__name">${ME.name}</div><div class="target__sub">${ME.mail}</div></div></div>
+            <p>Pozvánka je jednorázová. Když požádáte o členství, pozvánka se použije a vznikne žádost, o které rozhodne Admin. Žádost sama vám přístup nedává.</p>
+            ${
+              invite.requested
+                ? `<p class="note" role="status">Žádost už je podaná. Další se nepodá.</p>`
+                : `<div class="actions"><button class="btn" type="button" data-request="1">Požádat o členství</button><button class="btn btn--outline" type="button" data-go="g1-pozvanka-telefon">Použít jiný účet</button><button class="btn btn--outline" type="button" data-go="g1-pozvanka-zruseno">Zrušit</button></div>`
+            }
+          </section></main></div>`,
+        },
+        "g1-pozvanka-zruseno": {
+          label: "G1 Telefon · pozvánka: zrušeno",
+          w: 390,
+          html: () => `
+          <div class="page">${webbar(true, "")}<main class="main"><section class="card" role="status">
+            <h1>Nic jsme nepodali</h1>
+            <p>Pozvánka zůstala nepoužitá. Můžete ji otevřít znovu, až budete chtít.</p>
+          </section></main></div>`,
+        },
+        "g1-zadost-telefon": {
+          label: "G1 Telefon · žádost čeká",
+          w: 390,
+          html: () => `
+          <div class="page">${webbar(true, "")}<main class="main"><section class="card" role="status">
             <span class="badge badge--muted">Žádost o členství</span>
-            <h1>Žádost o členství je zapsaná</h1>
-            <p>Pozvánka do Organizace <strong>${ORG}</strong> vám zatím žádný přístup nedává. O členství a roli rozhodne Admin Organizace. Až rozhodne, uvidíte své Aplikace tady.</p>
+            <h1>Žádost čeká na vyřízení</h1>
+            <p>Žádost sama vám přístup k Aplikacím nedává.</p>
           </section></main></div>`,
         },
         "g1-aplikace-desktop": {
@@ -723,6 +752,20 @@
       function render(key) {
         const st = S[key] || S["vetveni"];
         document.getElementById("root").innerHTML = st.html();
+        document
+          .getElementById("root")
+          .querySelectorAll("[data-request]")
+          .forEach((b) =>
+            b.addEventListener("click", () => {
+              if (invite.requested) return;
+              invite.requested = true;
+              invite.submitted += 1;
+              const u = new URL(location.href);
+              u.searchParams.set("state", "g1-zadost-telefon");
+              history.pushState(null, "", u);
+              render("g1-zadost-telefon");
+            }),
+          );
         document
           .getElementById("root")
           .querySelectorAll("[data-go]")

@@ -9,6 +9,7 @@ import { afterEach, assert, describe, it } from "@effect/vitest";
 import { _electron, type ElectronApplication } from "playwright-core";
 
 import { removeUserData, temporaryUserData } from "./user-data.ts";
+import { answerOpenOrders } from "./chat-answers.ts";
 
 let app: ElectronApplication | undefined;
 let userData: string | undefined;
@@ -123,6 +124,7 @@ describe("the unified window's 0248 frame", () => {
     ]);
     // The person's own Work Environment first: no frame.
     assert.strictEqual((await framed(app, false)).topbar.x, 0);
+    await answerOpenOrders(app);
     // Domů lists Work, then Team: the top bar opens the switcher, moves to Team and chooses it.
     await app.evaluate(async ({ webContents }) => {
       const bar = webContents

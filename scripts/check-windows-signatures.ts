@@ -8,10 +8,10 @@ import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Schema from "effect/Schema";
-import { YAMLException, load } from "js-yaml";
 
 import {
   readListing,
+  readUpdateConfig,
   requiredWindowsFiles,
   signatureProblems,
   signedFilesFrom,
@@ -25,11 +25,6 @@ class UnsignedBuild extends Schema.TaggedError<UnsignedBuild>()("UnsignedBuild",
     return `the Windows build is not signed as expected:\n${this.problems.join("\n")}`;
   }
 }
-
-class UnreadableUpdateConfig extends Schema.TaggedError<UnreadableUpdateConfig>()(
-  "UnreadableUpdateConfig",
-  { detail: Schema.String },
-) {}
 
 const program = Effect.gen(function* () {
   const listing = yield* Config.String("WINDOWS_SIGNATURES");
@@ -49,17 +44,7 @@ const program = Effect.gen(function* () {
   const updateConfigText = yield* fs.readFileString(
     `${installDir.replace(/[\\/]+$/, "")}\\resources\\app-update.yml`,
   );
-  const updateConfig = yield* Effect.try({
-    try: () => load(updateConfigText),
-    // Only the reason and line: js-yaml's message quotes the file, and the log may be public.
-    catch: (error) =>
-      new UnreadableUpdateConfig({
-        detail:
-          error instanceof YAMLException
-            ? `${error.reason} at line ${error.mark.line + 1}`
-            : "not readable as YAML",
-      }),
-  });
+  const updateConfig = yield* readUpdateConfig(updateConfigText);
   // Both checks report an unset publisher; it is said once.
   const problems = new Set([
     ...mapped.problems,

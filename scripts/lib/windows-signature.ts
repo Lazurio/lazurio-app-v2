@@ -2,7 +2,9 @@
 // publisher, and whether the installed app keeps that publisher for its updates (#8). The
 // publisher is compared as electron-updater 6.8.9 compares an update's signer.
 import { parseDn } from "builder-util-runtime";
+import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import { YAMLException, load } from "js-yaml";
 
 // System.Management.Automation.SignatureStatus.Valid, as ConvertTo-Json writes the enum.
 export const VALID = 0;
@@ -182,3 +184,33 @@ export const signedFilesFrom = (
   }
   return { files, problems };
 };
+
+// A fixed message and at most a line number: js-yaml's reason and message can quote the file
+// (loader.js, exception.js), and the log may be public.
+export class UnreadableUpdateConfig extends Schema.TaggedError<UnreadableUpdateConfig>()(
+  "UnreadableUpdateConfig",
+  { line: Schema.NullOr(Schema.Number) },
+) {
+  override get message(): string {
+    return `app-update.yml is not readable as YAML${this.line === null ? "" : ` (line ${this.line})`}`;
+  }
+}
+
+// js-yaml 4.3.2 throws some errors without a mark, such as for a second document.
+const lineOf = (error: unknown): number | null => {
+  if (!(error instanceof YAMLException)) return null;
+  const mark: unknown = error.mark;
+  return typeof mark === "object" &&
+    mark !== null &&
+    "line" in mark &&
+    typeof mark.line === "number"
+    ? mark.line + 1
+    : null;
+};
+
+// Reads app-update.yml with js-yaml, as electron-updater 6.8.9 does.
+export const readUpdateConfig = (text: string) =>
+  Effect.try({
+    try: () => load(text),
+    catch: (error) => new UnreadableUpdateConfig({ line: lineOf(error) }),
+  });

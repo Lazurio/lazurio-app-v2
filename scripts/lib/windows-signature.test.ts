@@ -5,6 +5,7 @@ import {
   VALID,
   publisherMatches,
   readListing,
+  readUpdateConfig,
   requiredWindowsFiles,
   signatureProblems,
   signedFilesFrom,
@@ -333,4 +334,44 @@ describe("signedFilesFrom", () => {
     const result = signedFilesFrom([], { release: "release", installed: FOLDERS.installed });
     assert.deepStrictEqual(result.problems, ["the release folder is not an absolute Windows path"]);
   });
+});
+
+describe("readUpdateConfig", () => {
+  // A made-up marker standing for a token; it must never reach the error.
+  const MARKER = "SYNTHETIC-MARKER-7f3a";
+
+  it.effect("reads a single document", () =>
+    Effect.gen(function* () {
+      assert.deepStrictEqual(yield* readUpdateConfig("provider: github\nrepo: example-app\n"), {
+        provider: "github",
+        repo: "example-app",
+      });
+    }),
+  );
+
+  it.effect("refuses two documents with a fixed message, though js-yaml gives no line", () =>
+    Effect.gen(function* () {
+      const error = yield* Effect.flip(
+        readUpdateConfig(`provider: github\n---\ntoken: ${MARKER}\n`),
+      );
+      assert.strictEqual(error._tag, "UnreadableUpdateConfig");
+      assert.strictEqual(error.message, "app-update.yml is not readable as YAML");
+      assert.notInclude(String(error), MARKER);
+    }),
+  );
+
+  it.effect("refuses a broken document by its line only, never quoting it", () =>
+    Effect.gen(function* () {
+      for (const text of [
+        `owner: Example\ntoken: ${MARKER}\n  bad: [\n`,
+        `${MARKER}: a\n${MARKER}: b\n`,
+        `owner: !<tag:${MARKER}> x\n`,
+      ]) {
+        const error = yield* Effect.flip(readUpdateConfig(text));
+        assert.match(error.message, /^app-update\.yml is not readable as YAML( \(line \d+\))?$/);
+        assert.notInclude(String(error), MARKER);
+        assert.notInclude(JSON.stringify(error), MARKER);
+      }
+    }),
+  );
 });

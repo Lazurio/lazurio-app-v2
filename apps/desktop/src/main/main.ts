@@ -166,6 +166,8 @@ const testHooks = Effect.gen(function* () {
       signInOffered: undefined as ((address: string) => void) | undefined,
       // How the program's end began, for a test's order of events; nothing in the app.
       programEnds: (_how: string) => {},
+      // Each step of a quit, so a test that waits on one says which; nothing in the app.
+      quitStep: (_step: string) => {},
     };
   }
   // A launch may keep its data apart from the development profile, before the app is ready.
@@ -326,6 +328,11 @@ const testHooks = Effect.gen(function* () {
     // The program's end in the same file as the restarts, so their order shows.
     programEnds: (how: string) =>
       NodeFS.appendFileSync(`${Electron.app.getPath("userData")}/e2e-restarts`, `ends ${how}\n`),
+    // A quit's steps in the output and, since a quit may cut the output off, in the file too.
+    quitStep: (step: string) => {
+      NodeFS.appendFileSync(`${Electron.app.getPath("userData")}/e2e-restarts`, `quit ${step}\n`);
+      process.stdout.write(`lazurio-app-e2e quit ${step}\n`);
+    },
     // The real quit of a restart, without the new process a test cannot follow.
     restartApp: (args: ReadonlyArray<string>) =>
       restartGate.request(args, (merged) =>
@@ -645,6 +652,8 @@ const program = Effect.gen(function* () {
   const path = yield* Path.Path;
   Electron.app.setPath("userData", path.join(Electron.app.getPath("appData"), DATA_FOLDER));
   const hooks = yield* testHooks;
+  // Released last of the program's scope: a quit's step once every other finalizer ran.
+  yield* Effect.addFinalizer(() => Effect.sync(() => hooks.quitStep("finalizers ended")));
   // Electron quits by itself when the last window closes with no listener. Parts end last-started
   // first, so endByLastWindow goes before earlier parts' windows (Agent Desktop's), whose close
   // would start a second quit that holdQuit keeps waiting. This no-op stays to the end (#26).
@@ -1855,6 +1864,7 @@ const program = Effect.gen(function* () {
             updates.quitLeavesUpdate(),
           ),
         );
+        hooks.quitStep(`before-quit ${step}`);
         if (step === "end-program") {
           endProgram("before-quit")();
           return;
@@ -2142,10 +2152,13 @@ const program = Effect.gen(function* () {
   );
   // A downloaded update installs when the app ends, or the install a quit started finishes first.
   // The switches stop before anything else ends, with no notice.
+  hooks.quitStep("program left its run");
   quitting = true;
   restartGate.quit();
   yield* switches.appEnds;
+  hooks.quitStep("switches ended");
   yield* updates.installOnQuit;
+  hooks.quitStep("finalizers start");
 });
 
 NodeRuntime.runMain(

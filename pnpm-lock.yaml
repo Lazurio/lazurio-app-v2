@@ -203,6 +203,9 @@ catalogs:
     '@vitejs/plugin-react':
       specifier: 6.1.2
       version: 6.1.2
+    builder-util-runtime:
+      specifier: 9.7.0
+      version: 9.7.0
     effect:
       specifier: 4.1.2
       version: 4.1.2
@@ -373,6 +376,9 @@ importers:
       '@lazurio/app-shared':
         specifier: workspace:*
         version: link:../packages/shared
+      builder-util-runtime:
+        specifier: 'catalog:'
+        version: 9.7.0(supports-color@7.2.0)
       effect:
         specifier: 'catalog:'
         version: 4.1.2

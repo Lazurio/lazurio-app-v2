@@ -10,6 +10,7 @@
   "dependencies": {
     "@effect/platform-node": "catalog:",
     "@lazurio/app-shared": "workspace:*",
+    "builder-util-runtime": "catalog:",
     "effect": "catalog:"
   },
   "devDependencies": {

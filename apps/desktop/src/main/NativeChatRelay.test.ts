@@ -1655,6 +1655,23 @@ describe("NativeChatRelay keeps the switcher's choice until Chat opens it", () =
     }),
   );
 
+  it.effect("lets a later choice of Chat's own Environment stop an earlier one Chat waits on", () =>
+    withRelay(({ relay, addView, report, timers }) => {
+      const opened = addView(91);
+      report(91, ENV_ID);
+      relay.openEnvironment(ENV_B);
+      // Chat is in ENV_ID and waits on ENV_B; choosing ENV_ID again must reach Chat, which stops
+      // that wait only on another request.
+      relay.openEnvironment(ENV_ID);
+      assert.deepStrictEqual(opened, [ENV_B, ENV_ID]);
+      assert.isNull(relay.openState());
+      assert.strictEqual(timers.pending(), 0);
+      // With nothing waiting, choosing it again asks nothing.
+      relay.openEnvironment(ENV_ID);
+      assert.deepStrictEqual(opened, [ENV_B, ENV_ID]);
+    }),
+  );
+
   it.effect("ends a pending choice and its timer when the relay closes", () =>
     withRelay(({ relay, timers }) => {
       relay.openEnvironment(ENV_ID);

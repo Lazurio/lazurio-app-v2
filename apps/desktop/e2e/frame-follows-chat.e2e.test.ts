@@ -282,6 +282,16 @@ describe("the 0248 frame and the switcher with Chat's open thread", () => {
     }
     const again = await noteWhen(running, (note) => note !== null);
     assert.strictEqual(again?.phase, "opening");
+    // Chat still works in the first one and waits on the second: choosing the first again is the
+    // latest choice, so it reaches Chat (ending that wait there) and nothing waits any more.
+    await chooseNamed(chosen.name);
+    for (;;) {
+      const opened = (await inPage(running, "chat", "window.__opened")) as ReadonlyArray<string>;
+      if (opened.length === 2) continue;
+      assert.deepStrictEqual(opened, [expected, OWN, expected]);
+      break;
+    }
+    await noteWhen(running, (note) => note === null);
   });
 
   it("keeps a choice made before Chat has its list, and sends it once Chat reports", async () => {

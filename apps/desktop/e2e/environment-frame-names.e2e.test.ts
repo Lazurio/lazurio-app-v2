@@ -186,25 +186,22 @@ it("drops the old panel, Chat document, frame and selection on sign-out", async 
       ),
     )
     .toBe(false);
-  await expect
-    .poll(() =>
-      running.evaluate(async ({ webContents, session }) => {
-        const chat = webContents
-          .getAllWebContents()
-          .find(
-            (page) =>
-              page.session === session.fromPartition("persist:lazurio-chat") &&
-              page.getURL() !== "" &&
-              !page.isLoading(),
-          );
-        if (chat === undefined) return null;
-        const hosted: unknown = await chat.executeJavaScript(
-          "window.lazurioDesktopHost.getHostedEnvironments()",
-        );
-        return hosted;
-      }),
-    )
-    .toEqual([]);
+  // The replacement view already exists. Wait for its document, which may still be
+  // loading the pinned bundle when the old view disappears.
+  const hosted = await running.evaluate(async ({ webContents, session }) => {
+    const chat = webContents
+      .getAllWebContents()
+      .find((page) => page.session === session.fromPartition("persist:lazurio-chat"));
+    if (chat === undefined) throw new Error("Missing replacement Chat view");
+    if (chat.isLoading() || chat.getURL() === "") {
+      await new Promise<void>((resolve) => chat.once("did-stop-loading", () => resolve()));
+    }
+    const rows: unknown = await chat.executeJavaScript(
+      "window.lazurioDesktopHost.getHostedEnvironments()",
+    );
+    return rows;
+  });
+  expect(hosted).toEqual([]);
   const after = await bar.evaluate(() => window.lazurio.shell.getState());
   assert.isFalse(after.panel.open);
   assert.isNull(after.frame);

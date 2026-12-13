@@ -227,6 +227,7 @@ afterEach((context) => {
 afterAll(async () => {
   discoveryGate?.resolve();
   try {
+    step = "closing after the test";
     if (child?.exitCode === null && child.signalCode === null) await close();
   } finally {
     removeUserData(userData);

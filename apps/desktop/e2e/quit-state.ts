@@ -52,8 +52,8 @@ export const quitStepsMark = (userData: string | undefined): number => {
   return file !== undefined && NodeFS.existsSync(file) ? NodeFS.statSync(file).size : 0;
 };
 
-// The quit's steps the app wrote since the mark: none means this launch's quit never reached the
-// app's program, whatever an earlier launch with the same data wrote.
+// The quit's steps the app wrote since the mark, apart from an earlier launch's with the same data.
+// None says only that no step was written: holdQuit may have held the quit before its first step.
 export const quitSteps = (userData: string | undefined, since = 0): string => {
   const file = restartsFile(userData);
   const written =
@@ -65,7 +65,7 @@ export const quitSteps = (userData: string | undefined, since = 0): string => {
 };
 
 // Closes the app as app.close() does; a close still running after `within` prints where the quit
-// stopped, ends the app's process so later files start clean, and fails.
+// stopped, sends SIGKILL to the app's process and fails.
 export const closeOrTell = async (
   app: ElectronApplication,
   options: {

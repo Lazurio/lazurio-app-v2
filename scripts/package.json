@@ -10,11 +10,14 @@
   "dependencies": {
     "@effect/platform-node": "catalog:",
     "@lazurio/app-shared": "workspace:*",
-    "effect": "catalog:"
+    "builder-util-runtime": "catalog:",
+    "effect": "catalog:",
+    "js-yaml": "catalog:"
   },
   "devDependencies": {
     "@effect/tsgo": "catalog:",
     "@effect/vitest": "catalog:",
+    "@types/js-yaml": "catalog:",
     "@types/node": "catalog:",
     "vite-plus": "catalog:"
   }

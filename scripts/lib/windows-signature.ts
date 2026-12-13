@@ -3,7 +3,6 @@
 // publisher is compared as electron-updater 6.8.9 compares an update's signer.
 import { parseDn } from "builder-util-runtime";
 import * as Schema from "effect/Schema";
-import * as NodePath from "node:path";
 
 // System.Management.Automation.SignatureStatus.Valid, as ConvertTo-Json writes the enum.
 export const VALID = 0;
@@ -134,11 +133,18 @@ const decodeListing = Schema.decodeUnknownEffect(
 );
 export const readListing = (text: string) => decodeListing(text.replace(/^\uFEFF/, ""));
 
-// An absolute Windows path (a drive or a share), normalized, with forward slashes and a trailing one.
+// A path from a drive's root, with `.` and `..` resolved, forward slashes and a trailing one;
+// undefined for any other path or one that climbs above the drive.
 const windowsFolder = (folder: string): string | undefined => {
-  if (!/^([A-Za-z]:[\\/]|\\\\)/.test(folder)) return undefined;
-  const normalized = NodePath.win32.normalize(folder).replace(/[\\/]+$/, "");
-  return `${normalized.replaceAll("\\", "/")}/`;
+  const drive = /^([A-Za-z]:)[\\/]/.exec(folder);
+  if (drive === null) return undefined;
+  const segments: Array<string> = [];
+  for (const segment of folder.slice(drive[0].length).split(/[\\/]+/)) {
+    if (segment === "" || segment === ".") continue;
+    if (segment !== "..") segments.push(segment);
+    else if (segments.pop() === undefined) return undefined;
+  }
+  return `${[drive[1], ...segments].join("/")}/`;
 };
 
 // Each listed file under the release folder as `release/…` and under the installed app as

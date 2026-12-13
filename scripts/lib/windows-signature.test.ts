@@ -318,6 +318,8 @@ describe("signedFilesFrom", () => {
       "D:\\copy\\Lazurio App.exe",
       "C:\\a\\release-other\\Setup.exe",
       "C:\\a\\release\\..\\elsewhere\\Setup.exe",
+      "C:\\..\\..\\Setup.exe",
+      "\\\\server\\share\\Setup.exe",
     ];
     const result = signedFilesFrom(outside.map(listed), FOLDERS);
     assert.deepStrictEqual(result.files, []);

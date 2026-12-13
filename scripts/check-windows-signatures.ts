@@ -9,7 +9,6 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Schema from "effect/Schema";
 import { load } from "js-yaml";
-import * as NodePath from "node:path";
 
 import {
   readListing,
@@ -48,7 +47,7 @@ const program = Effect.gen(function* () {
   });
   // The installed app's own copy, the one its updater reads, never one named apart from it.
   const updateConfigText = yield* fs.readFileString(
-    NodePath.win32.join(installDir, "resources", "app-update.yml"),
+    `${installDir.replace(/[\\/]+$/, "")}\\resources\\app-update.yml`,
   );
   const updateConfig = yield* Effect.try({
     try: () => load(updateConfigText),

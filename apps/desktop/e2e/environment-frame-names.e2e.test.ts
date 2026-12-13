@@ -197,11 +197,11 @@ it("drops the old panel, Chat document, frame and selection on sign-out", async 
               page.getURL() !== "" &&
               !page.isLoading(),
           );
-        return chat === undefined
-          ? null
-          : await chat.executeJavaScript<unknown>(
-              "window.lazurioDesktopHost.getHostedEnvironments()",
-            );
+        if (chat === undefined) return null;
+        const hosted: unknown = await chat.executeJavaScript(
+          "window.lazurioDesktopHost.getHostedEnvironments()",
+        );
+        return hosted;
       }),
     )
     .toEqual([]);

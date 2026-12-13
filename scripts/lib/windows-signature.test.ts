@@ -1,11 +1,15 @@
 import { assert, describe, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
 
 import {
   VALID,
   publisherMatches,
+  readListing,
   requiredWindowsFiles,
   signatureProblems,
+  signedFilesFrom,
   updateConfigProblems,
+  type ListedFile,
   type SignedFile,
 } from "./windows-signature.ts";
 
@@ -16,6 +20,16 @@ const VERSION = "1.0.0-nightly.20261213.1";
 const NOT_SIGNED = 2;
 const HASH_MISMATCH = 1;
 const FEED = { owner: "Example", repo: "example-app" };
+// Written out apart from requiredWindowsFiles, so a file it drops fails here.
+const SEVEN = [
+  `release/Lazurio-App-Setup-${VERSION}.exe`,
+  "installed/Lazurio App.exe",
+  "installed/Uninstall Lazurio App.exe",
+  "installed/resources/elevate.exe",
+  "installed/resources/helpers/lazurio-tailnet.exe",
+  "installed/resources/helpers/lazurio-device.exe",
+  "installed/resources/helpers/agent-desktop.exe",
+];
 
 const signed = (path: string, subject: string = SUBJECT): SignedFile => ({
   path,
@@ -23,8 +37,7 @@ const signed = (path: string, subject: string = SUBJECT): SignedFile => ({
   subject,
   timestamped: true,
 });
-const allSigned = (): Array<SignedFile> =>
-  requiredWindowsFiles(VERSION).map((path) => signed(path));
+const allSigned = (): Array<SignedFile> => SEVEN.map((path) => signed(path));
 
 describe("publisherMatches, as electron-updater 6.8.9 compares a signer", () => {
   it("matches a plain name against the subject's CN only", () => {
@@ -41,13 +54,8 @@ describe("publisherMatches, as electron-updater 6.8.9 compares a signer", () => 
 });
 
 describe("requiredWindowsFiles", () => {
-  it("names the installer and, as installed, the uninstaller, elevate.exe and the engine", () => {
-    const files = requiredWindowsFiles(VERSION);
-    assert.include(files, `release/Lazurio-App-Setup-${VERSION}.exe`);
-    assert.include(files, "installed/Uninstall Lazurio App.exe");
-    assert.include(files, "installed/resources/elevate.exe");
-    assert.include(files, "installed/resources/helpers/agent-desktop.exe");
-    assert.notInclude(files, `release/Lazurio-App-Setup-${VERSION}.__uninstaller.exe`);
+  it("names exactly the installer and, as installed, the app, uninstaller, elevate.exe, helpers and engine", () => {
+    assert.deepStrictEqual([...requiredWindowsFiles(VERSION)], SEVEN);
   });
 });
 
@@ -63,9 +71,27 @@ describe("signatureProblems", () => {
     assert.deepStrictEqual(check(allSigned()), []);
   });
 
-  it("stops on a missing file, such as the installed uninstaller", () => {
-    const files = allSigned().filter((file) => file.path !== "installed/Uninstall Lazurio App.exe");
-    assert.deepStrictEqual(check(files), ["missing: installed/Uninstall Lazurio App.exe"]);
+  it("stops on each missing file alone", () => {
+    for (const path of SEVEN) {
+      const files = allSigned().filter((file) => file.path !== path);
+      assert.deepStrictEqual(check(files), [`missing: ${path}`]);
+    }
+  });
+
+  it("finds a required file whatever its case, as Windows does", () => {
+    const files = allSigned().map((file) => signed(file.path.toUpperCase()));
+    assert.deepStrictEqual(check(files), []);
+  });
+
+  it("stops on a valid signature without a subject", () => {
+    const files = allSigned().map((file) =>
+      file.path === "installed/Lazurio App.exe"
+        ? { path: file.path, status: VALID, subject: null, timestamped: true }
+        : file,
+    );
+    assert.deepStrictEqual(check(files), [
+      "signed by another publisher: installed/Lazurio App.exe",
+    ]);
   });
 
   it("stops on an unset or blank publisher, an incomplete set-up", () => {
@@ -147,8 +173,14 @@ describe("updateConfigProblems", () => {
     ]);
   });
 
-  it("stops on another publisher, a second one or a plain string", () => {
-    for (const publisherName of [["Someone Else"], [PUBLISHER, "Someone Else"], PUBLISHER]) {
+  it("stops on another publisher, a second one, none listed, a non-string or a plain string", () => {
+    for (const publisherName of [
+      ["Someone Else"],
+      [PUBLISHER, "Someone Else"],
+      [],
+      [42],
+      PUBLISHER,
+    ]) {
       assert.deepStrictEqual(check(config({ publisherName })), [
         "app-update.yml names another publisher than the expected one",
       ]);
@@ -198,10 +230,15 @@ describe("updateConfigProblems", () => {
     }
   });
 
-  it("stops on another feed", () => {
-    assert.deepStrictEqual(check(config({ repo: "other-app", publisherName: [PUBLISHER] })), [
-      "app-update.yml repo is not example-app",
-    ]);
+  it("stops on another provider, owner or repo, one at a time", () => {
+    const cases: ReadonlyArray<readonly [Readonly<Record<string, unknown>>, string]> = [
+      [{ provider: "generic" }, "app-update.yml provider is not github"],
+      [{ owner: "Other" }, "app-update.yml owner is not Example"],
+      [{ repo: "other-app" }, "app-update.yml repo is not example-app"],
+    ];
+    for (const [extra, problem] of cases) {
+      assert.deepStrictEqual(check(config({ ...extra, publisherName: [PUBLISHER] })), [problem]);
+    }
   });
 
   it("stops on an unset publisher or a file without settings", () => {
@@ -211,5 +248,87 @@ describe("updateConfigProblems", () => {
     for (const value of [null, "text", []]) {
       assert.deepStrictEqual(check(value), ["app-update.yml holds no settings"]);
     }
+  });
+});
+
+describe("readListing", () => {
+  const ENTRY = {
+    Path: "C:\\a\\release\\Setup.exe",
+    Status: 0,
+    Subject: SUBJECT,
+    Timestamped: true,
+  };
+
+  it.effect("reads an array, a single object and a byte order mark", () =>
+    Effect.gen(function* () {
+      assert.deepStrictEqual(yield* readListing(JSON.stringify([ENTRY, ENTRY])), [ENTRY, ENTRY]);
+      assert.deepStrictEqual(yield* readListing(JSON.stringify(ENTRY)), ENTRY);
+      assert.deepStrictEqual(yield* readListing(`\uFEFF${JSON.stringify(ENTRY)}`), ENTRY);
+    }),
+  );
+
+  it.effect("refuses wrong types and a missing field", () =>
+    Effect.gen(function* () {
+      const { Timestamped: _, ...withoutTimestamp } = ENTRY;
+      for (const bad of [
+        { ...ENTRY, Status: "Valid" },
+        { ...ENTRY, Timestamped: "yes" },
+        withoutTimestamp,
+        "not json",
+      ]) {
+        const text = typeof bad === "string" ? bad : JSON.stringify(bad);
+        const result = yield* Effect.exit(readListing(text));
+        assert.isTrue(result._tag === "Failure", text);
+      }
+    }),
+  );
+});
+
+describe("signedFilesFrom", () => {
+  const FOLDERS = {
+    release: "C:\\a\\release",
+    installed: "C:\\Users\\runneradmin\\AppData\\Local\\Programs\\lazurio-app\\",
+  };
+  const listed = (path: string): ListedFile => ({
+    Path: path,
+    Status: 0,
+    Subject: SUBJECT,
+    Timestamped: true,
+  });
+
+  it("names files under each folder, whatever the case of the folder", () => {
+    const result = signedFilesFrom(
+      [
+        listed(`C:\\a\\release\\Lazurio-App-Setup-${VERSION}.exe`),
+        listed("c:\\users\\RUNNERADMIN\\AppData\\Local\\Programs\\lazurio-app\\Lazurio App.exe"),
+      ],
+      FOLDERS,
+    );
+    assert.deepStrictEqual(result.problems, []);
+    assert.deepStrictEqual(
+      result.files.map((file) => file.path),
+      [`release/Lazurio-App-Setup-${VERSION}.exe`, "installed/Lazurio App.exe"],
+    );
+  });
+
+  it("refuses a relative path, one outside both folders and one that climbs out", () => {
+    const outside = [
+      "installed/Lazurio App.exe",
+      "Lazurio App.exe",
+      "D:\\copy\\Lazurio App.exe",
+      "C:\\a\\release-other\\Setup.exe",
+      "C:\\a\\release\\..\\elsewhere\\Setup.exe",
+    ];
+    const result = signedFilesFrom(outside.map(listed), FOLDERS);
+    assert.deepStrictEqual(result.files, []);
+    assert.deepStrictEqual(
+      result.problems,
+      outside.map((path) => `outside the release and install folders: ${path}`),
+    );
+  });
+
+  it("refuses a folder that is not an absolute Windows path", () => {
+    const result = signedFilesFrom([], { release: "release", installed: FOLDERS.installed });
+    assert.deepStrictEqual(result.problems, ["the release folder is not an absolute Windows path"]);
   });
 });

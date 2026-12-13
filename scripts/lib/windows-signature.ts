@@ -2,6 +2,8 @@
 // publisher, and whether the installed app keeps that publisher for its updates (#8). The
 // publisher is compared as electron-updater 6.8.9 compares an update's signer.
 import { parseDn } from "builder-util-runtime";
+import * as Schema from "effect/Schema";
+import * as NodePath from "node:path";
 
 // System.Management.Automation.SignatureStatus.Valid, as ConvertTo-Json writes the enum.
 export const VALID = 0;
@@ -48,9 +50,10 @@ export const signatureProblems = (input: {
   if (publisher === "")
     problems.push("the expected publisher (AZURE_SIGNING_PUBLISHER) is not set");
   if (input.required.length === 0) problems.push("no file is named as required");
-  const found = new Set(input.files.map((file) => file.path));
+  // Windows compares paths without case.
+  const found = new Set(input.files.map((file) => file.path.toLowerCase()));
   for (const path of input.required) {
-    if (!found.has(path)) problems.push(`missing: ${path}`);
+    if (!found.has(path.toLowerCase())) problems.push(`missing: ${path}`);
   }
   for (const file of input.files) {
     if (file.status !== VALID) {
@@ -110,4 +113,66 @@ export const updateConfigProblems = (input: {
     problems.push("app-update.yml names another publisher than the expected one");
   }
   return problems;
+};
+
+// One file as the workflow lists it, in UTF-8 JSON, for example:
+// Get-AuthenticodeSignature <file> | Select-Object Path, @{n='Status';e={[int]$_.Status}},
+//   @{n='Subject';e={$_.SignerCertificate.Subject}},
+//   @{n='Timestamped';e={$null -ne $_.TimeStamperCertificate}} | ConvertTo-Json
+const ListedFile = Schema.Struct({
+  Path: Schema.String,
+  Status: Schema.NullOr(Schema.Number),
+  Subject: Schema.NullOr(Schema.String),
+  Timestamped: Schema.Boolean,
+});
+export type ListedFile = typeof ListedFile.Type;
+
+// ConvertTo-Json writes one object, not an array, for a single file; Windows PowerShell may
+// write a byte order mark first.
+const decodeListing = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Union([Schema.Array(ListedFile), ListedFile])),
+);
+export const readListing = (text: string) => decodeListing(text.replace(/^\uFEFF/, ""));
+
+// An absolute Windows path (a drive or a share), normalized, with forward slashes and a trailing one.
+const windowsFolder = (folder: string): string | undefined => {
+  if (!/^([A-Za-z]:[\\/]|\\\\)/.test(folder)) return undefined;
+  const normalized = NodePath.win32.normalize(folder).replace(/[\\/]+$/, "");
+  return `${normalized.replaceAll("\\", "/")}/`;
+};
+
+// Each listed file under the release folder as `release/…` and under the installed app as
+// `installed/…`. A relative path or one outside both folders is a problem, never a match.
+export const signedFilesFrom = (
+  listed: ReadonlyArray<ListedFile>,
+  folders: { readonly release: string; readonly installed: string },
+): { readonly files: ReadonlyArray<SignedFile>; readonly problems: ReadonlyArray<string> } => {
+  const roots = [
+    { prefix: windowsFolder(folders.release), name: "release/" },
+    { prefix: windowsFolder(folders.installed), name: "installed/" },
+  ];
+  const problems: Array<string> = roots
+    .filter((root) => root.prefix === undefined)
+    .map((root) => `the ${root.name.slice(0, -1)} folder is not an absolute Windows path`);
+  const files: Array<SignedFile> = [];
+  for (const entry of listed) {
+    const path = windowsFolder(entry.Path)?.slice(0, -1);
+    const root = roots.find(
+      (candidate) =>
+        path !== undefined &&
+        candidate.prefix !== undefined &&
+        path.toLowerCase().startsWith(candidate.prefix.toLowerCase()),
+    );
+    if (path === undefined || root?.prefix === undefined) {
+      problems.push(`outside the release and install folders: ${entry.Path}`);
+      continue;
+    }
+    files.push({
+      path: root.name + path.slice(root.prefix.length),
+      status: entry.Status,
+      subject: entry.Subject,
+      timestamped: entry.Timestamped,
+    });
+  }
+  return { files, problems };
 };

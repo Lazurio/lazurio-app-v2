@@ -17,8 +17,17 @@ document.documentElement.lang = locale;
 
 // Count at the renderer boundary, before AuthClient could mask a double start.
 let attempts = 0;
-const counted = (start: () => Promise<void>) => () => {
+const counted = (start: () => Promise<void>) => async () => {
   document.body.dataset["attempts"] = String(++attempts);
+  // In the paired-click test only, isolate the card's guard from IPC timing.
+  // Once released, the same real action runs through the normal preload.
+  if (scenario === "paired") {
+    document.body.dataset["held"] = "true";
+    await new Promise<void>((resolve) => {
+      document.addEventListener("continue-sign-in", () => resolve(), { once: true });
+    });
+    delete document.body.dataset["held"];
+  }
   return start();
 };
 // Only this test entry can substitute a status or simulate a clipboard failure.

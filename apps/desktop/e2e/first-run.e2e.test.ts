@@ -9,9 +9,12 @@ import { afterAll, assert, beforeAll, describe, it } from "@effect/vitest";
 import { _electron, type ElectronApplication, type Page } from "playwright-core";
 import { build } from "vite-plus";
 
+import { signInOutput } from "./first-run-address.ts";
 import { columnPage, localPage } from "./local-page.ts";
 import { startSignInIssuer, stopSignInIssuer } from "./sign-in-issuer.ts";
 import { removeUserData, temporaryUserData } from "./user-data.ts";
+
+type SignInOutput = ReturnType<typeof signInOutput>;
 
 const desktop = NodePath.resolve(import.meta.dirname, "..");
 let issuer: string;
@@ -50,19 +53,23 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  await stopSignInIssuer();
-  removeUserData(sandbox);
+  try {
+    await bounded("issuer shutdown", stopSignInIssuer());
+  } finally {
+    removeUserData(sandbox);
+  }
 });
 
 const withApp = async (
   nativeChat: boolean,
-  test: (app: ElectronApplication, output: Array<string>) => Promise<void>,
+  test: (app: ElectronApplication, output: SignInOutput) => Promise<void>,
   panel = false,
 ) => {
   const profile = temporaryUserData();
   let app: ElectronApplication | undefined;
   try {
     app = await _electron.launch({
+      timeout: 15_000,
       args: panel ? [panelApp, "--show-agent-desktop"] : [desktop],
       chromiumSandbox: process.env["LAZURIO_APP_E2E_OS_SANDBOX"] === "true",
       env: {
@@ -75,21 +82,57 @@ const withApp = async (
         LAZURIO_APP_NATIVE_CHAT: String(nativeChat),
       },
     });
-    const output: Array<string> = [];
-    app.process().stdout?.on("data", (chunk: Buffer) => output.push(chunk.toString("utf8")));
-    const column = await columnPage(app);
-    await column.locator('[data-status="live"]').waitFor({ state: "attached" });
-    await test(app, output);
+    app.context().setDefaultTimeout(10_000);
+    const output = signInOutput(app.process().stdout);
+    try {
+      const column = await bounded("status column", columnPage(app));
+      await column.locator('[data-status="live"]').waitFor({ state: "attached" });
+      await test(app, output);
+    } finally {
+      output.dispose();
+    }
   } finally {
-    await app?.close();
-    removeUserData(profile);
+    try {
+      if (app) await closeTestApp(app);
+    } finally {
+      removeUserData(profile);
+    }
+  }
+};
+
+// Main-process evaluations and close() have no Playwright locator timeout.
+// Keep the global test limit intact and leave room for cleanup on failure.
+const bounded = async <A>(step: string, operation: Promise<A>) => {
+  const signal = AbortSignal.timeout(10_000);
+  const timeout = Promise.withResolvers<never>();
+  const fail = () => timeout.reject(new Error(`First run: ${step} timed out`));
+  signal.addEventListener("abort", fail);
+  try {
+    return await Promise.race([operation, timeout.promise]);
+  } finally {
+    signal.removeEventListener("abort", fail);
+  }
+};
+
+const closeTestApp = async (app: ElectronApplication) => {
+  const child = app.process();
+  try {
+    await bounded("Electron shutdown", app.close());
+  } catch {
+    // Limit cleanup to this launch. Its stdout can contain a sign-in link.
+    if (child.exitCode === null && child.signalCode === null) {
+      const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+      child.kill("SIGKILL");
+      await bounded("Electron process exit", exited);
+    }
+    throw new Error("First run: Electron shutdown failed");
   }
 };
 
 const ordinaryStart = async (app: ElectronApplication) => {
-  const column = await columnPage(app);
-  const strip = await localPage(app, "view=unified-topbar");
-  const main = await localPage(app, "problem=network");
+  const column = await bounded("status column", columnPage(app));
+  const strip = await bounded("network strip", localPage(app, "view=unified-topbar"));
+  const main = await bounded("network page", localPage(app, "problem=network"));
   await column.locator('[data-status="live"]').waitFor({ state: "attached" });
   await strip.locator('[data-strip-label="network"][data-network-step="sign-in"]').waitFor();
   await main.locator('main[data-problem="network"] [data-action="networks-sign-in"]').waitFor();
@@ -102,15 +145,18 @@ const ordinaryStart = async (app: ElectronApplication) => {
 };
 
 const sample = async (app: ElectronApplication, lang: string, scenario = "") => {
-  const page = await localPage(app, "view=agent-desktop");
+  const page = await bounded("test panel", localPage(app, "view=agent-desktop"));
   await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "light" });
-  await app.evaluate(async ({ webContents }, url) => {
-    const view = webContents
-      .getAllWebContents()
-      .find((item) => item.getURL().includes("view=agent-desktop"));
-    if (!view) throw new Error("Missing local test window");
-    await view.loadURL(url);
-  }, `lazurio-app://shell/first-run/index.html?lang=${lang}&scenario=${scenario}`);
+  await bounded(
+    "load test panel",
+    app.evaluate(async ({ webContents }, url) => {
+      const view = webContents
+        .getAllWebContents()
+        .find((item) => item.getURL().includes("view=agent-desktop"));
+      if (!view) throw new Error("Missing local test window");
+      await view.loadURL(url);
+    }, `lazurio-app://shell/first-run/index.html?lang=${lang}&scenario=${scenario}`),
+  );
   await page.waitForURL(/first-run\/index\.html/u);
   await page.locator("#root > *").first().waitFor({ state: "attached" });
 
@@ -136,35 +182,77 @@ const capture = async (page: Page, lang: string, width: number) => {
     });
 };
 
+const localUrl = (address: string) => {
+  const url = URL.parse(address);
+  if (!url || url.protocol !== "http:" || url.hostname !== "127.0.0.1")
+    throw new Error("Expected a loopback address");
+  return url;
+};
+
 const deniedReturn = (address: string) => {
-  const url = new URL(address);
-  const denied = new URL(url.searchParams.get("redirect_uri") ?? "");
+  const url = localUrl(address);
+  const denied = localUrl(url.searchParams.get("redirect_uri") ?? "");
   denied.searchParams.set("state", url.searchParams.get("state") ?? "");
   denied.searchParams.set("error", "access_denied");
   return denied.href;
 };
 
-const nextAddress = (app: ElectronApplication, output: Array<string>, from: number) =>
-  new Promise<string>((resolve) => {
-    const stdout = app.process().stdout;
-    const read = () => {
-      const match = /lazurio-app-e2e (?:system-browser|sign-in-offered) (\S+)\r?\n/u.exec(
-        output.join("").slice(from),
-      );
-      if (!match?.[1]) return;
-      stdout?.off("data", read);
-      resolve(match[1]);
-    };
-    stdout?.on("data", read);
-    read();
-  });
+// Consume the response before the next attempt. Never report a callback or its query.
+const browser = async (address: string, step: string, expected: number) => {
+  const url = localUrl(address);
+  let response: Response;
+  try {
+    // @effect-diagnostics-next-line globalFetch:off - A browser independent of the app.
+    response = await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(10_000) });
+    await response.arrayBuffer();
+  } catch {
+    throw new Error(`First run: ${step} failed`);
+  }
+  assert.strictEqual(response.status, expected, step);
+  return response.headers.get("location");
+};
 
-// Emulate the browser outside the app. Follow only the local issuer and the listener
-// of this sign-in, even if a future regression hands a test some other address.
-const browser = async (address: string) => {
-  assert.strictEqual(new URL(address).hostname, "127.0.0.1");
-  // @effect-diagnostics-next-line globalFetch:off - A browser independent of the app.
-  return fetch(address, { redirect: "manual" });
+const authorize = async (address: string) => {
+  assert.isTrue(localUrl(address).origin === new URL(issuer).origin);
+  return localUrl((await browser(address, "issuer redirect", 302)) ?? "").href;
+};
+
+const browserReturn = (back: string, rejected: boolean) =>
+  rejected ? browser(back, "denied callback", 400) : browser(back, "success callback", 200);
+
+const submitReturn = async (page: Page, back: string) => {
+  const field = page.getByRole("textbox", { name: /Address/iu });
+  // Playwright's fill diagnostics can otherwise include the full return address.
+  await field.fill(back).catch(() => {
+    throw new Error("First run: filling return address failed");
+  });
+  assert.isNull(await field.getAttribute("aria-describedby"));
+  assert.strictEqual(await page.getByRole("alert").count(), 0);
+  await field.press("Enter");
+};
+
+const denied = async (page: Page) => {
+  await page.getByRole("alert").waitFor();
+  await page.locator(".first-run__actions button:enabled").nth(1).waitFor();
+  assert.strictEqual(await page.getByRole("textbox").count(), 0);
+  assert.isTrue(
+    await page.evaluate(async () => {
+      const status = await window.lazurio.status();
+      return status.account === "signed-out" && !status.signingIn && !status.signInCopyable;
+    }),
+    "The denied attempt must release its link before retry",
+  );
+};
+
+const signedInPanel = async (page: Page) => {
+  await bounded("return to panel", page.locator('[data-view="agent-desktop"]').waitFor());
+  assert.strictEqual(
+    await bounded(
+      "signed-in account",
+      page.evaluate(async () => (await window.lazurio.status()).account),
+    ),
+    "signed-in",
+  );
 };
 
 const focusedReturnField = async (page: Page) => {
@@ -174,7 +262,7 @@ const focusedReturnField = async (page: Page) => {
   return field;
 };
 
-const journey = async (app: ElectronApplication, output: Array<string>, elsewhere: boolean) => {
+const journey = async (app: ElectronApplication, output: SignInOutput, elsewhere: boolean) => {
   const lang = elsewhere ? "en" : "cs";
 
   const openedChat = await app.evaluateHandle(({ app, session, webContents }) => {
@@ -215,16 +303,16 @@ const journey = async (app: ElectronApplication, output: Array<string>, elsewher
     assert.isTrue(await secondary.evaluate((el) => el.matches(":focus-visible")));
   }
   await page.keyboard.press("Enter");
-  const address = await nextAddress(app, output, 0);
-  assert.strictEqual(new URL(address).origin, new URL(issuer).origin);
+  const address = await output.nextAddress(elsewhere ? "sign-in-offered" : "system-browser", 1);
+  assert.isTrue(localUrl(address).origin === new URL(issuer).origin);
   assert.isTrue(await primary.isDisabled());
   assert.isTrue(await secondary.isDisabled());
   assert.strictEqual(await page.evaluate(() => document.body.dataset["attempts"]), "1");
   if (elsewhere) {
-    assert.strictEqual(new URL(address).searchParams.get("prompt"), "login");
-    assert.notInclude(output.join(""), "lazurio-app-e2e system-browser");
+    assert.isTrue(localUrl(address).searchParams.get("prompt") === "login");
+    assert.strictEqual(output.count(), 1);
     await page.getByRole("status").filter({ hasText: "Link copied" }).waitFor();
-    assert.strictEqual(await app.evaluate(({ clipboard }) => clipboard.readText()), address);
+    assert.isTrue((await app.evaluate(({ clipboard }) => clipboard.readText())) === address);
     const field = await focusedReturnField(page);
     const original = await field.evaluateHandle((el) => el);
     assert.strictEqual(await field.getAttribute("inputmode"), "url");
@@ -245,33 +333,22 @@ const journey = async (app: ElectronApplication, output: Array<string>, elsewher
     assert.isTrue(Boolean(errorId));
     assert.strictEqual(await field.getAttribute("aria-describedby"), errorId);
     await capture(page, "en-invalid", 390);
-    const response = await browser(address);
-    const back = response.headers.get("location") ?? "";
-    assert.strictEqual(new URL(back).hostname, "127.0.0.1");
-    await field.fill(back);
-    assert.isNull(await field.getAttribute("aria-describedby"));
-    assert.strictEqual(await page.getByRole("alert").count(), 0);
-    await field.press("Enter");
+    await submitReturn(page, await authorize(address));
   } else {
-    assert.notInclude(output.join(""), "lazurio-app-e2e sign-in-offered");
-    await browser(deniedReturn(address));
-    await page.getByRole("alert").waitFor();
+    assert.strictEqual(output.count(), 1);
+    await browserReturn(deniedReturn(address), true);
+    await bounded("denial and return to idle", denied(page));
     assert.isTrue(await primary.isEnabled());
-    const mark = output.join("").length;
     await primary.click();
-    const retry = await nextAddress(app, output, mark);
-    assert.notStrictEqual(retry, address);
-    const back = (await browser(retry)).headers.get("location") ?? "";
-    await browser(back);
+    const retry = await output.nextAddress("system-browser", 2);
+    assert.isTrue(retry !== address);
+    await browserReturn(await authorize(retry), false);
   }
+  assert.strictEqual(output.count(), elsewhere ? 1 : 2);
   // Existing follow-up reads the network directory. Its 503 is not a new sign-in.
-  const strip = await localPage(app, "view=unified-topbar");
+  const strip = await bounded("network strip", localPage(app, "view=unified-topbar"));
   await strip.locator('[data-network-step="not-read"]').waitFor({ state: "attached" });
-  await page.locator('[data-view="agent-desktop"]').waitFor();
-  assert.strictEqual(
-    await page.evaluate(async () => (await window.lazurio.status()).account),
-    "signed-in",
-  );
+  await signedInPanel(page);
   assert.strictEqual(await page.locator("[data-first-run]").count(), 0);
   assert.strictEqual(
     await page.evaluate(() => document.body.dataset["attempts"]),
@@ -324,71 +401,85 @@ const checkBorders = async (page: Page, colorScheme: "light" | "dark") => {
   for (const ratio of ratios) assert.isAtLeast(ratio, 3, colorScheme);
 };
 
-const clipboardFailure = async (app: ElectronApplication, output: Array<string>) => {
+const clipboardFailure = async (app: ElectronApplication, output: SignInOutput) => {
   const page = await sample(app, "en", "copy-error");
   await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
   await capture(page, "en-dark", 1280);
   await page.getByRole("button", { name: "Copy sign-in link" }).press("Enter");
-  const address = await nextAddress(app, output, 0);
+  const address = await output.nextAddress("sign-in-offered", 1);
   await page.getByRole("alert").filter({ hasText: "Could not copy" }).waitFor();
   await capture(page, "en-copy-error-dark", 390);
   await page.getByRole("button", { name: "Copy again" }).press("Enter");
   await page.getByRole("status").filter({ hasText: "Link copied" }).waitFor();
   assert.strictEqual(await page.getByRole("alert").count(), 0);
   assert.strictEqual(await page.evaluate(() => document.body.dataset["attempts"]), "1");
-  assert.strictEqual(await app.evaluate(({ clipboard }) => clipboard.readText()), address);
+  assert.isTrue((await app.evaluate(({ clipboard }) => clipboard.readText())) === address);
   await checkBorders(page, "dark");
   await capture(page, "en-copied-dark", 390);
   await checkBorders(page, "light");
   await focusedReturnField(page);
 };
 
-// Dispatch both activations in one task, before React can disable either button.
-const simultaneous = async (
-  app: ElectronApplication,
-  output: Array<string>,
-  elsewhere: boolean,
-) => {
-  const page = await sample(app, "en");
+// Keep the bridge paused until both clicks have run in one task. The first call
+// must win even when no main-process status has arrived to disable the buttons.
+const simultaneous = async (app: ElectronApplication, output: SignInOutput, elsewhere: boolean) => {
+  const page = await sample(app, "en", "paired");
+  const route = elsewhere ? "sign-in-offered" : "system-browser";
+  let previous: string | undefined;
   for (const attempt of [1, 2]) {
-    const mark = output.join("").length;
-    const calls = await page.evaluate((otherFirst) => {
-      const [primary, secondary] = document.querySelectorAll<HTMLButtonElement>(
-        ".first-run__actions button",
-      );
-      const [first, second] = otherFirst ? [secondary, primary] : [primary, secondary];
-      if (!first || !second || first.disabled || second.disabled)
-        throw new Error("Both actions must be available");
-      first.click();
-      if (second.disabled) throw new Error("Already rendered");
-      second.click();
-      return document.body.dataset["attempts"];
-    }, elsewhere);
-    assert.strictEqual(calls, String(attempt));
-    const address = await nextAddress(app, output, mark);
-    assert.strictEqual(new URL(address).searchParams.has("prompt"), elsewhere);
-    const back =
-      attempt === 1
-        ? deniedReturn(address)
-        : ((await browser(address)).headers.get("location") ?? "");
+    const label = `${route} attempt ${attempt}`;
+    const calls = await bounded(
+      `${label} clicks`,
+      page.evaluate((otherFirst) => {
+        const [primary, secondary] = document.querySelectorAll<HTMLButtonElement>(
+          ".first-run__actions button",
+        );
+        const [first, second] = otherFirst ? [secondary, primary] : [primary, secondary];
+        if (!first || !second || first.disabled || second.disabled)
+          throw new Error("Both actions must be available");
+        first.click();
+        if (second.disabled) throw new Error("Already rendered");
+        second.click();
+        return document.body.dataset["attempts"];
+      }, elsewhere),
+    );
+    assert.strictEqual(calls, String(attempt), label);
+    await page.locator(".first-run__actions button:disabled").nth(1).waitFor();
+    assert.strictEqual(await page.locator(".first-run__actions button:disabled").count(), 2);
+    assert.strictEqual(output.count(), attempt - 1, label);
+    await bounded(
+      `${label} release`,
+      page.evaluate(() => {
+        if (document.body.dataset["held"] !== "true") throw new Error("Sign-in was not held");
+        document.dispatchEvent(new Event("continue-sign-in"));
+      }),
+    );
+    const address = await output.nextAddress(route, attempt);
+    assert.isTrue(address !== previous, label);
+    previous = address;
+    assert.isTrue(localUrl(address).origin === new URL(issuer).origin, label);
+    assert.strictEqual(localUrl(address).searchParams.has("prompt"), elsewhere);
+    assert.isTrue(
+      await bounded(
+        `${label} active`,
+        page.evaluate(async () => {
+          const status = await window.lazurio.status();
+          return status.signingIn === true && status.signInCopyable;
+        }),
+      ),
+      label,
+    );
+    const back = attempt === 1 ? deniedReturn(address) : await authorize(address);
     if (elsewhere) {
       await page.getByRole("status").filter({ hasText: "Link copied" }).waitFor();
-      const field = page.getByRole("textbox");
-      await field.fill(back);
-      await field.press("Enter");
+      await submitReturn(page, back);
     } else {
-      await browser(back);
+      await browserReturn(back, attempt === 1);
     }
-    if (attempt === 1) {
-      await page.getByRole("alert").waitFor();
-      assert.strictEqual(await page.getByRole("textbox").count(), 0);
-    }
+    if (attempt === 1) await bounded("denial and return to idle", denied(page));
   }
-  await page.locator('[data-view="agent-desktop"]').waitFor();
-  assert.strictEqual(
-    await page.evaluate(async () => (await window.lazurio.status()).account),
-    "signed-in",
-  );
+  await signedInPanel(page);
+  assert.strictEqual(output.count(), 2);
 };
 
 describe("First run in a test window", () => {

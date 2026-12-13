@@ -17,7 +17,7 @@ describe("the top bar's Environment switcher rows", () => {
   });
 
   it("says a row's Organization and its kind as people name it", () => {
-    const row = { name: "Sklad", current: false } as const;
+    const row = { name: "Sklad", access: "own", current: false } as const;
     assert.strictEqual(
       rowDetail({ ...row, organization: "Ukázková Organizace", kind: "team" }, words),
       "Ukázková Organizace · Týmové Prostředí",
@@ -27,22 +27,23 @@ describe("the top bar's Environment switcher rows", () => {
     // One the person services is someone else's, in the 0248 frame's words, whatever its kind
     // (Matěj, 2026-12-11); the catalog's "services" kind alone has no name.
     assert.strictEqual(
-      rowDetail({ ...row, organization: "Org", kind: "work", serviced: true }, words),
+      rowDetail({ ...row, organization: "Org", kind: "work", access: "service" }, words),
       "Org · Cizí Prostředí",
     );
     assert.strictEqual(
-      rowDetail({ ...row, kind: "team", serviced: true }, words),
+      rowDetail({ ...row, kind: "team", access: "service" }, words),
       "Cizí Prostředí",
     );
     assert.strictEqual(
-      rowDetail({ ...row, kind: "work", serviced: true }, messages.en.switcher),
+      rowDetail({ ...row, kind: "work", access: "service" }, messages.en.switcher),
       "Someone else's Environment",
     );
+    // The other way round: a "services" kind the person owns is not marked, as no red frame is.
     assert.strictEqual(rowDetail({ ...row, organization: "Org", kind: "services" }, words), "Org");
   });
 
   it("counts the cursor's rows across the sections, as the main process does", () => {
-    const row = (name: string) => ({ name, kind: "work", current: false }) as const;
+    const row = (name: string) => ({ name, kind: "work", access: "own", current: false }) as const;
     const counted = indexed([
       { title: { _tag: "Recent" }, rows: [row("a")] },
       { title: { _tag: "Home" }, rows: [row("b"), row("c")] },

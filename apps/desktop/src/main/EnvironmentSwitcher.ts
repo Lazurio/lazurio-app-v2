@@ -220,7 +220,7 @@ export const switcherViewOf = (
       rows: section.environments.map((environment) => ({
         ...named(environment),
         kind: environment.kind,
-        ...(environment.access === "service" ? { serviced: true as const } : {}),
+        access: environment.access === "service" ? ("service" as const) : ("own" as const),
         current: Option.contains(shownId, environment.environmentId),
       })),
     })),

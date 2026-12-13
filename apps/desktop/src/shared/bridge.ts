@@ -347,9 +347,9 @@ interface ShellSwitcherRow {
   readonly name: string;
   readonly organization?: string;
   readonly kind: "personal" | "work" | "team" | "services" | "automated";
-  // Someone else's Environment the person services (the catalog's `access: service`), whatever
-  // its kind: the 0248 frame around it is red, and its row says so.
-  readonly serviced?: true;
+  // Whether the person services someone else's Environment (the catalog's `access: service`),
+  // whatever its kind: the 0248 frame around it is red, and its row says so. Anything else is own.
+  readonly access: "own" | "service";
   readonly current: boolean;
 }
 

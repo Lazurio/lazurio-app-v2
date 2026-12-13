@@ -163,6 +163,7 @@ describe("the Environment switcher's model", () => {
       name: "Pracovní Prostředí",
       organization: "Beta",
       kind: "work",
+      access: "own",
       current: true,
     });
     const said = JSON.stringify(view);
@@ -184,10 +185,10 @@ describe("the Environment switcher's model", () => {
     const rows = Switcher.switcherViewOf(ALL, Switcher.initial).sections.flatMap(
       (section) => section.rows,
     );
-    const serviced = rows.filter((row) => row.serviced === true).map((row) => row.name);
+    const serviced = rows.filter((row) => row.access === "service").map((row) => row.name);
     // A serviced Team Environment is someone else's first, as the red frame around it.
     assert.deepStrictEqual(serviced.toSorted(), [LOOSE.name, SERVICED.name].toSorted());
-    assert.isUndefined(rows.find((row) => row.name === TEAM.name)?.serviced);
+    assert.strictEqual(rows.find((row) => row.name === TEAM.name)?.access, "own");
   });
 
   it.effect("types, moves and chooses through the store, and tells each change", () =>

@@ -23,7 +23,7 @@ export const sectionTitle = (title: Title, words: Text["switcher"]): string => {
 // The kind as people name it (decision 0207), none for the catalog's "services". An Environment the
 // person services is someone else's, whatever its kind, as the red 0248 frame around it says.
 const kindOf = (row: Row, words: Text["switcher"]): string | undefined => {
-  if (row.serviced === true) return words.kinds.serviced;
+  if (row.access === "service") return words.kinds.serviced;
   switch (row.kind) {
     case "personal":
       return words.kinds.personal;

@@ -31,3 +31,9 @@ There is no executable target or launch switch here. The normal entry selects a 
 - In an isolated test environment, check both start orders with disposable profiles, a second instance, restart, direct invocation and failure paths. Trace file, Keychain and network attempts from process creation through exit without contacting live destinations.
 
 The tests use invented observations. They check consistency and refusal cases only. They cannot establish who signed an artifact, detect filesystem aliases, prove process isolation or authorize execution. The session adapters are exercised with test doubles. No application entry installs them yet.
+
+## Relationship to Native Chat
+
+The fictional Overview, page controls, and local request allowlist are test fixtures. They cannot serve as the Chat renderer or its permission policy. In particular, both local views and Chat use the same entry URL in different sessions. Matching the URL does not identify a trusted Chat sender.
+
+The host isolation requirements apply independently of the selected renderer. For Native Chat, retain the pinned renderer, separate `persist:lazurio-chat` partition, Chat preload, sender checks, integrity verification and Chat-specific CSP. The existing session manager also requires authentication, a sealed keystore and transport. None of those flows are wired into the offline fixture. The synthetic checks are reusable for host testing only and cannot enable Chat.

@@ -48,13 +48,23 @@ const Observation = Schema.Struct({
 export type StartObservation = typeof Observation.Type;
 const decode = Schema.decodeUnknownOption(Observation);
 
-export const assessStart = (value: unknown): "isolated" | "refused" => {
+// Pin these independently of the observed process. A matching suffix or a consistent but
+// unexpected signer across all nested executables is insufficient.
+interface ExpectedBuild {
+  readonly container: string;
+  readonly team: string;
+  readonly nestedCount: number;
+}
+export const assessStart = (value: unknown, expected: ExpectedBuild): "isolated" | "refused" => {
   const observation = decode(value, { onExcessProperty: "error" });
   if (Option.isNone(observation)) return "refused";
   const evidence = observation.value;
   const { container, team, nestedTeams } = evidence;
   if (
     Object.keys(evidence.environment).length !== 0 ||
+    container !== expected.container ||
+    team !== expected.team ||
+    nestedTeams.length !== expected.nestedCount ||
     team.trim() === "" ||
     nestedTeams.length === 0 ||
     nestedTeams.some((nested) => nested !== team) ||

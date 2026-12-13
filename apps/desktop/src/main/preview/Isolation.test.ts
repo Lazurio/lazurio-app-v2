@@ -1,12 +1,14 @@
 import { assert, describe, it } from "@effect/vitest";
 
-import { assessStart, type StartObservation } from "./Isolation.ts";
+import { assessStart as assess, type StartObservation } from "./Isolation.ts";
 
 // Observations from a fictitious bundle and three unrelated containers.
 // No path in this test is opened. No evidence is supplied by the app under test.
 const name = "Lazurio App (Beta Electron)";
 const root = "/fixture/Containers/io.lazurio.app.beta.electron/Data";
 const profile = root + "/Profile";
+const expected = { container: root, team: "DEMO", nestedCount: 2 };
+const assessStart = (value: unknown) => assess(value, expected);
 const sample: StartObservation = {
   source: "verified-entry",
   args: [],
@@ -77,6 +79,29 @@ describe("offline preview launch evidence", () => {
     ]) {
       assert.strictEqual(assessStart({ ...sample, ...change }), "refused");
     }
+  });
+
+  it("checks a consistent report against independent container and signer expectations", () => {
+    const lookalike = "/fixture/Containers/io.lazurio.app/Data" + root;
+    const foreign = lookalike + "/Profile";
+    assert.strictEqual(
+      assessStart({
+        ...sample,
+        container: lookalike,
+        canonicalProfile: foreign,
+        lockDirectory: foreign,
+        session: foreign + "/Session",
+        logs: foreign + "/Logs",
+        cache: foreign + "/Cache",
+        crashes: foreign + "/Crashes",
+      }),
+      "refused",
+    );
+    assert.strictEqual(
+      assessStart({ ...sample, team: "OTHER", nestedTeams: ["OTHER", "OTHER"] }),
+      "refused",
+    );
+    assert.strictEqual(assessStart({ ...sample, nestedTeams: ["DEMO"] }), "refused");
   });
 
   it("does not mistake the bundle id for the Keychain namespace", () => {

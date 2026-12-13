@@ -4,6 +4,7 @@
   --body: #515151;
   --muted: #656565;
   --border: #dddcdb;
+  --control-border: #808080;
   --info: #0b0e91;
   --info-bg: #ebf1fe;
   --info-line: #a8b9fb;
@@ -31,6 +32,7 @@
     --body: #dedede;
     --muted: #b9bbc2;
     --border: #494a50;
+    --control-border: #858994;
     --info: #cbd6ff;
     --info-bg: #20294b;
     --info-line: #5263aa;
@@ -132,7 +134,7 @@
   min-height: 34px;
   padding: 6px 16px;
   border-radius: 99px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--control-border);
   background: var(--surface);
   color: var(--ink);
   font: inherit;
@@ -159,7 +161,7 @@
 .first-run input {
   min-width: 0;
   padding: 8px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--control-border);
   border-radius: 6px;
   font-size: 16px;
   color: var(--ink);
@@ -177,6 +179,12 @@
 
 .first-run button:disabled {
   cursor: default;
+  color: var(--muted);
+}
+
+.first-run__actions button:first-child:disabled,
+.first-run button[type="submit"]:disabled {
+  color: var(--surface);
   opacity: 0.6;
 }
 

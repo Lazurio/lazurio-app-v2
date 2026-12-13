@@ -2,7 +2,7 @@
 import * as NodeHttp from "node:http";
 export const DIRECTORY_SCOPE = "lazurio-network-directory";
 
-let auth: NodeHttp.Server;
+let auth: NodeHttp.Server | undefined;
 let issuer: string;
 // Each read of the directory: the scope and audiences of the token it carried.
 export const directoryReads: Array<{ readonly scope: string; readonly aud: unknown }> = [];
@@ -118,20 +118,24 @@ export const startSignInIssuer = async () => {
   directoryReads.length = 0;
   signIns = 0;
   nonces.clear();
-  auth = NodeHttp.createServer((request, response) => {
+  const server = NodeHttp.createServer((request, response) => {
     serveAuth(request, response).catch(() => {
       response.writeHead(500);
       response.end();
     });
   });
-  await new Promise<void>((resolve) => auth.listen(0, "127.0.0.1", resolve));
-  const address = auth.address();
+  auth = server;
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
   if (address === null || typeof address === "string") throw new Error("no port");
   issuer = `http://127.0.0.1:${address.port}/realms/workspace`;
   return issuer;
 };
 
 export const stopSignInIssuer = async () => {
-  auth?.closeAllConnections();
-  await new Promise<void>((resolve) => auth?.close(() => resolve()));
+  const server = auth;
+  if (!server) return;
+  auth = undefined;
+  server.closeAllConnections();
+  await new Promise<void>((resolve) => server.close(() => resolve()));
 };

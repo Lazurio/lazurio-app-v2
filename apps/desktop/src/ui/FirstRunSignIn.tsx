@@ -1,4 +1,4 @@
-import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
 
 import type { AppStatus, LazurioBridge } from "../shared/bridge.ts";
 import { followState } from "./followState.ts";
@@ -40,18 +40,21 @@ function SignInCard({ locale, status, actions }: Props & { readonly status: AppS
   const [attempt, setAttempt] = useState<"browser" | "elsewhere" | null>(null);
   const [failed, setFailed] = useState(false);
   const busy = attempt !== null || status.signingIn === true;
-  const start = (where: "browser" | "elsewhere") => {
-    if (busy) return;
+  // A second activation can arrive before React commits the disabled buttons.
+  const inFlight = useRef(false);
+  const start = async (where: "browser" | "elsewhere") => {
+    if (busy || inFlight.current) return;
+    inFlight.current = true;
     setAttempt(where);
     setFailed(false);
-    const result = where === "browser" ? actions.signIn() : actions.signInElsewhere();
-    void result.then(
-      () => setAttempt(null),
-      () => {
-        setAttempt(null);
-        setFailed(true);
-      },
-    );
+    try {
+      await (where === "browser" ? actions.signIn() : actions.signInElsewhere());
+    } catch {
+      setFailed(true);
+    } finally {
+      inFlight.current = false;
+      setAttempt(null);
+    }
   };
   return (
     <main className="first-run" data-first-run="" lang={locale}>
@@ -85,10 +88,10 @@ function SignInCard({ locale, status, actions }: Props & { readonly status: AppS
           ))}
         </ol>
         <div className="first-run__actions">
-          <button type="button" disabled={busy} onClick={() => start("browser")}>
+          <button type="button" disabled={busy} onClick={() => void start("browser")}>
             {text.signIn}
           </button>
-          <button type="button" disabled={busy} onClick={() => start("elsewhere")}>
+          <button type="button" disabled={busy} onClick={() => void start("elsewhere")}>
             {text.copy}
           </button>
         </div>
@@ -116,8 +119,11 @@ function OtherBrowser({ locale, actions }: Props) {
   const [copy, setCopy] = useState<"pending" | "copied" | "failed">("pending");
   const [address, setAddress] = useState("");
   const [finish, setFinish] = useState<"idle" | "pending" | "wrong">("idle");
+  const field = useRef<HTMLInputElement>(null);
+  const errorId = useId();
   const started = useRef(false);
   const copyLink = useCallback(() => {
+    field.current?.focus();
     setCopy("pending");
     void actions.copySignIn().then(
       () => setCopy("copied"),
@@ -129,6 +135,9 @@ function OtherBrowser({ locale, actions }: Props) {
     started.current = true;
     copyLink();
   }, [copyLink]);
+  useEffect(() => {
+    if (finish === "wrong") field.current?.focus();
+  }, [finish]);
   return (
     <>
       {copy === "failed" ? (
@@ -150,13 +159,16 @@ function OtherBrowser({ locale, actions }: Props) {
         <label>
           {common.networksSignInElsewhereField}
           <input
+            ref={field}
             type="text"
+            inputMode="url"
             autoComplete="off"
             autoCapitalize="none"
             spellCheck={false}
             maxLength={4096}
             value={address}
             disabled={finish === "pending"}
+            aria-describedby={finish === "wrong" ? errorId : undefined}
             aria-invalid={finish === "wrong"}
             onChange={(event) => {
               setAddress(event.currentTarget.value);
@@ -164,7 +176,11 @@ function OtherBrowser({ locale, actions }: Props) {
             }}
           />
         </label>
-        {finish === "wrong" ? <p role="alert">{common.networksSignInElsewhereWrong}</p> : null}
+        {finish === "wrong" ? (
+          <p id={errorId} role="alert">
+            {common.networksSignInElsewhereWrong}
+          </p>
+        ) : null}
         <button type="submit" disabled={!address.trim() || finish === "pending"}>
           {common.networksSignInElsewhereFinish}
         </button>

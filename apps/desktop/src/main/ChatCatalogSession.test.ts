@@ -24,10 +24,14 @@ describe("the Chat catalog of one sign-in", () => {
   it.effect.each([
     { first: "A", second: "B", target: next },
     { first: "B", second: "A", target: next },
+    { first: "A", second: "B", target: { ...work, baseHost: next.baseHost } },
+    { first: "B", second: "A", target: { ...work, baseHost: next.baseHost } },
+    { first: "A", second: "B", target: { ...work, id: next.id } },
+    { first: "B", second: "A", target: { ...work, id: next.id } },
     { first: "A", second: "B", target: work },
     { first: "B", second: "A", target: work },
   ])(
-    "rejects late records and names across $first to $second at $target.baseHost",
+    "rejects late records and names across $first to $second at $target.id on $target.baseHost",
     ({ first, second, target }) =>
       Effect.gen(function* () {
         let id = Option.some(first);
@@ -58,7 +62,18 @@ describe("the Chat catalog of one sign-in", () => {
         id = Option.some(second);
         yield* session.sync;
         assert.deepStrictEqual(session.listAvailable(), []);
+        assert.strictEqual(
+          yield* Effect.flip(session.read(Effect.fail("unavailable"))),
+          "unavailable",
+        );
+        assert.deepStrictEqual(session.listAvailable(), []);
+        assert.isTrue(yield* session.read(Effect.succeed([])));
+        assert.deepStrictEqual(session.listAvailable(), []);
         yield* session.read(Effect.succeed([target]));
+        assert.strictEqual(
+          Option.getOrThrow(session.resolveTarget(target.id)).chatOrigin,
+          `https://t3code.${target.baseHost}`,
+        );
         const before = session.listAvailable();
         assert.deepStrictEqual(
           before.map((row) => row.environmentId),

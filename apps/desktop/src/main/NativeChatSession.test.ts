@@ -2847,6 +2847,112 @@ describe("NativeChatSession", () => {
     assert.notInclude(authSource, "NativeChatSession");
   });
 
+  it.effect.each([
+    { target: { ...TARGET, chatOrigin: "https://t3code.other.example.lazurio.io" }, shared: "id" },
+    { target: { ...TARGET, environmentId: "env-session-02" }, shared: "origin" },
+    { target: TARGET, shared: "id and origin" },
+  ])("pairs afresh after sign-out when only the $shared matches", ({ target }) =>
+    withTempDir((storageDir) =>
+      Effect.gen(function* () {
+        const harness = yield* makeHarness();
+        const observed = yield* makeObservedAuth(harness);
+        const options = {
+          auth: harness.auth,
+          transport: harness.transport,
+          keystore: makeMemoryKeystore(),
+          storageDir,
+          allowWithoutKeystore: false,
+          resolveSessionId: harness.resolveSessionId,
+          nowMs: Effect.sync(() => harness.state.nowMs),
+        } satisfies NativeChatSessionOptions;
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const closing = yield* Deferred.make<void>();
+            const release = yield* Deferred.make<void>();
+            const manager = yield* make({
+              ...options,
+              auth: observed.auth,
+              transport: {
+                ...harness.transport,
+                connectWebSocket: (...args) =>
+                  harness.transport.connectWebSocket(...args).pipe(
+                    Effect.map(
+                      (ws) =>
+                        ({
+                          ...ws,
+                          close: (code, reason) =>
+                            ws
+                              .close(code, reason)
+                              .pipe(
+                                Effect.andThen(Deferred.succeed(closing, undefined)),
+                                Effect.andThen(Deferred.await(release)),
+                              ),
+                        }) satisfies NativeChatWebSocket,
+                    ),
+                  ),
+              },
+            });
+            yield* observed.awaitInitial;
+            const initial = yield* manager.connect(TARGET);
+            // Hold the previous disconnect between socket closure and disk cleanup.
+            const late = yield* Effect.forkChild(manager.disconnect(TARGET.environmentId));
+            yield* Deferred.await(closing);
+            harness.state.authSessionId = undefined;
+            yield* observed.setAuth("signedOut");
+            harness.state.authSessionId = "new-sign-in";
+            yield* observed.setAuth("signedIn");
+            harness.state.listedThreads = [{ threadId: "new", title: "Current thread" }];
+            const connected = yield* manager.connect(target);
+            const files = NodeFS.readdirSync(storageDir);
+            assert.lengthOf(files, 1);
+            const file = NodePath.join(storageDir, files[0] ?? "");
+            const saved = NodeFS.readFileSync(file);
+            yield* Deferred.succeed(release, undefined);
+            yield* Fiber.join(late);
+            yield* manager.reportUpstreamRefusal(
+              TARGET.environmentId,
+              initial.credentialGeneration,
+              403,
+            );
+            assert.isTrue(Option.isSome(yield* manager.getActiveGrant(target.environmentId)));
+            assert.isTrue(NodeFS.existsSync(file));
+            assert.isTrue(saved.equals(NodeFS.readFileSync(file)));
+            assert.strictEqual(connected.chatOrigin, target.chatOrigin);
+            assert.strictEqual(connected.environmentId, target.environmentId);
+            assert.strictEqual(harness.state.pairCount, 2);
+            assert.notStrictEqual(harness.pairedKeyThumbprints[0], harness.pairedKeyThumbprints[1]);
+            assert.strictEqual(connected.state.phase, "connected");
+            if (connected.state.phase === "connected") {
+              assert.deepStrictEqual(connected.state.availableThreads, harness.state.listedThreads);
+            }
+            assert.deepStrictEqual(
+              (yield* manager.listSnapshots).map((snapshot) => snapshot.environmentId),
+              [target.environmentId],
+            );
+            assert.strictEqual(
+              (yield* Effect.flip(manager.registerEnvironment(TARGET))).reason,
+              "duplicate-environment",
+            );
+          }),
+        );
+        // Reopening the same profile restores only the second sign-in. A later sign-in
+        // needs its own pairing, even at the same target.
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const reopened = yield* make(options);
+            const restored = yield* reopened.connect(target);
+            assert.strictEqual(restored.chatOrigin, target.chatOrigin);
+            assert.strictEqual(harness.state.pairCount, 2);
+          }),
+        );
+        harness.state.authSessionId = "another-sign-in";
+        const fresh = yield* make(options);
+        yield* fresh.connect(target);
+        assert.strictEqual(harness.state.pairCount, 3);
+      }),
+    ).pipe(Effect.scoped, Effect.provide(FileSystemLayer)),
+  );
+
   it.effect(
     "discards the previous Chat even when Auth replaces a sign-in without an intermediate sign-out",
     () =>

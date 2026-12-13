@@ -148,6 +148,7 @@ const testHooks = Effect.gen(function* () {
       authIssuer: Option.none<string>(),
       revocationWithin: Option.none<number>(),
       navigationStallAfter: Option.none<number>(),
+      chatOpenTimeout: Option.none<number>(),
       openBrowser: openInSystemBrowser,
       helperStarted: (_name: string, _pid: number) => {},
       fixtures: false,
@@ -214,6 +215,10 @@ const testHooks = Effect.gen(function* () {
   );
   // A test that stalls a remote server uses a shorter wait before the slow-navigation cover shows.
   const navigationStallAfter = yield* Config.option(Config.Number("LAZURIO_APP_E2E_STALL_MS"));
+  // A test of a switcher choice Chat cannot open waits less than 20 s for the failure note.
+  const chatOpenTimeout = yield* Config.option(
+    Config.Number("LAZURIO_APP_E2E_CHAT_OPEN_TIMEOUT_MS"),
+  );
   const observer: Hardening.NavigationObserver = {
     openExternally: (url) => {
       process.stdout.write(`lazurio-app-e2e system-browser ${url}\n`);
@@ -322,6 +327,7 @@ const testHooks = Effect.gen(function* () {
     authIssuer,
     revocationWithin,
     navigationStallAfter,
+    chatOpenTimeout,
     openBrowser,
     helperStarted,
     nativeChatEnvironments,
@@ -1705,6 +1711,10 @@ const program = Effect.gen(function* () {
       transport: chatTransport,
       clockSkewMessage: nativeChatText.clockSkew,
       retryLabel: nativeChatText.retry,
+      ...Option.match(hooks.chatOpenTimeout, {
+        onNone: () => ({}),
+        onSome: (millis) => ({ openTimeoutMs: millis }),
+      }),
       openExternal: (url) =>
         Electron.shell.openExternal(url).then(
           () => true,
@@ -1791,6 +1801,22 @@ const program = Effect.gen(function* () {
         onNone: () => undefined,
         onSome: (controls) => controls.download(),
       }),
+    // The switcher's choice Chat is opening or did not open, named as the frame names it.
+    ...Option.match(chatRelay, {
+      onNone: () => ({}),
+      onSome: (relay) => ({
+        chatOpen: () => {
+          const open = relay.openState();
+          if (open === null) return undefined;
+          const environment = switcherEnvironments().find(
+            (each) => each.environmentId === open.environmentId,
+          );
+          return environment === undefined
+            ? undefined
+            : { phase: open.phase, environment: EnvironmentFrame.labelOf(environment) };
+        },
+      }),
+    }),
     onBack: () => {
       if (Option.isSome(windowControls)) windowControls.value.goBack();
     },
@@ -1804,6 +1830,14 @@ const program = Effect.gen(function* () {
       if (Option.isSome(windowControls)) windowControls.value.showDownload();
     },
   });
+  // The top bar says while Chat opens the switcher's choice, and when it did not.
+  if (Option.isSome(chatRelay)) {
+    const relay = chatRelay.value;
+    yield* Effect.acquireRelease(
+      Effect.sync(() => relay.onOpenStateChange(shellBridge.changed)),
+      (stop) => Effect.sync(stop),
+    );
+  }
   // The window's 0248 frame and the right panel follow the Environment shown when Native Chat is on.
   if (Option.isSome(environmentSwitcher) && Option.isSome(chatCatalog)) {
     const switcher = environmentSwitcher.value;

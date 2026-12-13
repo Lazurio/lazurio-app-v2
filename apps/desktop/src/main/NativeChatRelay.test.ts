@@ -690,8 +690,17 @@ describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252
             assert.isNull(relay.activeEnvironment());
             relay.openEnvironment(ENV_ID);
             assert.strictEqual(sentToView.length, sentBeforeSwitch);
-            assert.deepStrictEqual(newSent.slice(-1), [ENV_ID]);
+            // The new view gets the request once it has its list (its first report).
+            assert.deepStrictEqual(newSent, []);
             const newMain = makeMainFrame("lazurio-app://shell/index.html");
+            activeHandler(
+              {
+                sender: { id: 56, isDestroyed: () => false, mainFrame: newMain },
+                senderFrame: newMain,
+              },
+              { environmentId: null },
+            );
+            assert.deepStrictEqual(newSent, [ENV_ID]);
             activeHandler(
               {
                 sender: { id: 56, isDestroyed: () => false, mainFrame: newMain },
@@ -1349,5 +1358,306 @@ describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252
         Effect.scoped,
         Effect.provide(Layer.mergeAll(NodeFileSystem.layer, EffectNodePath.layer)),
       ),
+  );
+});
+
+// The switcher's choice reaches Chat only once Chat has its list, and the top bar learns whether
+// Chat opened it (Lazurio/lazurio-app-v2#63): Chat ignores an open request before its list arrives
+// and always reports once when it does.
+describe("NativeChatRelay keeps the switcher's choice until Chat opens it", () => {
+  const ENV_B = "00000000-0000-4000-8000-0000000e0002";
+  const TIMEOUT = 20_000;
+  const FAILED_SHOWN = 8_000;
+
+  // Timers that run only when the test moves the clock.
+  const makeTimers = () => {
+    let now = 0;
+    let nextId = 1;
+    const timers = new Map<number, { readonly at: number; readonly run: () => void }>();
+    return {
+      setTimer: (run: () => void, ms: number) => {
+        const id = nextId;
+        nextId += 1;
+        timers.set(id, { at: now + ms, run });
+        return id;
+      },
+      clearTimer: (timer: unknown) => {
+        timers.delete(timer as number);
+      },
+      advance: (ms: number) => {
+        const until = now + ms;
+        for (;;) {
+          const due = [...timers.entries()]
+            .filter(([, timer]) => timer.at <= until)
+            .toSorted((a, b) => a[1].at - b[1].at)[0];
+          if (due === undefined) break;
+          timers.delete(due[0]);
+          now = due[1].at;
+          due[1].run();
+        }
+        now = until;
+      },
+      pending: () => timers.size,
+    };
+  };
+
+  const withRelay = (
+    test: (setup: {
+      readonly relay: Effect.Success<ReturnType<typeof serveNativeChatRelay>>;
+      readonly timers: ReturnType<typeof makeTimers>;
+      readonly addView: (id: number) => Array<unknown>;
+      readonly report: (viewId: number, environmentId: string | null) => void;
+      readonly signOut: () => void;
+      readonly unlist: (environmentId: string) => void;
+      readonly states: Array<string>;
+    }) => void,
+  ) =>
+    Effect.gen(function* () {
+      const catalog = makeCatalog(
+        [ENV_ID, ENV_B].map((id, index) => ({
+          id,
+          kind: "work",
+          baseHost: `env-0${index + 1}.example.lazurio.io`,
+          apps: ["launchpad", "t3code"],
+          state: "active",
+        })),
+        () => ({ name: "Pracovní stanice" }),
+      );
+      const unlisted = new Set<string>();
+      const invalidationListeners = new Set<(event: CredentialInvalidationEvent) => void>();
+      const { ipc, messageHandlers } = makeFakeRelayIpc();
+      const timers = makeTimers();
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const relay = yield* serveNativeChatRelay({
+            catalog: {
+              ...catalog,
+              listAvailable: () =>
+                catalog.listAvailable().filter((entry) => !unlisted.has(entry.environmentId)),
+            },
+            session: {
+              connect: () => Effect.die(new Error("not needed")),
+              getActiveGrant: () => Effect.succeedNone,
+              reportUpstreamRefusal: () => Effect.void,
+              onCredentialsInvalidated: (listener) => {
+                invalidationListeners.add(listener);
+                return () => {
+                  invalidationListeners.delete(listener);
+                };
+              },
+            },
+            transport: {
+              requestAuthenticatedHttp: () => Effect.die(new Error("not needed")),
+              issueWebSocketTicketFor: () => Effect.die(new Error("not needed")),
+              connectWebSocketPath: () => Effect.die(new Error("not needed")),
+            },
+            openExternal: async () => false,
+            ipc,
+            openTimeoutMs: TIMEOUT,
+            failedShownMs: FAILED_SHOWN,
+            setTimer: timers.setTimer,
+            clearTimer: timers.clearTimer,
+          });
+          const activeHandler = messageHandlers.get(CHAT_ACTIVE_ENVIRONMENT_CHANNEL);
+          if (activeHandler === undefined) throw new Error("missing activeHandler");
+          // Every state the top bar would learn, in order.
+          const states: Array<string> = [];
+          relay.onOpenStateChange(() => {
+            const state = relay.openState();
+            states.push(state === null ? "none" : `${state.phase} ${state.environmentId}`);
+          });
+          test({
+            relay,
+            timers,
+            addView: (id) => {
+              const opened: Array<unknown> = [];
+              relay.registerChatView({
+                id,
+                isDestroyed: () => false,
+                send: (channel, payload) => {
+                  if (channel === CHAT_OPEN_ENVIRONMENT_CHANNEL) opened.push(payload);
+                },
+              });
+              return opened;
+            },
+            report: (viewId, environmentId) => {
+              const frame = makeMainFrame("lazurio-app://shell/index.html");
+              activeHandler(
+                {
+                  sender: { id: viewId, isDestroyed: () => false, mainFrame: frame },
+                  senderFrame: frame,
+                },
+                { environmentId },
+              );
+            },
+            signOut: () => {
+              for (const listener of invalidationListeners) {
+                listener({ environmentId: ENV_ID, reason: "signed-out" });
+              }
+            },
+            unlist: (environmentId) => {
+              unlisted.add(environmentId);
+              relay.notifyEnvironmentsChanged();
+            },
+            states,
+          });
+        }),
+      );
+      // The relay's scope closed: no timer of it is left.
+      assert.strictEqual(timers.pending(), 0);
+    });
+
+  it.effect("waits for a Chat view's first report before it sends a choice made at startup", () =>
+    withRelay(({ relay, addView, report, states }) => {
+      relay.openEnvironment("not-listed");
+      assert.isNull(relay.openState());
+      // The choice comes before any Chat view: nobody to send it to, but it is kept.
+      relay.openEnvironment(ENV_B);
+      assert.deepStrictEqual(relay.openState(), { phase: "opening", environmentId: ENV_B });
+      // Chat's view registers, its list not there yet: Chat would ignore the request.
+      const first = addView(31);
+      const other = addView(32);
+      assert.deepStrictEqual(first, []);
+      // Its list arrives and Chat reports once (no thread open yet): now the request goes, once,
+      // only to that view.
+      report(31, null);
+      assert.deepStrictEqual(first, [ENV_B]);
+      assert.deepStrictEqual(other, []);
+      report(31, null);
+      report(31, ENV_ID);
+      assert.deepStrictEqual(first, [ENV_B]);
+      assert.deepStrictEqual(relay.openState(), { phase: "opening", environmentId: ENV_B });
+      // Chat opened a thread there: done.
+      report(31, ENV_B);
+      assert.isNull(relay.openState());
+      assert.deepStrictEqual(states, [`opening ${ENV_B}`, "none"]);
+    }),
+  );
+
+  it.effect("sends a choice at once to a ready view and ends when Chat reports it", () =>
+    withRelay(({ relay, addView, report, timers, states }) => {
+      const opened = addView(41);
+      report(41, null);
+      relay.openEnvironment(ENV_ID);
+      assert.deepStrictEqual(opened, [ENV_ID]);
+      report(41, ENV_ID);
+      assert.isNull(relay.openState());
+      timers.advance(TIMEOUT * 2);
+      assert.deepStrictEqual(states, [`opening ${ENV_ID}`, "none"]);
+      // A view whose first report is the chosen id has opened it: nothing is sent.
+      relay.openEnvironment(ENV_B);
+      const late = addView(42);
+      report(42, ENV_B);
+      assert.deepStrictEqual(late, []);
+      assert.isNull(relay.openState());
+    }),
+  );
+
+  it.effect("says Chat did not open it after the timeout, then stops saying so", () =>
+    withRelay(({ relay, addView, report, timers, states }) => {
+      const opened = addView(51);
+      report(51, null);
+      relay.openEnvironment(ENV_B);
+      timers.advance(TIMEOUT - 1);
+      assert.deepStrictEqual(relay.openState(), { phase: "opening", environmentId: ENV_B });
+      timers.advance(1);
+      assert.deepStrictEqual(relay.openState(), { phase: "failed", environmentId: ENV_B });
+      // A view ready now gets no request that has already ended.
+      const late = addView(52);
+      report(52, null);
+      assert.deepStrictEqual(late, []);
+      timers.advance(FAILED_SHOWN - 1);
+      assert.deepStrictEqual(relay.openState(), { phase: "failed", environmentId: ENV_B });
+      timers.advance(1);
+      assert.isNull(relay.openState());
+      assert.deepStrictEqual(states, [`opening ${ENV_B}`, `failed ${ENV_B}`, "none"]);
+      assert.deepStrictEqual(opened, [ENV_B]);
+      // Chose again after a failure: a new request, and Chat opening it late still clears the note.
+      relay.openEnvironment(ENV_B);
+      timers.advance(TIMEOUT);
+      assert.strictEqual(relay.openState()?.phase, "failed");
+      report(51, ENV_B);
+      assert.isNull(relay.openState());
+      assert.deepStrictEqual(opened, [ENV_B, ENV_B]);
+    }),
+  );
+
+  it.effect("lets a new choice replace the pending one without a failure", () =>
+    withRelay(({ relay, addView, report, timers, states }) => {
+      const opened = addView(61);
+      report(61, null);
+      relay.openEnvironment(ENV_ID);
+      timers.advance(TIMEOUT - 10);
+      relay.openEnvironment(ENV_B);
+      assert.deepStrictEqual(relay.openState(), { phase: "opening", environmentId: ENV_B });
+      // The first choice's timeout is gone; the new one counts from the new choice.
+      timers.advance(10);
+      assert.deepStrictEqual(relay.openState(), { phase: "opening", environmentId: ENV_B });
+      // Chat opening the earlier choice does not end the new one.
+      report(61, ENV_ID);
+      assert.deepStrictEqual(relay.openState(), { phase: "opening", environmentId: ENV_B });
+      report(61, ENV_B);
+      assert.isNull(relay.openState());
+      assert.deepStrictEqual(opened, [ENV_ID, ENV_B]);
+      assert.deepStrictEqual(states, [`opening ${ENV_ID}`, `opening ${ENV_B}`, "none"]);
+    }),
+  );
+
+  it.effect("ends the choice on sign-out and when its Environment leaves the catalog", () =>
+    withRelay(({ relay, addView, report, timers, signOut, unlist, states }) => {
+      relay.openEnvironment(ENV_ID);
+      signOut();
+      assert.isNull(relay.openState());
+      // No failure follows, and a view ready later gets nothing.
+      timers.advance(TIMEOUT * 2);
+      assert.isNull(relay.openState());
+      const opened = addView(71);
+      report(71, null);
+      assert.deepStrictEqual(opened, []);
+      // A failure on show clears with a sign-out too.
+      relay.openEnvironment(ENV_ID);
+      timers.advance(TIMEOUT);
+      assert.strictEqual(relay.openState()?.phase, "failed");
+      signOut();
+      assert.isNull(relay.openState());
+      // The chosen Environment leaves the catalog: Chat cannot open it.
+      relay.openEnvironment(ENV_B);
+      unlist(ENV_ID);
+      assert.deepStrictEqual(relay.openState(), { phase: "opening", environmentId: ENV_B });
+      unlist(ENV_B);
+      assert.isNull(relay.openState());
+      timers.advance(TIMEOUT * 2);
+      assert.isNull(relay.openState());
+      assert.deepStrictEqual(states, [
+        `opening ${ENV_ID}`,
+        "none",
+        `opening ${ENV_ID}`,
+        `failed ${ENV_ID}`,
+        "none",
+        `opening ${ENV_B}`,
+        "none",
+      ]);
+      assert.deepStrictEqual(opened, [ENV_ID, ENV_B]);
+    }),
+  );
+
+  it.effect("is done at once when Chat already reports the Environment chosen", () =>
+    withRelay(({ relay, addView, report, timers, states }) => {
+      const opened = addView(81);
+      report(81, ENV_ID);
+      relay.openEnvironment(ENV_ID);
+      // Chat still gets the request (a new thread), but its report will not change.
+      assert.deepStrictEqual(opened, [ENV_ID]);
+      assert.isNull(relay.openState());
+      assert.strictEqual(timers.pending(), 0);
+      assert.deepStrictEqual(states, []);
+    }),
+  );
+
+  it.effect("ends a pending choice and its timer when the relay closes", () =>
+    withRelay(({ relay, timers }) => {
+      relay.openEnvironment(ENV_ID);
+      assert.strictEqual(timers.pending(), 1);
+    }),
   );
 });

@@ -80,6 +80,23 @@ function DownloadNote({
   );
 }
 
+// One sentence while Chat opens a new thread in the switcher's choice, and when it did not
+// (main/NativeChatRelay.ts). The Environment's name is filled in one pass, kept exactly as it is.
+function ChatOpenNote({
+  note,
+  text,
+}: {
+  note: NonNullable<ShellView["chatOpen"]>;
+  text: TabsText;
+}) {
+  const sentence = text.chatOpen[note.phase].replace(/\{environment\}/gu, () => note.environment);
+  return (
+    <div className="tabs__note" role="status" data-chat-open={note.phase}>
+      <span className="tabs__note-text">{sentence}</span>
+    </div>
+  );
+}
+
 // The unified main window's top bar (round 6 + round 7.3): Back/Forward/Reload when a remote page
 // is open, Lazurio's name and the Environment switcher (screen 06), the 0248 frame label, notices,
 // the strip label with the agent's Stop, and the right panel's toggle, all over ShellBridge.
@@ -102,6 +119,7 @@ export function UnifiedTopBar() {
   const panelOpen = shell?.panel.open === true;
   const frame = shell?.frame ?? null;
   const download = shell?.download;
+  const chatOpen = shell?.chatOpen;
   return (
     <div
       className="tabs unified-topbar"
@@ -187,6 +205,7 @@ export function UnifiedTopBar() {
           show={() => void window.lazurio.shell.command({ _tag: "ShowDownload" })}
         />
       )}
+      {chatOpen === undefined ? null : <ChatOpenNote note={chatOpen} text={text} />}
       <StripLabel text={words} room={shell?.bubbleRoom} onBubble={reportBubble} />
       {shell?.panel.toggles === true ? (
         <button

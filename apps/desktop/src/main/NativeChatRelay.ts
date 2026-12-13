@@ -671,7 +671,24 @@ export interface NativeChatRelayOptions {
   readonly clockSkewMessage?: string;
   readonly retryLabel?: string;
   readonly ipc?: ChatRelayIpcHost;
+  // How long a choice waits for Chat to report the Environment chosen (Chat itself gives up on a
+  // new thread after 15 s), and how long the top bar then says that Chat did not open it.
+  readonly openTimeoutMs?: number;
+  readonly failedShownMs?: number;
+  // Timers, replaceable so tests can run them.
+  readonly setTimer?: (callback: () => void, ms: number) => unknown;
+  readonly clearTimer?: (timer: unknown) => void;
 }
+
+// The switcher's last choice while Chat has not opened it: "opening" until Chat reports that
+// Environment, "failed" for a while once it did not within the timeout.
+export interface ChatOpenState {
+  readonly phase: "opening" | "failed";
+  readonly environmentId: string;
+}
+
+const DEFAULT_OPEN_TIMEOUT_MS = 20_000;
+const DEFAULT_FAILED_SHOWN_MS = 8_000;
 
 export interface NativeChatRelay {
   readonly registerChatView: (webContents: ChatRelayWebContents) => void;
@@ -682,8 +699,12 @@ export interface NativeChatRelay {
   // The listed Environment of the thread open in Chat, as Chat last told it; null for none.
   readonly activeEnvironment: () => string | null;
   readonly onActiveEnvironmentChange: (listener: () => void) => () => void;
-  // Asks every registered Chat view to open a listed Environment (a new thread there).
+  // Asks Chat to open a listed Environment (a new thread there). The request waits for a Chat view
+  // that has its list (its first report), and ends when Chat reports that Environment.
   readonly openEnvironment: (environmentId: string) => void;
+  // The switcher's choice Chat has not opened yet, or did not open; null for none.
+  readonly openState: () => ChatOpenState | null;
+  readonly onOpenStateChange: (listener: () => void) => () => void;
 }
 
 const isRefusalStatus = (status: number): status is 401 | 403 | 409 =>
@@ -699,6 +720,9 @@ export const serveNativeChatRelay = Effect.fn("NativeChatRelay.serve")(function*
   const retryLabel = options.retryLabel ?? messages.en.nativeChat.retry;
   const registeredIds = new Set<number>();
   const viewsById = new Map<number, ChatRelayWebContents>();
+  // Registered views that reported at least once: Chat reports first when its list arrives, and
+  // ignores an open request before that.
+  const readyIds = new Set<number>();
   const activePorts = new Set<ActiveRelayedPort>();
   let closed = false;
 
@@ -749,11 +773,88 @@ export const serveNativeChatRelay = Effect.fn("NativeChatRelay.serve")(function*
     activeEnvironment = listed;
     for (const listener of Array.from(activeListeners)) listener();
   };
+
+  // The switcher's pending or failed choice (one at a time; a new choice replaces it).
+  const openTimeoutMs = options.openTimeoutMs ?? DEFAULT_OPEN_TIMEOUT_MS;
+  const failedShownMs = options.failedShownMs ?? DEFAULT_FAILED_SHOWN_MS;
+  const setTimer =
+    options.setTimer ??
+    ((callback, ms) =>
+      Effect.runForkWith(services)(
+        Effect.sleep(Duration.millis(ms)).pipe(Effect.andThen(Effect.sync(callback))),
+      ));
+  const clearTimer =
+    options.clearTimer ??
+    ((timer) => {
+      void run(Fiber.interrupt(timer as Fiber.Fiber<unknown, unknown>));
+    });
+  let openState: ChatOpenState | null = null;
+  let openTimer: { readonly handle: unknown } | null = null;
+  const openListeners = new Set<() => void>();
+  const stopOpenTimer = () => {
+    if (openTimer === null) return;
+    clearTimer(openTimer.handle);
+    openTimer = null;
+  };
+  const setOpenState = (next: ChatOpenState | null) => {
+    stopOpenTimer();
+    const changed =
+      next?.phase !== openState?.phase || next?.environmentId !== openState?.environmentId;
+    openState = next;
+    if (next !== null && !closed) {
+      // "opening" fails after the timeout; "failed" clears itself after a while.
+      const timer = {
+        handle: setTimer(
+          () => {
+            if (openTimer !== timer) return;
+            openTimer = null;
+            setOpenState(
+              next.phase === "opening"
+                ? { phase: "failed", environmentId: next.environmentId }
+                : null,
+            );
+          },
+          next.phase === "opening" ? openTimeoutMs : failedShownMs,
+        ),
+      };
+      openTimer = timer;
+    }
+    if (changed) for (const listener of Array.from(openListeners)) listener();
+  };
+  const sendOpenRequest = (environmentId: string, toIds: Iterable<number>) => {
+    for (const id of Array.from(toIds)) {
+      const view = viewsById.get(id);
+      if (view === undefined) continue;
+      if (view.isDestroyed()) {
+        viewsById.delete(id);
+        registeredIds.delete(id);
+        readyIds.delete(id);
+        continue;
+      }
+      view.send(CHAT_OPEN_ENVIRONMENT_CHANNEL, environmentId);
+    }
+  };
+  // A report from a registered Chat view: it is ready for open requests from now on, a pending
+  // request reaches it if this is its first report, and Chat reporting the chosen id ends it.
+  const chatReported = (viewId: number, environmentId: string | null) => {
+    const first = !readyIds.has(viewId);
+    readyIds.add(viewId);
+    setActiveEnvironment(environmentId, viewId);
+    if (openState === null) return;
+    if (activeEnvironment !== null && activeEnvironment === openState.environmentId) {
+      setOpenState(null);
+      return;
+    }
+    if (first && openState.phase === "opening") {
+      sendOpenRequest(openState.environmentId, [viewId]);
+    }
+  };
   const unsubscribeInvalidations = options.session.onCredentialsInvalidated((event) => {
     if (event.reason === "signed-out") {
       closeAllPorts(4401, "signed out");
-      // The account's Chat thread is no longer the person's work.
+      // The account's Chat thread is no longer the person's work, nor is its pending choice.
       setActiveEnvironment(null);
+      setOpenState(null);
       return;
     }
     const code = event.reason === "refused" ? 4401 : 1001;
@@ -768,7 +869,11 @@ export const serveNativeChatRelay = Effect.fn("NativeChatRelay.serve")(function*
       closed = true;
       unsubscribeInvalidations();
       closeAllPorts(1001, "relay stopped");
+      stopOpenTimer();
+      openState = null;
+      openListeners.clear();
       registeredIds.clear();
+      readyIds.clear();
       viewsById.clear();
     }),
   );
@@ -1341,7 +1446,7 @@ export const serveNativeChatRelay = Effect.fn("NativeChatRelay.serve")(function*
         if (!authorizeChatSender(registeredIds, event).authorized) return;
         const decoded = decodeActiveEnvironmentInput(argument);
         if (Option.isNone(decoded)) return;
-        setActiveEnvironment(decoded.value.environmentId, event.sender.id);
+        chatReported(event.sender.id, decoded.value.environmentId);
       }),
     ),
     (removeListener) => Effect.sync(removeListener),
@@ -1351,11 +1456,14 @@ export const serveNativeChatRelay = Effect.fn("NativeChatRelay.serve")(function*
     if (closed) return;
     // An Environment no longer listed is no longer Chat's open one.
     if (activeEnvironment !== null && !isListed(activeEnvironment)) setActiveEnvironment(null);
+    // Nor can Chat open it any more.
+    if (openState !== null && !isListed(openState.environmentId)) setOpenState(null);
     const current = listHostedEnvironments();
     for (const [id, view] of Array.from(viewsById.entries())) {
       if (view.isDestroyed()) {
         viewsById.delete(id);
         registeredIds.delete(id);
+        readyIds.delete(id);
         continue;
       }
       view.send(CHAT_ENVIRONMENTS_CHANNEL, current);
@@ -1372,6 +1480,7 @@ export const serveNativeChatRelay = Effect.fn("NativeChatRelay.serve")(function*
     unregisterChatView: (webContentsId) => {
       registeredIds.delete(webContentsId);
       viewsById.delete(webContentsId);
+      readyIds.delete(webContentsId);
       // The view that reported Chat's open thread is gone: no open thread to follow.
       if (webContentsId === activeReporter) setActiveEnvironment(null);
     },
@@ -1386,14 +1495,21 @@ export const serveNativeChatRelay = Effect.fn("NativeChatRelay.serve")(function*
     },
     openEnvironment: (environmentId) => {
       if (closed || !isListed(environmentId)) return;
-      for (const [id, view] of Array.from(viewsById.entries())) {
-        if (view.isDestroyed()) {
-          viewsById.delete(id);
-          registeredIds.delete(id);
-          continue;
-        }
-        view.send(CHAT_OPEN_ENVIRONMENT_CHANNEL, environmentId);
-      }
+      sendOpenRequest(environmentId, readyIds);
+      // The new choice replaces an earlier one, which ends without a failure. When Chat already
+      // reports it, Chat dedupes its report: there is nothing more to wait for.
+      setOpenState(
+        activeEnvironment === environmentId && readyIds.size > 0
+          ? null
+          : { phase: "opening", environmentId },
+      );
+    },
+    openState: () => openState,
+    onOpenStateChange: (listener) => {
+      openListeners.add(listener);
+      return () => {
+        openListeners.delete(listener);
+      };
     },
     activeSocketCount: (environmentId) => {
       if (environmentId === undefined) return activePorts.size;

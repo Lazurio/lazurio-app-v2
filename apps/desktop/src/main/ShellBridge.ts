@@ -71,6 +71,8 @@ export interface ShellBridgeOptions {
   readonly onBubble?: (senderId: number, height: number) => void;
   // Download sentence and page navigation actions for the active remote page.
   readonly download?: () => DownloadNote | undefined;
+  // Native Chat only: the switcher's choice Chat is opening, or did not open.
+  readonly chatOpen?: () => ShellView["chatOpen"];
   readonly onBack?: () => void;
   readonly onForward?: () => void;
   readonly onReload?: () => void;
@@ -92,12 +94,14 @@ export const serve = Effect.fn("ShellBridge.serve")(function* (options: ShellBri
     Effect.map(Effect.all([switcherView, options.frame]), ([switcher, frame]): ShellView => {
       const room = options.bubbleRoom?.(senderId);
       const download = options.download?.();
+      const chatOpen = options.chatOpen?.();
       return {
         ...(switcher === undefined ? {} : { switcher }),
         panel: options.panelState(),
         frame,
         ...(room === undefined ? {} : { bubbleRoom: Math.max(0, Math.round(room)) }),
         ...(download === undefined ? {} : { download }),
+        ...(chatOpen === undefined ? {} : { chatOpen }),
       };
     });
   const changed = () => {

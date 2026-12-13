@@ -1056,7 +1056,8 @@ body {
   cursor: default;
 }
 
-/* One sentence about a download a page started (main/Downloads.ts), between the tabs and +. */
+/* One sentence about a download a page started (main/Downloads.ts), or about the switcher's choice
+   Chat opens (main/NativeChatRelay.ts), between the tabs and +. */
 .tabs__note {
   display: flex;
   flex: 0 1 auto;

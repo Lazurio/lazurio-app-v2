@@ -1,7 +1,8 @@
 // End-to-end: the 0248 frame and the switcher follow the Environment of the thread open in Chat
 // (Matěj, 2026-12-11). Chat reports it through its bridge (`reportActiveEnvironment`, Lazurio/t3code
 // #361); the app keeps only a listed id, falls back to the right panel's Environment without one,
-// and a choice in the switcher asks Chat to open that Environment (`onOpenEnvironmentRequest`).
+// and a choice in the switcher asks Chat to open that Environment (`onOpenEnvironmentRequest`). The
+// choice waits for Chat's list (its first report) and the top bar says while Chat opens it.
 // @effect-diagnostics-next-line nodeBuiltinImport:off - The test resolves the app's path.
 import * as NodePath from "node:path";
 
@@ -24,18 +25,23 @@ afterEach(async () => {
   userData = undefined;
 });
 
-const launch = () => {
+// `inChat`: the window starts in Chat; otherwise Chat mounts only when the right panel opens.
+// `openTimeoutMs`: how long a choice waits for Chat before the top bar says Chat did not open it.
+const launch = (inChat = true, openTimeoutMs?: number) => {
   userData = temporaryUserData();
   const env = { ...process.env };
   delete env["ELECTRON_RUN_AS_NODE"];
   return _electron.launch({
-    args: [NodePath.resolve(import.meta.dirname, ".."), "--show-native-chat"],
+    args: [NodePath.resolve(import.meta.dirname, ".."), ...(inChat ? ["--show-native-chat"] : [])],
     chromiumSandbox: process.env["LAZURIO_APP_E2E_OS_SANDBOX"] === "true",
     env: {
       ...env,
       LAZURIO_APP_E2E: "true",
       LAZURIO_APP_E2E_USER_DATA: userData,
       LAZURIO_APP_NATIVE_CHAT: "true",
+      ...(openTimeoutMs === undefined
+        ? {}
+        : { LAZURIO_APP_E2E_CHAT_OPEN_TIMEOUT_MS: String(openTimeoutMs) }),
       LAZURIO_APP_E2E_NATIVE_CHAT_ENVIRONMENTS: JSON.stringify([
         {
           id: OWN,
@@ -143,6 +149,42 @@ const drawnWhen = async (
 const BLUE = "#3e63dd";
 const RED = "#e5484d";
 
+// The top bar's sentence about the switcher's choice Chat opens: its phase and text, or null.
+const chatOpenNote = (running: ElectronApplication) =>
+  inPage(
+    running,
+    "bar",
+    `(() => {
+      const note = document.querySelector("[data-chat-open]");
+      return note === null
+        ? null
+        : { phase: note.getAttribute("data-chat-open"), text: note.textContent };
+    })()`,
+  ) as Promise<{ phase: string; text: string } | null>;
+
+const noteWhen = async (
+  running: ElectronApplication,
+  ready: (note: { phase: string; text: string } | null) => boolean,
+) => {
+  for (;;) {
+    const note = await chatOpenNote(running);
+    if (ready(note)) return note;
+  }
+};
+
+// Chooses the switcher's second row, as the person does with the arrow key and Enter.
+const chooseNext = (running: ElectronApplication) =>
+  inPage(
+    running,
+    "bar",
+    `(async () => {
+      await window.lazurio.shell.command({ _tag: "SwitcherToggle" });
+      await window.lazurio.shell.command({ _tag: "SwitcherMove", by: 1 });
+      await window.lazurio.shell.command({ _tag: "SwitcherChoose" });
+      return true;
+    })()`,
+  );
+
 const report = (running: ElectronApplication, environmentId: string | null) =>
   inPage(
     running,
@@ -200,16 +242,7 @@ describe("the 0248 frame and the switcher with Chat's open thread", () => {
       "chat",
       `(window.__opened = [], window.lazurioDesktopHost.onOpenEnvironmentRequest((id) => window.__opened.push(id)), true)`,
     );
-    await inPage(
-      running,
-      "bar",
-      `(async () => {
-        await window.lazurio.shell.command({ _tag: "SwitcherToggle" });
-        await window.lazurio.shell.command({ _tag: "SwitcherMove", by: 1 });
-        await window.lazurio.shell.command({ _tag: "SwitcherChoose" });
-        return true;
-      })()`,
-    );
+    await chooseNext(running);
     const chosen = await barWhen(running, (state) => state.name !== before.name);
     const expected = idOf.get(chosen.name);
     assert.isDefined(expected);
@@ -219,5 +252,110 @@ describe("the 0248 frame and the switcher with Chat's open thread", () => {
       assert.deepStrictEqual(opened, [expected]);
       break;
     }
+    // The top bar says Chat is opening a thread there until Chat reports that Environment.
+    const opening = await noteWhen(running, (note) => note !== null);
+    assert.strictEqual(opening?.phase, "opening");
+    assert.include(opening?.text ?? "", chosen.name ?? "");
+    await report(running, expected ?? null);
+    await noteWhen(running, (note) => note === null);
+  });
+
+  it("keeps a choice made before Chat has its list, and sends it once Chat reports", async () => {
+    const running = await launch(false);
+    app = running;
+    const before = await barWhen(running, (state) => state.name !== null);
+    // Record, in the main process, Chat's reports and the open requests sent to any page, in the
+    // order they happen: a report is recorded before the relay acts on it.
+    await running.evaluate(({ ipcMain, session, webContents }) => {
+      const log: Array<string> = [];
+      (globalThis as { __chatLog?: Array<string> }).__chatLog = log;
+      const chatSession = session.fromPartition("persist:lazurio-chat");
+      ipcMain.prependListener("lazurio:chat-active-environment", (_event, argument: unknown) => {
+        log.push(
+          `report ${JSON.stringify((argument as { environmentId?: unknown }).environmentId)}`,
+        );
+      });
+      const bar = webContents
+        .getAllWebContents()
+        .find((each) => each.getURL().includes("view=unified-topbar"));
+      if (bar === undefined) throw new Error("no top bar");
+      const prototype = Object.getPrototypeOf(bar) as { send: (...args: Array<unknown>) => void };
+      const send = prototype.send;
+      prototype.send = function (this: Electron.WebContents, ...args: Array<unknown>) {
+        if (args[0] === "lazurio:chat-open-environment") {
+          log.push(`open ${String(args[1])} ${this.session === chatSession ? "chat" : "other"}`);
+        }
+        send.apply(this, args);
+      };
+    });
+    const chatLog = () =>
+      running.evaluate(() => [...((globalThis as { __chatLog?: Array<string> }).__chatLog ?? [])]);
+    const chatPages = () =>
+      running.evaluate(
+        ({ session, webContents }) =>
+          webContents
+            .getAllWebContents()
+            .filter((each) => each.session === session.fromPartition("persist:lazurio-chat"))
+            .length,
+      );
+    // No Chat yet: the choice has nobody to go to, and the top bar says Chat opens it.
+    assert.strictEqual(await chatPages(), 0);
+    await chooseNext(running);
+    const chosen = await barWhen(running, (state) => state.name !== before.name);
+    const opening = await noteWhen(running, (note) => note !== null);
+    assert.strictEqual(opening?.phase, "opening");
+    assert.include(opening?.text ?? "", chosen.name ?? "");
+    assert.deepStrictEqual(await chatLog(), []);
+    // Opening the right panel mounts Chat. Its page has its list once it reports first; only
+    // then does the kept choice go to it, once.
+    await inPage(
+      running,
+      "bar",
+      `window.lazurio.shell.command({ _tag: "PanelToggle" }).then(() => true)`,
+    );
+    const log = await (async () => {
+      for (;;) {
+        const entries = await chatLog();
+        if (entries.some((entry) => entry.startsWith("open "))) return entries;
+      }
+    })();
+    const openAt = log.findIndex((entry) => entry.startsWith("open "));
+    assert.isAbove(openAt, 0);
+    assert.isTrue(log.slice(0, openAt).every((entry) => entry.startsWith("report ")));
+    const sent = log[openAt]?.split(" ") ?? [];
+    assert.strictEqual(sent[2], "chat");
+    const expected = [OWN, TEAM, SERVICED].find((id) => id === sent[1]);
+    assert.isDefined(expected);
+    // Chat reports the Environment chosen: the sentence goes, and nothing more is sent.
+    await report(running, expected ?? null);
+    await noteWhen(running, (note) => note === null);
+    await barWhen(running, (state) => state.name === chosen.name);
+    assert.lengthOf(
+      (await chatLog()).filter((entry) => entry.startsWith("open ")),
+      1,
+    );
+  });
+
+  it("says when Chat did not open a thread in the Environment chosen", async () => {
+    // The tests' Chat has no project in any Environment, so it cannot start a thread there.
+    const running = await launch(true, 1_500);
+    app = running;
+    const before = await barWhen(running, (state) => state.name !== null);
+    await chooseNext(running);
+    const chosen = await barWhen(running, (state) => state.name !== before.name);
+    const failed = await noteWhen(running, (note) => note?.phase === "failed");
+    assert.match(
+      failed?.text ?? "",
+      /^(Chat did not open a new thread in .+\. Try choosing it again\.|Chat nové vlákno v Prostředí .+ neotevřel\. Zkuste volbu znovu\.)$/u,
+    );
+    assert.include(failed?.text ?? "", chosen.name ?? "");
+    // Only that sentence: nothing says a thread opens or opened.
+    const notes = (await inPage(
+      running,
+      "bar",
+      `[...document.querySelectorAll("[data-chat-open]")].map((note) => note.getAttribute("data-chat-open"))`,
+    )) as ReadonlyArray<string>;
+    assert.deepStrictEqual(notes, ["failed"]);
+    assert.notMatch(failed?.text ?? "", /Opening|Otevírám/u);
   });
 });

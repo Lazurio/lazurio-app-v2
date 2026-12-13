@@ -187,7 +187,7 @@ export const signedFilesFrom = (
 
 // A fixed message and at most a line number: js-yaml's reason and message can quote the file
 // (loader.js, exception.js), and the log may be public.
-export class UnreadableUpdateConfig extends Schema.TaggedError<UnreadableUpdateConfig>()(
+class UnreadableUpdateConfig extends Schema.TaggedError<UnreadableUpdateConfig>()(
   "UnreadableUpdateConfig",
   { line: Schema.NullOr(Schema.Number) },
 ) {

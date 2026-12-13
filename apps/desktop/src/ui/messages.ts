@@ -549,7 +549,7 @@ const cs: Text = {
     title: "Prostředí",
     shortcut: "Zkratka: {keys}",
     scope:
-      "Rámeček okna ukazuje Prostředí vlákna, ve kterém pracujete. Volba požádá Chat o nové vlákno v něm a ukáže ho v pravém panelu, když je otevřený.",
+      "Rámeček okna ukazuje Prostředí vlákna, ve kterém pracujete. Volba jiného Prostředí požádá Chat o nové vlákno v něm a ukáže ho v pravém panelu, když je otevřený.",
     search: "Hledat Prostředí",
     close: "Zavřít",
     current: "Aktuální",
@@ -1056,7 +1056,7 @@ const en: Text = {
     title: "Environment",
     shortcut: "Shortcut: {keys}",
     scope:
-      "The window's frame shows the Environment of the thread you work in. Choosing one asks Chat for a new thread there and shows it in the right panel when that is open.",
+      "The window's frame shows the Environment of the thread you work in. Choosing another one asks Chat for a new thread there and shows it in the right panel when that is open.",
     search: "Search Environments",
     close: "Close",
     current: "Current",

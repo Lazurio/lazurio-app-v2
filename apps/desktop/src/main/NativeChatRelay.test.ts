@@ -1544,7 +1544,7 @@ describe("NativeChatRelay keeps the switcher's choice until Chat opens it", () =
       assert.isNull(relay.openState());
       timers.advance(TIMEOUT * 2);
       assert.deepStrictEqual(states, [`opening ${ENV_ID}`, "none"]);
-      // A view whose first report is the chosen id has opened it: nothing is sent.
+      // A view whose first report is the chosen id already works there: it keeps its thread.
       relay.openEnvironment(ENV_B);
       const late = addView(42);
       report(42, ENV_B);
@@ -1641,13 +1641,14 @@ describe("NativeChatRelay keeps the switcher's choice until Chat opens it", () =
     }),
   );
 
-  it.effect("is done at once when Chat already reports the Environment chosen", () =>
+  it.effect("asks nothing of Chat when it already works in the Environment chosen", () =>
     withRelay(({ relay, addView, report, timers, states }) => {
       const opened = addView(81);
       report(81, ENV_ID);
       relay.openEnvironment(ENV_ID);
-      // Chat still gets the request (a new thread), but its report will not change.
-      assert.deepStrictEqual(opened, [ENV_ID]);
+      // Chat keeps its thread there: a request could not be confirmed (its report would not
+      // change), so none is sent and nothing waits.
+      assert.deepStrictEqual(opened, []);
       assert.isNull(relay.openState());
       assert.strictEqual(timers.pending(), 0);
       assert.deepStrictEqual(states, []);

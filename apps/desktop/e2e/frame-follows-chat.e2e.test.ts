@@ -258,6 +258,30 @@ describe("the 0248 frame and the switcher with Chat's open thread", () => {
     assert.include(opening?.text ?? "", chosen.name ?? "");
     await report(running, expected ?? null);
     await noteWhen(running, (note) => note === null);
+    // Choosing the Environment Chat already works in asks nothing of Chat, and says nothing; the
+    // next choice of another one is the first request after it, so none came in between.
+    const chooseNamed = (name: string | null) =>
+      inPage(
+        running,
+        "bar",
+        `(async () => {
+          await window.lazurio.shell.command({ _tag: "SwitcherToggle" });
+          await window.lazurio.shell.command({ _tag: "SwitcherType", query: ${JSON.stringify(name)} });
+          await window.lazurio.shell.command({ _tag: "SwitcherChoose" });
+          return true;
+        })()`,
+      );
+    await chooseNamed(chosen.name);
+    assert.isNull(await chatOpenNote(running));
+    await chooseNamed(before.name);
+    for (;;) {
+      const opened = (await inPage(running, "chat", "window.__opened")) as ReadonlyArray<string>;
+      if (opened.length === 1) continue;
+      assert.deepStrictEqual(opened, [expected, OWN]);
+      break;
+    }
+    const again = await noteWhen(running, (note) => note !== null);
+    assert.strictEqual(again?.phase, "opening");
   });
 
   it("keeps a choice made before Chat has its list, and sends it once Chat reports", async () => {

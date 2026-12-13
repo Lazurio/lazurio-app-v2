@@ -841,6 +841,8 @@ export const serveNativeChatRelay = Effect.fn("NativeChatRelay.serve")(function*
     readyIds.add(viewId);
     setActiveEnvironment(environmentId, viewId);
     if (openState === null) return;
+    // Chat reports the Environment chosen: after a request, its new thread; on a first report,
+    // the thread it already works in there, which it keeps (as openEnvironment does).
     if (activeEnvironment !== null && activeEnvironment === openState.environmentId) {
       setOpenState(null);
       return;
@@ -1495,14 +1497,16 @@ export const serveNativeChatRelay = Effect.fn("NativeChatRelay.serve")(function*
     },
     openEnvironment: (environmentId) => {
       if (closed || !isListed(environmentId)) return;
+      // The new choice replaces an earlier one, which ends without a failure. Chat already works
+      // in the Environment chosen: it keeps its thread, and nothing is asked of it. (A request
+      // there could not be confirmed: Chat would report the same Environment again, which it
+      // dedupes, so a failed attempt would look the same as a new thread.)
+      if (activeEnvironment === environmentId && readyIds.size > 0) {
+        setOpenState(null);
+        return;
+      }
       sendOpenRequest(environmentId, readyIds);
-      // The new choice replaces an earlier one, which ends without a failure. When Chat already
-      // reports it, Chat dedupes its report: there is nothing more to wait for.
-      setOpenState(
-        activeEnvironment === environmentId && readyIds.size > 0
-          ? null
-          : { phase: "opening", environmentId },
-      );
+      setOpenState({ phase: "opening", environmentId });
     },
     openState: () => openState,
     onOpenStateChange: (listener) => {

@@ -9,6 +9,8 @@
         "src/preload/preload.ts",
         "src/preload/chat-preload.ts",
         "src/ui/main.tsx",
+        "src/ui/preview/main.tsx",
+        "vite.preview.config.ts",
         "scripts/*.ts",
         "e2e/*.test.ts",
         // The status test runs it as the tailnet helper, by path (e2e/status.e2e.test.ts).

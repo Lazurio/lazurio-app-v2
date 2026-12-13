@@ -8,7 +8,7 @@ const name = "Lazurio App (Beta Electron)";
 const root = "/fixture/Containers/io.lazurio.app.beta.electron/Data";
 const profile = root + "/Profile";
 const sample: StartObservation = {
-  source: "verified-parent",
+  source: "verified-entry",
   args: [],
   environment: {},
   bundleId: "io.lazurio.app.beta.electron",
@@ -21,6 +21,12 @@ const sample: StartObservation = {
   libraryValidation: true,
   sandbox: true,
   networkEntitlements: [],
+  networkAttempts: [],
+  launchedHelpers: [],
+  foreignKeychainAccess: [],
+  alternateEntrypoints: [],
+  redirectedPaths: [],
+  nestedSandboxed: true,
   fusesMatch: true,
   ownerOnly: true,
   container: root,
@@ -97,6 +103,12 @@ describe("offline preview launch evidence", () => {
       { sandbox: false },
       { networkEntitlements: ["client"] },
       { networkEntitlements: ["server"] },
+      { networkAttempts: ["dns"] },
+      { launchedHelpers: ["device"] },
+      { foreignKeychainAccess: ["Lazurio App Safe Storage"] },
+      { alternateEntrypoints: ["Electron"] },
+      { redirectedPaths: ["Logs"] },
+      { nestedSandboxed: false },
       { fusesMatch: false },
       { ownerOnly: false },
       { canonicalProfile: root + "/../Data/Profile" },
@@ -108,5 +120,6 @@ describe("offline preview launch evidence", () => {
       assert.strictEqual(assessStart({ ...sample, [field]: undefined }), "refused", field);
     }
     assert.strictEqual(assessStart(null), "refused");
+    assert.strictEqual(assessStart({ ...sample, unknown: true }), "refused");
   });
 });

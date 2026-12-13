@@ -6,7 +6,7 @@ import * as Schema from "effect/Schema";
 const name = "Lazurio App (Beta Electron)";
 const identifier = "io.lazurio.app.beta.electron";
 const Observation = Schema.Struct({
-  source: Schema.Literal("verified-parent"),
+  source: Schema.Literal("verified-entry"),
   args: Schema.Tuple([]),
   environment: Schema.Record(Schema.String, Schema.Unknown),
   bundleId: Schema.Literal(identifier),
@@ -19,6 +19,12 @@ const Observation = Schema.Struct({
   libraryValidation: Schema.Literal(true),
   sandbox: Schema.Literal(true),
   networkEntitlements: Schema.Tuple([]),
+  networkAttempts: Schema.Tuple([]),
+  launchedHelpers: Schema.Tuple([]),
+  foreignKeychainAccess: Schema.Tuple([]),
+  alternateEntrypoints: Schema.Tuple([]),
+  redirectedPaths: Schema.Tuple([]),
+  nestedSandboxed: Schema.Literal(true),
   fusesMatch: Schema.Literal(true),
   ownerOnly: Schema.Literal(true),
   container: Schema.String,
@@ -54,7 +60,10 @@ export const assessStart = (value: unknown): "isolated" | "refused" => {
     nestedTeams.some((nested) => nested !== team) ||
     !container.startsWith("/") ||
     !container.endsWith(`/Containers/${identifier}/Data`) ||
-    container.slice(1).split("/").some((part) => part === "" || part === "." || part === "..")
+    container
+      .slice(1)
+      .split("/")
+      .some((part) => part === "" || part === "." || part === "..")
   ) {
     return "refused";
   }

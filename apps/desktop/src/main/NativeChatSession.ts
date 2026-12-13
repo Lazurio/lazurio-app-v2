@@ -22,7 +22,7 @@ import {
   NativeChatPairingAuthError,
   type AuthState,
   type AuthUnreachableError,
-  type SignedOutError,
+  SignedOutError,
 } from "./AuthClient.ts";
 import {
   decodeWsRpcExitFrames,
@@ -440,6 +440,7 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
   // new slot nor a new account should let it match a later grant in this process.
   let previousSignInGeneration = 0;
   let signedOut = (yield* options.auth.state) === "signedOut";
+  let observedSignIn = Option.getOrUndefined(yield* options.auth.sessionId);
   // A grant can finish between a change in Auth and delivery of its stream event.
   const belongsToSignIn = (credential: ActiveCredential) =>
     Effect.map(options.auth.sessionId, (id) => Option.contains(id, credential.authSessionId));
@@ -1828,7 +1829,9 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
     return yield* slot.rePairLock.withPermits(1)(
       Effect.gen(function* () {
         const startedSignOutEpoch = globalSignOutEpoch;
-        const startedAuthSessionId = yield* options.auth.sessionId;
+        // Slots belong to the last observed sign-in. Auth can already have a different
+        // session while the sign-in notification is still in flight.
+        const startedAuthSessionId = observedSignIn;
         const startedWipeEpoch = slot.wipeEpoch;
 
         // Step 1: Acquire per-Environment swap lock, cancel/fence any in-flight gen-N renewal.
@@ -1837,7 +1840,9 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
             if (
               signedOut ||
               globalSignOutEpoch !== startedSignOutEpoch ||
-              slots.get(slot.target.environmentId) !== slot
+              slots.get(slot.target.environmentId) !== slot ||
+              startedAuthSessionId === undefined ||
+              !Option.contains(yield* options.auth.sessionId, startedAuthSessionId)
             ) {
               return yield* new NativeChatSessionError({
                 reason: "signed-out",
@@ -1889,6 +1894,15 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
           let keyCommitted = false;
           let supersededKeyToDestroy: DpopKeyPair | undefined;
           return yield* Effect.gen(function* () {
+            if (
+              startedAuthSessionId === undefined ||
+              !Option.contains(yield* options.auth.sessionId, startedAuthSessionId)
+            ) {
+              return yield* new NativeChatSessionError({
+                reason: "signed-out",
+                environmentId: slot.target.environmentId,
+              });
+            }
             // Step 4: POST /.lazurio/native/chat/pairing with DPoP proof and exchange bootstrap.
             const pairResult = yield* options.transport
               .pair(slot.target, tokenResult.success, nextKeyPair)
@@ -1935,7 +1949,7 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
                   const authSessionId = yield* options.auth.sessionId;
                   if (
                     Option.isNone(authSessionId) ||
-                    !Option.contains(startedAuthSessionId, authSessionId.value)
+                    authSessionId.value !== startedAuthSessionId
                   ) {
                     return { _tag: "Aborted" as const };
                   }
@@ -2097,6 +2111,7 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
         const renewed = yield* restore(
           Effect.gen(function* () {
             const token = yield* options.auth.nativeChatPairingToken;
+            if (!(yield* belongsToSignIn(snapshot.credential))) return yield* new SignedOutError();
             const pairing = yield* options.transport.pair(
               slot.target,
               token,
@@ -2482,7 +2497,6 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
   yield* retryPendingWipes();
 
   // React to auth sign-out events automatically across all Environments.
-  let observedSignIn = Option.getOrUndefined(yield* options.auth.sessionId);
   yield* options.auth.changes.pipe(
     Stream.runForEach((nextState) =>
       Effect.gen(function* () {

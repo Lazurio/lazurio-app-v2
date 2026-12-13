@@ -2989,6 +2989,12 @@ describe("NativeChatSession", () => {
           assert.isFalse(yield* Fiber.join(renewal));
           assert.isTrue(Option.isNone(yield* manager.getActiveGrant(TARGET.environmentId)));
           assert.strictEqual((yield* Effect.flip(manager.connect(TARGET))).reason, "signed-out");
+          // Auth has replaced the sign-in, but the observer still owns the old slot.
+          assert.strictEqual(
+            (yield* Effect.flip(manager.silentRePair(TARGET.environmentId))).reason,
+            "signed-out",
+          );
+          assert.strictEqual(harness.state.pairCount, 2);
           yield* observed.setAuth("signedIn");
           assert.isTrue(old?.isDestroyed());
           assert.deepStrictEqual(NodeFS.readdirSync(storageDir), []);
@@ -2997,6 +3003,48 @@ describe("NativeChatSession", () => {
           yield* manager.connect(TARGET);
           assert.strictEqual(harness.state.pairCount, 3);
           assert.isTrue(Option.isSome(yield* manager.getActiveGrant(TARGET.environmentId)));
+        }),
+      ).pipe(Effect.scoped, Effect.provide(FileSystemLayer)),
+  );
+
+  it.effect.each(["renew", "re-pair"])(
+    "does not send a token to the old target if Auth changes while acquiring it for %s",
+    (operation) =>
+      withTempDir((storageDir) =>
+        Effect.gen(function* () {
+          const harness = yield* makeHarness();
+          const observed = yield* makeObservedAuth(harness);
+          let tokenRequests = 0;
+          const manager = yield* make({
+            auth: {
+              ...observed.auth,
+              nativeChatPairingToken: observed.auth.nativeChatPairingToken.pipe(
+                Effect.tap(() =>
+                  Effect.sync(() => {
+                    if (++tokenRequests === 2) harness.state.authSessionId = "replacement";
+                  }),
+                ),
+              ),
+            },
+            transport: harness.transport,
+            keystore: makeMemoryKeystore(),
+            storageDir,
+            allowWithoutKeystore: false,
+            nowMs: Effect.sync(() => harness.state.nowMs),
+          });
+          yield* observed.awaitInitial;
+          yield* manager.connect(TARGET);
+          if (operation === "renew") {
+            assert.isFalse(yield* manager.renewAccessToken(TARGET.environmentId));
+          } else {
+            assert.strictEqual(
+              (yield* Effect.flip(manager.silentRePair(TARGET.environmentId))).reason,
+              "signed-out",
+            );
+          }
+          assert.strictEqual(tokenRequests, 2);
+          assert.strictEqual(harness.state.pairCount, 1);
+          assert.isTrue(Option.isNone(yield* manager.getActiveGrant(TARGET.environmentId)));
         }),
       ).pipe(Effect.scoped, Effect.provide(FileSystemLayer)),
   );

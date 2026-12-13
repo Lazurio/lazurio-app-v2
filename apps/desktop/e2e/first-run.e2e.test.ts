@@ -167,6 +167,13 @@ const browser = async (address: string) => {
   return fetch(address, { redirect: "manual" });
 };
 
+const focusedReturnField = async (page: Page) => {
+  const field = page.getByRole("textbox", { name: /Address/iu });
+  await field.and(page.locator(":enabled:focus-visible")).waitFor();
+  assert.isTrue(await field.evaluate((el) => el.matches(":focus-visible")));
+  return field;
+};
+
 const journey = async (app: ElectronApplication, output: Array<string>, elsewhere: boolean) => {
   const lang = elsewhere ? "en" : "cs";
 
@@ -218,14 +225,21 @@ const journey = async (app: ElectronApplication, output: Array<string>, elsewher
     assert.notInclude(output.join(""), "lazurio-app-e2e system-browser");
     await page.getByRole("status").filter({ hasText: "Link copied" }).waitFor();
     assert.strictEqual(await app.evaluate(({ clipboard }) => clipboard.readText()), address);
-    const field = page.getByRole("textbox", { name: /Address/iu });
-    assert.isTrue(await field.evaluate((el) => el.matches(":focus-visible")));
+    const field = await focusedReturnField(page);
+    const original = await field.evaluateHandle((el) => el);
     assert.strictEqual(await field.getAttribute("inputmode"), "url");
     await capture(page, "en-focused", 390);
     await field.fill("invalid");
     await field.press("Enter");
     await page.getByRole("alert").waitFor();
+    // React commits the alert before its effect can restore focus after the disabled state.
+    // Wait for the same input without moving focus or accepting a replacement field.
+    await page.waitForFunction(
+      (input) => input.matches(':enabled[aria-invalid="true"]') && document.activeElement === input,
+      original,
+    );
     assert.isTrue(await field.evaluate((el) => el === document.activeElement));
+    await original.dispose();
     assert.strictEqual(await field.getAttribute("aria-invalid"), "true");
     const errorId = await page.getByRole("alert").getAttribute("id");
     assert.isTrue(Boolean(errorId));
@@ -326,7 +340,7 @@ const clipboardFailure = async (app: ElectronApplication, output: Array<string>)
   await checkBorders(page, "dark");
   await capture(page, "en-copied-dark", 390);
   await checkBorders(page, "light");
-  assert.isTrue(await page.getByRole("textbox").evaluate((el) => el.matches(":focus-visible")));
+  await focusedReturnField(page);
 };
 
 // Dispatch both activations in one task, before React can disable either button.

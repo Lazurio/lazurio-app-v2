@@ -437,6 +437,9 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
   let probeSeq = 0;
   let globalSignOutEpoch = 0;
   let signedOut = (yield* options.auth.state) === "signedOut";
+  // A grant can finish between a change in Auth and delivery of its stream event.
+  const belongsToSignIn = (credential: ActiveCredential) =>
+    Effect.map(options.auth.sessionId, (id) => Option.contains(id, credential.authSessionId));
   let schedulePendingWipeRetry: () => Effect.Effect<void> = () => Effect.void;
   const hasUnresolvedWipe = () => failedWipePaths.size > 0 || pendingWipeAllCredentials;
 
@@ -1600,12 +1603,12 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
       });
 
     const connectWork = Effect.gen(function* () {
-      if (isFenced()) return yield* fencedError();
+      if (isFenced() || !(yield* belongsToSignIn(credential))) return yield* fencedError();
 
       const ticketResult = yield* options.transport
         .issueWebSocketTicket(slot.target, credential.accessToken, credential.keyPair)
         .pipe(Effect.result);
-      if (isFenced()) return yield* fencedError();
+      if (isFenced() || !(yield* belongsToSignIn(credential))) return yield* fencedError();
       if (ticketResult._tag === "Failure") {
         return yield* applyClassification(
           slot,
@@ -1686,7 +1689,12 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
         const finalized = yield* slot.swapLock.withPermits(1)(
           Effect.uninterruptible(
             Effect.gen(function* () {
-              if (isFenced() || Option.isNone(slot.activeWs) || slot.activeWs.value.ws !== ws) {
+              if (
+                isFenced() ||
+                Option.isNone(slot.activeWs) ||
+                slot.activeWs.value.ws !== ws ||
+                !(yield* belongsToSignIn(credential))
+              ) {
                 if (Option.isSome(slot.activeWs) && slot.activeWs.value.ws === ws) {
                   slot.activeWs = Option.none();
                 }
@@ -1806,6 +1814,7 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
     return yield* slot.rePairLock.withPermits(1)(
       Effect.gen(function* () {
         const startedSignOutEpoch = globalSignOutEpoch;
+        const startedAuthSessionId = yield* options.auth.sessionId;
         const startedWipeEpoch = slot.wipeEpoch;
 
         // Step 1: Acquire per-Environment swap lock, cancel/fence any in-flight gen-N renewal.
@@ -1906,7 +1915,10 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
                     return { _tag: "Aborted" as const };
                   }
                   const authSessionId = yield* options.auth.sessionId;
-                  if (Option.isNone(authSessionId)) {
+                  if (
+                    Option.isNone(authSessionId) ||
+                    !Option.contains(startedAuthSessionId, authSessionId.value)
+                  ) {
                     return { _tag: "Aborted" as const };
                   }
                   const commitNowMs = yield* nowMs;
@@ -2060,6 +2072,7 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
       return false;
     }
     const snapshot = started.value;
+    if (!(yield* belongsToSignIn(snapshot.credential))) return false;
     const renewalWork = Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
         const renewed = yield* restore(
@@ -2101,7 +2114,7 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
                 slot.wipeEpoch !== snapshot.wipeEpoch,
             ),
           );
-          if (isStale) {
+          if (isStale || !(yield* belongsToSignIn(snapshot.credential))) {
             slot.staleRenewalsDiscarded += 1;
             options.onStaleRenewalDiscarded?.(slot.target.environmentId, snapshot.generation);
             return false;
@@ -2130,7 +2143,8 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
               globalSignOutEpoch !== snapshot.signOutEpoch ||
               slot.wipeEpoch !== snapshot.wipeEpoch ||
               Option.isNone(slot.activeCredential) ||
-              slot.activeCredential.value.generation !== snapshot.generation
+              slot.activeCredential.value.generation !== snapshot.generation ||
+              !(yield* belongsToSignIn(snapshot.credential))
             ) {
               slot.staleRenewalsDiscarded += 1;
               options.onStaleRenewalDiscarded?.(slot.target.environmentId, snapshot.generation);
@@ -2449,18 +2463,19 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
   yield* retryPendingWipes();
 
   // React to auth sign-out events automatically across all Environments.
-  let observedAuthState = yield* options.auth.state;
+  let observedSignIn = Option.getOrUndefined(yield* options.auth.sessionId);
   yield* options.auth.changes.pipe(
     Stream.runForEach((nextState) =>
-      Effect.suspend(() => {
-        const previous = observedAuthState;
-        observedAuthState = nextState;
-        if (nextState === "signedOut") {
-          signedOut = true;
-          return previous === "signedIn" ? handleSignOut : Effect.void;
-        }
-        signedOut = false;
-        return Effect.void;
+      Effect.gen(function* () {
+        const previous = observedSignIn;
+        observedSignIn =
+          nextState === "signedOut"
+            ? undefined
+            : Option.getOrUndefined(yield* options.auth.sessionId);
+        // A fresh authorization can replace the active sign-in without an intervening
+        // signedOut event. Token rotation leaves the sign-in id unchanged.
+        if (previous !== undefined && previous !== observedSignIn) yield* handleSignOut;
+        signedOut = observedSignIn === undefined;
       }),
     ),
     Effect.forkIn(managerScope),
@@ -2515,6 +2530,15 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
       slot = existing;
       const currentState = yield* SubscriptionRef.get(slot.stateRef);
       if (currentState.phase === "connected" && Option.isSome(slot.activeWs)) {
+        if (
+          Option.isNone(slot.activeCredential) ||
+          !(yield* belongsToSignIn(slot.activeCredential.value))
+        ) {
+          return yield* new NativeChatSessionError({
+            reason: "signed-out",
+            environmentId: target.environmentId,
+          });
+        }
         return yield* snapshotOf(slot);
       }
     } else {
@@ -2708,7 +2732,7 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
       return Option.none<ActiveChatGrant>();
     }
     const credential = slot.activeCredential.value;
-    if (credential.keyPair.isDestroyed()) {
+    if (credential.keyPair.isDestroyed() || !(yield* belongsToSignIn(credential))) {
       return Option.none<ActiveChatGrant>();
     }
     const currentMs = yield* nowMs;

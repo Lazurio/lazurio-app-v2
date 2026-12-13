@@ -6,10 +6,11 @@ import * as NodeHttps from "node:https";
 // @effect-diagnostics-next-line nodeBuiltinImport:off - The test resolves the app's path.
 import * as NodePath from "node:path";
 
-import { afterAll, afterEach, assert, beforeAll, describe, it } from "@effect/vitest";
+import { afterAll, afterEach, assert, beforeAll, describe, expect, it } from "@effect/vitest";
 import { _electron, type ElectronApplication } from "playwright-core";
 
 import { selfSigned } from "./certificate.ts";
+import { localPage } from "./local-page.ts";
 import { removeUserData, temporaryUserData } from "./user-data.ts";
 
 const BASE_HOST = "team-01.e2e.lazurio.io";
@@ -148,4 +149,68 @@ describe("the 0248 frame's label in a window already open", () => {
     const named = await labelWhen(app, (label) => label.includes(ENVIRONMENT_NAME));
     assert.strictEqual(named, `${ENVIRONMENT_NAME} · ${ORGANIZATION_NAME}`);
   });
+});
+
+// This fixture supplies records at startup without a real issuer. Exercise the normal sign-out
+// action on an already rendered Launchpad while its shell.json is still in flight.
+it("drops the old panel, Chat document, frame and selection on sign-out", async () => {
+  const running = await launch();
+  app = running;
+  const bar = await localPage(running, "view=unified-topbar");
+  await bar.evaluate(async () => {
+    await window.lazurio.shell.command({ _tag: "SwitcherToggle" });
+    await window.lazurio.shell.command({ _tag: "SwitcherChoose" });
+    await window.lazurio.shell.command({ _tag: "PanelToggle" });
+  });
+  await readHeld(running);
+  const old = await running.evaluate(({ webContents, session }, address) => {
+    const all = webContents.getAllWebContents();
+    return {
+      panel: all.find((page) => page.getURL() === address)?.id,
+      chat: all.find((page) => page.session === session.fromPartition("persist:lazurio-chat"))?.id,
+    };
+  }, `${LAUNCHPAD}/`);
+  assert.isDefined(old.panel);
+  assert.isDefined(old.chat);
+  const previous = await bar.evaluate(() => window.lazurio.shell.getState());
+  assert.isNotNull(previous.switcher.current);
+  assert.isTrue(previous.panel.open);
+  await bar.evaluate(() => window.lazurio.signOut());
+  for (const release of heldReads.splice(0)) release();
+  await expect
+    .poll(() =>
+      running.evaluate(
+        ({ webContents }, ids) =>
+          webContents.getAllWebContents().some((page) => ids.includes(page.id)),
+        [old.panel, old.chat],
+      ),
+    )
+    .toBe(false);
+  await expect
+    .poll(() =>
+      running.evaluate(async ({ webContents, session }) => {
+        const chat = webContents
+          .getAllWebContents()
+          .find(
+            (page) =>
+              page.session === session.fromPartition("persist:lazurio-chat") &&
+              page.getURL() !== "" &&
+              !page.isLoading(),
+          );
+        return chat === undefined
+          ? null
+          : await chat.executeJavaScript<unknown>(
+              "window.lazurioDesktopHost.getHostedEnvironments()",
+            );
+      }),
+    )
+    .toEqual([]);
+  const after = await bar.evaluate(() => window.lazurio.shell.getState());
+  assert.isFalse(after.panel.open);
+  assert.isNull(after.frame);
+  assert.isNull(after.switcher.current);
+  assert.deepStrictEqual(
+    after.switcher.sections.flatMap((section) => section.rows),
+    [],
+  );
 });

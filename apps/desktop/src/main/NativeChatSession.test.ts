@@ -2846,4 +2846,84 @@ describe("NativeChatSession", () => {
     assert.include(mainSource, "if (nativeChatEnabled) {");
     assert.notInclude(authSource, "NativeChatSession");
   });
+
+  it.effect(
+    "discards the previous Chat even when Auth replaces a sign-in without an intermediate sign-out",
+    () =>
+      withTempDir((storageDir) =>
+        Effect.gen(function* () {
+          const harness = yield* makeHarness();
+          const observed = yield* makeObservedAuth(harness);
+          const manager = yield* make({
+            auth: observed.auth,
+            transport: harness.transport,
+            keystore: makeMemoryKeystore(),
+            storageDir,
+            allowWithoutKeystore: false,
+            resolveSessionId: harness.resolveSessionId,
+            nowMs: Effect.sync(() => harness.state.nowMs),
+          });
+          yield* observed.awaitInitial;
+          yield* manager.connect(TARGET);
+          const old = harness.keysSeen[0];
+          assert.isDefined(old);
+          yield* observed.setAuth("signedIn");
+          assert.isTrue(Option.isSome(yield* manager.getActiveGrant(TARGET.environmentId)));
+          assert.isFalse(old?.isDestroyed());
+          const entered = yield* Deferred.make<void>();
+          const release = yield* Deferred.make<void>();
+          harness.state.enteredNextPair = entered;
+          harness.state.gateNextPair = release;
+          const renewal = yield* manager
+            .renewAccessToken(TARGET.environmentId)
+            .pipe(Effect.forkChild);
+          yield* Deferred.await(entered);
+          harness.state.authSessionId = "another-sign-in";
+          yield* Deferred.succeed(release, undefined);
+          assert.isFalse(yield* Fiber.join(renewal));
+          assert.isTrue(Option.isNone(yield* manager.getActiveGrant(TARGET.environmentId)));
+          assert.strictEqual((yield* Effect.flip(manager.connect(TARGET))).reason, "signed-out");
+          yield* observed.setAuth("signedIn");
+          assert.isTrue(old?.isDestroyed());
+          assert.deepStrictEqual(NodeFS.readdirSync(storageDir), []);
+          assert.isTrue(Option.isNone(yield* manager.getActiveGrant(TARGET.environmentId)));
+          assert.strictEqual(harness.state.pairCount, 2);
+          yield* manager.connect(TARGET);
+          assert.strictEqual(harness.state.pairCount, 3);
+          assert.isTrue(Option.isSome(yield* manager.getActiveGrant(TARGET.environmentId)));
+        }),
+      ).pipe(Effect.scoped, Effect.provide(FileSystemLayer)),
+  );
+
+  it.effect(
+    "rejects a pairing started by the previous sign-in even before Auth emits its change",
+    () =>
+      withTempDir((storageDir) =>
+        Effect.gen(function* () {
+          const harness = yield* makeHarness();
+          const observed = yield* makeObservedAuth(harness);
+          const manager = yield* make({
+            auth: observed.auth,
+            transport: harness.transport,
+            keystore: makeMemoryKeystore(),
+            storageDir,
+            allowWithoutKeystore: false,
+            resolveSessionId: harness.resolveSessionId,
+            nowMs: Effect.sync(() => harness.state.nowMs),
+          });
+          yield* observed.awaitInitial;
+          const entered = yield* Deferred.make<void>();
+          const release = yield* Deferred.make<void>();
+          harness.state.enteredNextPair = entered;
+          harness.state.gateNextPair = release;
+          const connection = yield* manager.connect(TARGET).pipe(Effect.result, Effect.forkChild);
+          yield* Deferred.await(entered);
+          harness.state.authSessionId = "another-sign-in";
+          yield* Deferred.succeed(release, undefined);
+          assert.strictEqual((yield* Fiber.join(connection))._tag, "Failure");
+          assert.deepStrictEqual(NodeFS.readdirSync(storageDir), []);
+          assert.isTrue(Option.isNone(yield* manager.getActiveGrant(TARGET.environmentId)));
+        }),
+      ).pipe(Effect.scoped, Effect.provide(FileSystemLayer)),
+  );
 });

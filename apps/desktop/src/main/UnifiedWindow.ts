@@ -468,7 +468,10 @@ export const open = Effect.fn("UnifiedWindow.open")(function* (options: UnifiedW
     registerIsolatedLocalView(view.webContents);
     chatWebContentsId = view.webContents.id;
     nativeChat.relay.registerChatView(view.webContents);
-    view.webContents.once("destroyed", unregisterChat);
+    const mountedId = chatWebContentsId;
+    view.webContents.once("destroyed", () => {
+      if (chatWebContentsId === mountedId) unregisterChat();
+    });
     catchReloadKey(view.webContents);
     chatView = view;
     window.contentView.addChildView(view, window.contentView.children.indexOf(topbar));
@@ -699,6 +702,7 @@ export const open = Effect.fn("UnifiedWindow.open")(function* (options: UnifiedW
             active.watch = watch;
             contents.on("did-navigate", (_event, address, responseCode) => {
               active.microphone = false;
+              if (Option.isNone(rightPanel) || rightPanel.value !== active) return;
               if (responseCode > 0) options.pageShown(address, page.session, "panel");
               options.historyChanged();
               notifyShell();
@@ -827,6 +831,14 @@ export const open = Effect.fn("UnifiedWindow.open")(function* (options: UnifiedW
     clearChatAccount: () => {
       openings?.clear();
       setFrame(null);
+      // A new sign-in must not inherit the previous document, its history or its live ports.
+      const previous = chatView;
+      if (previous === undefined || window.isDestroyed()) return;
+      unregisterChat();
+      chatView = undefined;
+      window.contentView.removeChildView(previous);
+      liveContents(previous)?.close();
+      mountChat(false);
     },
   });
 

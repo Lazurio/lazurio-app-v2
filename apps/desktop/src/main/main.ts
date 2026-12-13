@@ -926,6 +926,8 @@ const program = Effect.gen(function* () {
   yield* Hardening.guardAllWebContents(hooks.observer);
   // Native Chat's catalog, once Native Chat starts below.
   let chatCatalog = Option.none<ChatCatalogSession.ChatCatalogSession>();
+  // Native Chat's relay: the Environment of Chat's open thread, and the switcher's open requests.
+  let chatRelay = Option.none<NativeChatRelay.NativeChatRelay>();
   // The jump to an Environment (EnvironmentShortcut.ts), with Native Chat: it picks Chat's
   // Environment from its catalog, and the unified window's top bar draws it (ShellBridge.ts).
   let environmentSwitcher = Option.none<EnvironmentSwitcher.EnvironmentSwitcher>();
@@ -1713,6 +1715,7 @@ const program = Effect.gen(function* () {
       Effect.sync(() => catalog.onChange(relay.notifyEnvironmentsChanged)),
       (stop) => Effect.sync(stop),
     );
+    chatRelay = Option.some(relay);
     yield* LocalScheme.serveChatBundle(path.join(appPath, "dist-chat"), {
       session: chatSession,
       inlineScriptHashes: chatBundleLock.inlineScriptHashes,

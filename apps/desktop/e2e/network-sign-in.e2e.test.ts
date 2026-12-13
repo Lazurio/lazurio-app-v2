@@ -10,7 +10,13 @@ import * as NodePath from "node:path";
 import { afterAll, assert, beforeAll, describe, it } from "@effect/vitest";
 import { _electron, type ElectronApplication } from "playwright-core";
 
-import { DIRECTORY_SCOPE, directoryReads, signIns, startSignInIssuer, stopSignInIssuer } from "./sign-in-issuer.ts";
+import {
+  DIRECTORY_SCOPE,
+  directoryReads,
+  signIns,
+  startSignInIssuer,
+  stopSignInIssuer,
+} from "./sign-in-issuer.ts";
 import { columnPage, localPage } from "./local-page.ts";
 import { removeUserData, temporaryUserData } from "./user-data.ts";
 

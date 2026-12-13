@@ -11,6 +11,7 @@
         "src/ui/main.tsx",
         "scripts/*.ts",
         "e2e/*.test.ts",
+        "e2e/first-run/window.tsx",
         // The status test runs it as the tailnet helper, by path (e2e/status.e2e.test.ts).
         "e2e/fake-tailnet-helper.ts",
         // Helpers.test.ts runs it as the device helper, by path.

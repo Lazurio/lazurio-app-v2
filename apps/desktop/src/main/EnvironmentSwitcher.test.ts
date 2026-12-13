@@ -189,6 +189,13 @@ describe("the Environment switcher's model", () => {
     // A serviced Team Environment is someone else's first, as the red frame around it.
     assert.deepStrictEqual(serviced.toSorted(), [LOOSE.name, SERVICED.name].toSorted());
     assert.strictEqual(rows.find((row) => row.name === TEAM.name)?.access, "own");
+    // The other way round: an own Environment of the catalog's "services" kind is not serviced.
+    const ownServices = environment("h", "Vlastní služby", "services", "own", "Beta");
+    const withOwnServices = Switcher.switcherViewOf([...ALL, ownServices], Switcher.initial);
+    const ownRow = withOwnServices.sections
+      .flatMap((section) => section.rows)
+      .find((row) => row.name === ownServices.name);
+    assert.strictEqual(ownRow?.access, "own");
   });
 
   it.effect("types, moves and chooses through the store, and tells each change", () =>

@@ -1,16 +1,17 @@
-// Whether every file a Windows build must sign is validly signed by the expected publisher
-// (Lazurio/lazurio-app-v2#8). The publisher is compared as electron-updater 6.8.9 compares an
-// update's signer: a distinguished name on each of its keys, a plain name against the CN.
+// Whether every file a Windows build must sign is validly signed and timestamped by the expected
+// publisher, and whether the installed app keeps that publisher for its updates (#8). The
+// publisher is compared as electron-updater 6.8.9 compares an update's signer.
 import { parseDn } from "builder-util-runtime";
 
 // System.Management.Automation.SignatureStatus.Valid, as ConvertTo-Json writes the enum.
 export const VALID = 0;
 
 export interface SignedFile {
-  // Relative to the build's release folder, with forward slashes.
+  // `release/` for the release folder, `installed/` for the installed app, forward slashes.
   readonly path: string;
   readonly status: number | null;
   readonly subject: string | null;
+  readonly timestamped: boolean;
 }
 
 export const publisherMatches = (expected: string, subject: string): boolean => {
@@ -21,23 +22,25 @@ export const publisherMatches = (expected: string, subject: string): boolean => 
   return expected === signer.get("CN");
 };
 
-// The files a Windows build of `version` must sign: the installer, its uninstaller (electron-builder
-// 26 writes and signs it next to the installer as `<installer name without "exe">__uninstaller.exe`
-// unless a custom NSIS script is used), the app, the helpers and Agent Desktop's engine, which
-// electron-builder signs while it copies them in as extraResources.
+// The installer and what it installs. electron-builder 26.16.1 deletes its signed uninstaller
+// after embedding it (NsisTarget.js l. 315), so the uninstaller is checked as installed, and it
+// packs and signs elevate.exe unless packElevateHelper is false (nsisUtil.js l. 63-110).
 export const requiredWindowsFiles = (version: string): ReadonlyArray<string> => [
-  `Lazurio-App-Setup-${version}.exe`,
-  `Lazurio-App-Setup-${version}.__uninstaller.exe`,
-  "win-unpacked/Lazurio App.exe",
-  "win-unpacked/resources/helpers/lazurio-tailnet.exe",
-  "win-unpacked/resources/helpers/lazurio-device.exe",
-  "win-unpacked/resources/helpers/agent-desktop.exe",
+  `release/Lazurio-App-Setup-${version}.exe`,
+  "installed/Lazurio App.exe",
+  "installed/Uninstall Lazurio App.exe",
+  "installed/resources/elevate.exe",
+  "installed/resources/helpers/lazurio-tailnet.exe",
+  "installed/resources/helpers/lazurio-device.exe",
+  "installed/resources/helpers/agent-desktop.exe",
 ];
+
+const blank = (value: string | undefined): boolean => (value?.trim() ?? "") === "";
 
 export const signatureProblems = (input: {
   readonly expectedPublisher: string | undefined;
   readonly required: ReadonlyArray<string>;
-  // Every .exe the build left, not only the required ones: an unexpected unsigned one fails too.
+  // Every .exe found, not only the required ones: an unexpected unsigned one fails too.
   readonly files: ReadonlyArray<SignedFile>;
 }): ReadonlyArray<string> => {
   const problems: Array<string> = [];
@@ -57,7 +60,45 @@ export const signatureProblems = (input: {
       (file.subject === null || !publisherMatches(publisher, file.subject))
     ) {
       problems.push(`signed by another publisher: ${file.path}`);
+    } else if (!file.timestamped) {
+      problems.push(`signed without a timestamp: ${file.path}`);
     }
+  }
+  return problems;
+};
+
+export interface UpdateFeed {
+  readonly owner: string;
+  readonly repo: string;
+}
+
+// electron-updater checks an update's signature only when the installed app's
+// resources/app-update.yml names a publisher (NsisUpdater.js l. 84-99), and accepts a signer that
+// matches any name listed, so exactly the expected one must be there, for the expected feed.
+export const updateConfigProblems = (input: {
+  readonly expectedPublisher: string | undefined;
+  readonly feed: UpdateFeed;
+  readonly config: unknown;
+}): ReadonlyArray<string> => {
+  if (blank(input.expectedPublisher))
+    return ["the expected publisher (AZURE_SIGNING_PUBLISHER) is not set"];
+  if (typeof input.config !== "object" || input.config === null || Array.isArray(input.config))
+    return ["app-update.yml holds no settings"];
+  const config = input.config as Readonly<Record<string, unknown>>;
+  const problems: Array<string> = [];
+  const expected = { provider: "github", owner: input.feed.owner, repo: input.feed.repo };
+  for (const [key, value] of Object.entries(expected)) {
+    if (config[key] !== value) problems.push(`app-update.yml ${key} is not ${value}`);
+  }
+  const names = config["publisherName"];
+  if (names === undefined || names === null) {
+    problems.push("app-update.yml names no publisher, so updates would not be verified");
+  } else if (
+    !Array.isArray(names) ||
+    names.length !== 1 ||
+    names[0] !== input.expectedPublisher?.trim()
+  ) {
+    problems.push("app-update.yml names another publisher than the expected one");
   }
   return problems;
 };

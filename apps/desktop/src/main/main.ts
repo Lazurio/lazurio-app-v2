@@ -645,10 +645,9 @@ const program = Effect.gen(function* () {
   const path = yield* Path.Path;
   Electron.app.setPath("userData", path.join(Electron.app.getPath("appData"), DATA_FOLDER));
   const hooks = yield* testHooks;
-  // Electron quits by itself once the last window closes and nothing listens for it. While the
-  // program ends, its own listener (endByLastWindow) goes before the windows of parts that started
-  // later, as Agent Desktop's: their close would start a second quit, which the start's hold
-  // (holdQuit) keeps waiting. This listener does nothing and stays to the program's end (#26).
+  // Electron quits by itself when the last window closes with no listener. Parts end last-started
+  // first, so endByLastWindow goes before earlier parts' windows (Agent Desktop's), whose close
+  // would start a second quit that holdQuit keeps waiting. This no-op stays to the end (#26).
   yield* Effect.acquireRelease(
     Effect.sync(() => {
       const lastWindowKept = () => {};

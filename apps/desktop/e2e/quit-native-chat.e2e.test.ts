@@ -63,13 +63,16 @@ describe("a quit with Native Chat and Agent Desktop's window open", () => {
     app = running;
     const output: Array<string> = [];
     running.process().stdout?.on("data", (chunk: Buffer) => output.push(chunk.toString("utf8")));
-    // Native Chat's window is open once its top bar has loaded.
+    // The unified window is up with Native Chat's view in it: its top bar and Chat's page loaded.
     for (;;) {
-      const open = await running.evaluate(({ webContents }) =>
-        webContents
-          .getAllWebContents()
-          .some((each) => each.getURL().includes("view=unified-topbar") && !each.isLoading()),
-      );
+      const open = await running.evaluate(({ session, webContents }) => {
+        const chat = session.fromPartition("persist:lazurio-chat");
+        const loaded = webContents.getAllWebContents().filter((each) => !each.isLoading());
+        return (
+          loaded.some((each) => each.getURL().includes("view=unified-topbar")) &&
+          loaded.some((each) => each.session === chat && each.getURL() !== "")
+        );
+      });
       if (open) break;
     }
     // Agent Desktop's window from the View menu: the window that closes last while the program ends.
@@ -81,8 +84,11 @@ describe("a quit with Native Chat and Agent Desktop's window open", () => {
       const count = await running.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows().length);
       if (count >= 2) break;
     }
+    const process = running.process();
     await running.close();
     app = undefined;
+    // The app ended by itself, not by a crash after its own end began.
+    assert.strictEqual(process.exitCode, 0);
     // The quit went through the program's own end, and nothing quit a second time meanwhile.
     const restarts = NodePath.join(userData ?? "", "e2e-restarts");
     assert.include(NodeFS.readFileSync(restarts, "utf8"), "ends before-quit");

@@ -154,6 +154,9 @@ export interface UnifiedWindowControls {
   readonly togglePanel: () => void;
   readonly setFrame: (tone: "blue" | "red" | null) => void;
   readonly environmentChanged: () => void;
+  // The Environment switcher's dialog opened or closed: the top bar takes the keys while it is
+  // open, also from Chat, where its shortcut came from; Chat gets them back once it closes.
+  readonly switcherShown: (open: boolean) => void;
 }
 
 // The sender's frame must be a local window of the app. Compared through destinationOf, not URL
@@ -749,10 +752,12 @@ export const open = Effect.fn("UnifiedWindow.open")(function* (options: UnifiedW
   }
 
   const panelState = (): ShellView["panel"] => {
+    const toggles = openings === undefined ? {} : { toggles: true as const };
     const active = activePage();
-    if (active === undefined) return { open: false };
+    if (active === undefined) return { open: false, ...toggles };
     const shown = liveContents(active.view);
     return {
+      ...toggles,
       open: true,
       loading: shown?.isLoading() ?? false,
       canGoBack: shown?.navigationHistory.canGoBack() ?? false,
@@ -768,6 +773,20 @@ export const open = Effect.fn("UnifiedWindow.open")(function* (options: UnifiedW
     window.setBackgroundColor(frameColor());
     layout();
     notifyShell();
+  };
+
+  let switcherOpen = false;
+  const switcherShown = (open: boolean) => {
+    if (open === switcherOpen) return;
+    switcherOpen = open;
+    if (window.isDestroyed() || topbar.webContents.isDestroyed()) return;
+    if (open) {
+      topbar.webContents.focus();
+      return;
+    }
+    // Only from the top bar: a click into the panel that closed the dialog keeps its focus there.
+    const chat = liveContents(chatView);
+    if (chat !== undefined && topbar.webContents.isFocused()) chat.focus();
   };
 
   options.controls({
@@ -803,6 +822,7 @@ export const open = Effect.fn("UnifiedWindow.open")(function* (options: UnifiedW
     togglePanel: () => openings?.toggle(),
     setFrame,
     environmentChanged: () => openings?.environmentChanged(),
+    switcherShown,
   });
 
   // A BaseWindow does not close its views' pages; they close here or with the scope.

@@ -163,10 +163,39 @@ describe("the Environment switcher's model", () => {
       name: "Pracovní Prostředí",
       organization: "Beta",
       kind: "work",
+      access: "own",
       current: true,
     });
     const said = JSON.stringify(view);
     for (const environment of ALL) assert.notInclude(said, `"${environment.environmentId}"`);
+  });
+
+  it("names the right panel's Environment before any choice: the catalog's first", () => {
+    const view = Switcher.switcherViewOf(ALL, Switcher.initial);
+    assert.strictEqual(view.current?.name, SERVICED.name);
+    const marked = view.sections.flatMap((section) => section.rows.filter((row) => row.current));
+    assert.deepStrictEqual(
+      marked.map((row) => row.name),
+      [SERVICED.name],
+    );
+    assert.strictEqual(Switcher.switcherViewOf([], Switcher.initial).current, null);
+  });
+
+  it("marks only an Environment the person services, by its access, whatever its kind", () => {
+    const rows = Switcher.switcherViewOf(ALL, Switcher.initial).sections.flatMap(
+      (section) => section.rows,
+    );
+    const serviced = rows.filter((row) => row.access === "service").map((row) => row.name);
+    // A serviced Team Environment is someone else's first, as the red frame around it.
+    assert.deepStrictEqual(serviced.toSorted(), [LOOSE.name, SERVICED.name].toSorted());
+    assert.strictEqual(rows.find((row) => row.name === TEAM.name)?.access, "own");
+    // The other way round: an own Environment of the catalog's "services" kind is not serviced.
+    const ownServices = environment("h", "Vlastní služby", "services", "own", "Beta");
+    const withOwnServices = Switcher.switcherViewOf([...ALL, ownServices], Switcher.initial);
+    const ownRow = withOwnServices.sections
+      .flatMap((section) => section.rows)
+      .find((row) => row.name === ownServices.name);
+    assert.strictEqual(ownRow?.access, "own");
   });
 
   it.effect("types, moves and chooses through the store, and tells each change", () =>

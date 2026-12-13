@@ -185,9 +185,8 @@ export const withCatalog = (
   return { ...kept, dialog: { ...kept.dialog, cursor: Math.min(kept.dialog.cursor, last) } };
 };
 
-// The Environment of the right panel and the 0248 frame: the one chosen, else the catalog's first.
-// Chat is not told of it; it shows every Environment's threads (v2#48, the coordinator's variant 1).
-export const shownOf = (
+// The right panel's Environment: the one chosen, else the catalog's first.
+export const panelOf = (
   environments: ReadonlyArray<SwitcherEnvironment>,
   state: SwitcherState,
 ): Option.Option<SwitcherEnvironment> =>
@@ -196,13 +195,28 @@ export const shownOf = (
     onSome: (id) => Option.fromUndefinedOr(environments.find((each) => each.environmentId === id)),
   });
 
+// The Environment the 0248 frame and the switcher show: that of the thread open in Chat, where
+// the person's work goes, while it is a listed one; else the right panel's (Matěj, 2026-12-11).
+export const shownOf = (
+  environments: ReadonlyArray<SwitcherEnvironment>,
+  state: SwitcherState,
+  chatActive: Option.Option<string> = Option.none(),
+): Option.Option<SwitcherEnvironment> =>
+  Option.orElse(
+    Option.flatMap(chatActive, (id) =>
+      Option.fromUndefinedOr(environments.find((each) => each.environmentId === id)),
+    ),
+    () => panelOf(environments, state),
+  );
+
 // What the top bar draws of the switcher (ShellBridge.ts): names, kinds and the cursor, never an
-// Environment's id; the bar chooses by the cursor. Its current one is the right panel's and frame's.
+// Environment's id; the bar chooses by the cursor. Its current one is the frame's (shownOf).
 export const switcherViewOf = (
   environments: ReadonlyArray<SwitcherEnvironment>,
   state: SwitcherState,
+  chatActive: Option.Option<string> = Option.none(),
 ): NonNullable<ShellView["switcher"]> => {
-  const current = shownOf(environments, state);
+  const current = shownOf(environments, state, chatActive);
   const shownId = Option.map(current, (environment) => environment.environmentId);
   const named = (environment: SwitcherEnvironment) =>
     environment.organization === undefined
@@ -242,10 +256,14 @@ export interface EnvironmentSwitcher {
   readonly state: Effect.Effect<SwitcherState>;
   readonly view: Effect.Effect<NonNullable<ShellView["switcher"]>>;
   readonly onChange: (listener: () => void) => () => void;
+  // Tells the listeners that something the view reads changed outside the switcher (Chat's thread).
+  readonly refreshed: Effect.Effect<void>;
 }
 
 export const make = Effect.fn("EnvironmentSwitcher.make")(function* (
   environments: () => ReadonlyArray<SwitcherEnvironment>,
+  // The listed Environment of the thread open in Chat (NativeChatRelay), none without one.
+  chatActive: () => Option.Option<string> = () => Option.none(),
 ) {
   const state = yield* Ref.make(initial);
   const listeners = new Set<() => void>();
@@ -279,8 +297,9 @@ export const make = Effect.fn("EnvironmentSwitcher.make")(function* (
     state: Effect.map(Ref.get(state), (now) => withCatalog(environments(), now)),
     view: Effect.map(Ref.get(state), (now) => {
       const catalog = environments();
-      return switcherViewOf(catalog, withCatalog(catalog, now));
+      return switcherViewOf(catalog, withCatalog(catalog, now), chatActive());
     }),
+    refreshed: changed,
     onChange: (listener) => {
       listeners.add(listener);
       return () => {

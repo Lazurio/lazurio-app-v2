@@ -23,12 +23,16 @@ import { authorizeChatSender, NativeChatIpcRefused, type ChatIpcEvent } from "./
 import { LOCAL_ORIGIN } from "./Navigation.ts";
 
 // Token-free main-process HTTP proxy (`lazurio-app://<envId>.env/`), MessagePort WebSocket relay
-// (`/ws` and `/ws/voice`), and 3 sender-authorized IPC channels for `persist:lazurio-chat`.
+// (`/ws` and `/ws/voice`), and 5 sender-authorized IPC channels for `persist:lazurio-chat`.
 // Credentials, DPoP keys, and WS tickets never cross into the renderer (Lazurio/t3code#357).
 
 export const CHAT_ENVIRONMENTS_CHANNEL = "lazurio:chat-environments";
 export const CHAT_SOCKET_OPEN_CHANNEL = "lazurio:chat-socket-open";
 export const CHAT_OPEN_EXTERNAL_CHANNEL = "lazurio:chat-open-external";
+// Chat tells which listed Environment its open thread is in (null: none); the app asks Chat to
+// open a listed Environment (Lazurio/t3code#361, optional hooks of bridge v2).
+export const CHAT_ACTIVE_ENVIRONMENT_CHANNEL = "lazurio:chat-active-environment";
+export const CHAT_OPEN_ENVIRONMENT_CHANNEL = "lazurio:chat-open-environment";
 
 export const FORBIDDEN_PROXY_PATH_PREFIXES = [
   "/api/auth",
@@ -569,6 +573,11 @@ export interface ChatRelayIpcHost {
     channel: string,
     listener: (event: ChatRelayIpcEvent, argument: unknown) => void,
   ) => () => void;
+  // A plain `ipcRenderer.send`: Electron gives its event no `ports`, unlike `postMessage`.
+  readonly onMessage: (
+    channel: string,
+    listener: (event: ChatIpcEvent, argument: unknown) => void,
+  ) => () => void;
 }
 
 export interface ChatRelayWebContents {
@@ -612,7 +621,22 @@ const electronRelayIpcHost = (): ChatRelayIpcHost => ({
       Electron.ipcMain.off(channel, handler);
     };
   },
+  onMessage: (channel, listener) => {
+    const handler = (event: Electron.IpcMainEvent, argument: unknown) => {
+      listener(event as unknown as ChatIpcEvent, argument);
+    };
+    Electron.ipcMain.on(channel, handler);
+    return () => {
+      Electron.ipcMain.off(channel, handler);
+    };
+  },
 });
+
+const decodeActiveEnvironmentInput = Schema.decodeUnknownOption(
+  Schema.Struct({
+    environmentId: Schema.NullOr(Schema.String),
+  }),
+);
 
 const decodeOpenExternalInput = Schema.decodeUnknownOption(
   Schema.Struct({
@@ -655,12 +679,17 @@ export interface NativeChatRelay {
   readonly notifyEnvironmentsChanged: () => void;
   readonly handleEnvironmentHttpRequest: (request: Request) => Promise<Response>;
   readonly activeSocketCount: (environmentId?: string) => number;
+  // The listed Environment of the thread open in Chat, as Chat last told it; null for none.
+  readonly activeEnvironment: () => string | null;
+  readonly onActiveEnvironmentChange: (listener: () => void) => () => void;
+  // Asks every registered Chat view to open a listed Environment (a new thread there).
+  readonly openEnvironment: (environmentId: string) => void;
 }
 
 const isRefusalStatus = (status: number): status is 401 | 403 | 409 =>
   status === 401 || status === 403 || status === 409;
 
-// Serves the token-free HTTP proxy, MessagePort WS relay, and 3 narrow IPC channels for the
+// Serves the token-free HTTP proxy, MessagePort WS relay, and 5 narrow IPC channels for the
 // isolated `persist:lazurio-chat` window; tears down all ports immediately on scope close or 0252.
 export const serveNativeChatRelay = Effect.fn("NativeChatRelay.serve")(function* (
   options: NativeChatRelayOptions,
@@ -1290,8 +1319,36 @@ export const serveNativeChatRelay = Effect.fn("NativeChatRelay.serve")(function*
     (removeListener) => Effect.sync(removeListener),
   );
 
+  // Chat's open thread's Environment: only one the catalog lists, from a registered Chat view.
+  let activeEnvironment: string | null = null;
+  // The Chat view that reported it; its report ends with that view (sign-out, account switch).
+  let activeReporter: number | null = null;
+  const activeListeners = new Set<() => void>();
+  const isListed = (environmentId: string) =>
+    listHostedEnvironments().some((entry) => entry.environmentId === environmentId);
+  const setActiveEnvironment = (next: string | null, reporter: number | null = null) => {
+    const listed = next !== null && isListed(next) ? next : null;
+    activeReporter = listed === null ? null : reporter;
+    if (listed === activeEnvironment) return;
+    activeEnvironment = listed;
+    for (const listener of Array.from(activeListeners)) listener();
+  };
+  yield* Effect.acquireRelease(
+    Effect.sync(() =>
+      ipc.onMessage(CHAT_ACTIVE_ENVIRONMENT_CHANNEL, (event, argument) => {
+        if (!authorizeChatSender(registeredIds, event).authorized) return;
+        const decoded = decodeActiveEnvironmentInput(argument);
+        if (Option.isNone(decoded)) return;
+        setActiveEnvironment(decoded.value.environmentId, event.sender.id);
+      }),
+    ),
+    (removeListener) => Effect.sync(removeListener),
+  );
+
   const notifyEnvironmentsChanged = () => {
     if (closed) return;
+    // An Environment no longer listed is no longer Chat's open one.
+    if (activeEnvironment !== null && !isListed(activeEnvironment)) setActiveEnvironment(null);
     const current = listHostedEnvironments();
     for (const [id, view] of Array.from(viewsById.entries())) {
       if (view.isDestroyed()) {
@@ -1313,9 +1370,29 @@ export const serveNativeChatRelay = Effect.fn("NativeChatRelay.serve")(function*
     unregisterChatView: (webContentsId) => {
       registeredIds.delete(webContentsId);
       viewsById.delete(webContentsId);
+      // The view that reported Chat's open thread is gone: no open thread to follow.
+      if (webContentsId === activeReporter) setActiveEnvironment(null);
     },
     notifyEnvironmentsChanged,
     handleEnvironmentHttpRequest,
+    activeEnvironment: () => activeEnvironment,
+    onActiveEnvironmentChange: (listener) => {
+      activeListeners.add(listener);
+      return () => {
+        activeListeners.delete(listener);
+      };
+    },
+    openEnvironment: (environmentId) => {
+      if (closed || !isListed(environmentId)) return;
+      for (const [id, view] of Array.from(viewsById.entries())) {
+        if (view.isDestroyed()) {
+          viewsById.delete(id);
+          registeredIds.delete(id);
+          continue;
+        }
+        view.send(CHAT_OPEN_ENVIRONMENT_CHANNEL, environmentId);
+      }
+    },
     activeSocketCount: (environmentId) => {
       if (environmentId === undefined) return activePorts.size;
       let count = 0;

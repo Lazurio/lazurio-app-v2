@@ -181,6 +181,38 @@ describe("the Environment switcher's model", () => {
     assert.strictEqual(Switcher.switcherViewOf([], Switcher.initial).current, null);
   });
 
+  it("shows the Environment of the thread open in Chat while it is listed, else the panel's", () => {
+    const chosenWork: Switcher.SwitcherState = { ...Switcher.initial, current: Option.some("b") };
+    // Chat's open thread wins over the panel's choice: that is where the person's work goes.
+    assert.strictEqual(
+      Switcher.shownOf(ALL, chosenWork, Option.some(TEAM.environmentId)).pipe(
+        Option.map((each) => each.name),
+        Option.getOrNull,
+      ),
+      TEAM.name,
+    );
+    const view = Switcher.switcherViewOf(ALL, chosenWork, Option.some(TEAM.environmentId));
+    assert.strictEqual(view.current?.name, TEAM.name);
+    // An id the catalog does not list, or none, falls back to the panel's Environment.
+    for (const chat of [Option.some("not-listed"), Option.none<string>()]) {
+      assert.strictEqual(
+        Switcher.shownOf(ALL, chosenWork, chat).pipe(
+          Option.map((each) => each.name),
+          Option.getOrNull,
+        ),
+        WORK.name,
+      );
+    }
+    // The right panel keeps the person's choice, whatever Chat shows.
+    assert.strictEqual(
+      Switcher.panelOf(ALL, chosenWork).pipe(
+        Option.map((each) => each.name),
+        Option.getOrNull,
+      ),
+      WORK.name,
+    );
+  });
+
   it("marks only an Environment the person services, by its access, whatever its kind", () => {
     const rows = Switcher.switcherViewOf(ALL, Switcher.initial).sections.flatMap(
       (section) => section.rows,

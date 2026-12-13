@@ -1,12 +1,15 @@
 import * as Electron from "electron";
 
 // Isolated `persist:lazurio-chat` preload (Varianta C+): exposes ONLY `window.lazurioDesktopHost`
-// (`lazurio.remote-desktop-bridge.v2`) with exactly 3 sender-authorized IPC channels and zero
-// tokens, keys, or WS tickets (`window.lazurio` and `window.lazurioChat` are absent).
+// (`lazurio.remote-desktop-bridge.v2`) with exactly 5 sender-authorized IPC channels and zero
+// tokens, keys, or WS tickets (`window.lazurio` and `window.lazurioChat` are absent). The last two
+// carry only a listed Environment's id: Chat's open thread's, and the one the app asks it to open.
 
 const CHAT_ENVIRONMENTS_CHANNEL = "lazurio:chat-environments";
 const CHAT_SOCKET_OPEN_CHANNEL = "lazurio:chat-socket-open";
 const CHAT_OPEN_EXTERNAL_CHANNEL = "lazurio:chat-open-external";
+const CHAT_ACTIVE_ENVIRONMENT_CHANNEL = "lazurio:chat-active-environment";
+const CHAT_OPEN_ENVIRONMENT_CHANNEL = "lazurio:chat-open-environment";
 
 interface HostedEnvironmentSummary {
   readonly environmentId: string;
@@ -166,6 +169,22 @@ const desktopHost = Object.freeze({
     };
   },
   openEnvironmentSocket,
+  // Optional hooks of bridge v2 (Lazurio/t3code#361): Chat reports its open thread's Environment,
+  // and opens one the app asks for. The main process keeps only ids its catalog lists.
+  reportActiveEnvironment: (environmentId: string | null): void => {
+    Electron.ipcRenderer.send(CHAT_ACTIVE_ENVIRONMENT_CHANNEL, {
+      environmentId: typeof environmentId === "string" ? environmentId : null,
+    });
+  },
+  onOpenEnvironmentRequest: (listener: (environmentId: string) => void): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, environmentId: unknown) => {
+      if (typeof environmentId === "string") listener(environmentId);
+    };
+    Electron.ipcRenderer.on(CHAT_OPEN_ENVIRONMENT_CHANNEL, handler);
+    return () => {
+      Electron.ipcRenderer.off(CHAT_OPEN_ENVIRONMENT_CHANNEL, handler);
+    };
+  },
 });
 
 Electron.contextBridge.exposeInMainWorld("lazurioDesktopHost", desktopHost);

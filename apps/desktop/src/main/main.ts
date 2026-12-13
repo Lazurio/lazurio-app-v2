@@ -949,15 +949,20 @@ const program = Effect.gen(function* () {
         );
       },
     });
-  // The 0248 frame around the Environment shown: the switcher's choice, else the catalog's first.
+  // The listed Environment of the thread open in Chat, as Chat tells it (NativeChatRelay).
+  const chatActive = (): Option.Option<string> =>
+    Option.flatMap(chatRelay, (relay) => Option.fromNullOr(relay.activeEnvironment()));
+  // The 0248 frame around the Environment shown: Chat's open thread's, else the right panel's.
   const shownFrame = (switcher: EnvironmentSwitcher.EnvironmentSwitcher) =>
     Effect.map(switcher.state, (state) =>
       EnvironmentFrame.frameOf(
-        Option.getOrUndefined(EnvironmentSwitcher.shownOf(switcherEnvironments(), state)),
+        Option.getOrUndefined(
+          EnvironmentSwitcher.shownOf(switcherEnvironments(), state, chatActive()),
+        ),
       ),
     );
   if (nativeChatEnabled) {
-    const switcher = yield* EnvironmentSwitcher.make(switcherEnvironments);
+    const switcher = yield* EnvironmentSwitcher.make(switcherEnvironments, chatActive);
     environmentSwitcher = Option.some(switcher);
     const run = Effect.runForkWith(yield* Effect.context<never>());
     yield* EnvironmentShortcut.catchSwitcherShortcut(
@@ -1738,7 +1743,23 @@ const program = Effect.gen(function* () {
   // The unified main window's top bar bridge: always active (round 7.3); switcher and 0248 frame
   // populate only when Native Chat is enabled and mounted.
   const shellBridge = yield* ShellBridge.serve({
-    ...(Option.isSome(environmentSwitcher) ? { switcher: environmentSwitcher.value } : {}),
+    // A choice in the switcher opens that Environment in Chat too, besides the right panel.
+    ...(Option.isSome(environmentSwitcher)
+      ? {
+          switcher: {
+            ...environmentSwitcher.value,
+            choose: environmentSwitcher.value.choose.pipe(
+              Effect.tap((picked) =>
+                Effect.sync(() =>
+                  Option.map(picked, (environmentId) =>
+                    Option.map(chatRelay, (relay) => relay.openEnvironment(environmentId)),
+                  ),
+                ),
+              ),
+            ),
+          },
+        }
+      : {}),
     frame: Option.match(environmentSwitcher, {
       onNone: () => Effect.succeed(null),
       onSome: (switcher) =>
@@ -1805,6 +1826,19 @@ const program = Effect.gen(function* () {
       Effect.sync(() => switcher.onChange(follow)),
       (stop) => Effect.sync(stop),
     );
+    // Chat's open thread moved to another Environment: the frame and the bar follow it.
+    if (Option.isSome(chatRelay)) {
+      const relay = chatRelay.value;
+      yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          relay.onActiveEnvironmentChange(() => {
+            Effect.runForkWith(panelServices)(switcher.refreshed);
+            shellBridge.changed();
+          }),
+        ),
+        (stop) => Effect.sync(stop),
+      );
+    }
     yield* Effect.acquireRelease(
       Effect.sync(() =>
         catalog.onChange(() => {

@@ -19,7 +19,9 @@ import { messages } from "../ui/messages.ts";
 import type { AuthState } from "./AuthClient.ts";
 import { makeCatalog } from "./NativeChatCatalog.ts";
 import {
+  CHAT_ACTIVE_ENVIRONMENT_CHANNEL,
   CHAT_ENVIRONMENTS_CHANNEL,
+  CHAT_OPEN_ENVIRONMENT_CHANNEL,
   CHAT_OPEN_EXTERNAL_CHANNEL,
   CHAT_SOCKET_OPEN_CHANNEL,
   classifyProxyHttpRoute,
@@ -123,6 +125,7 @@ const makeFakePort = () => {
 const makeFakeRelayIpc = () => {
   const handlers = new Map<string, (event: ChatIpcEvent, argument: unknown) => Promise<unknown>>();
   const portHandlers = new Map<string, (event: ChatRelayIpcEvent, argument: unknown) => void>();
+  const messageHandlers = new Map<string, (event: ChatIpcEvent, argument: unknown) => void>();
   const ipc: ChatRelayIpcHost = {
     handle: (channel, listener) => {
       handlers.set(channel, listener);
@@ -136,8 +139,14 @@ const makeFakeRelayIpc = () => {
         portHandlers.delete(channel);
       };
     },
+    onMessage: (channel, listener) => {
+      messageHandlers.set(channel, listener);
+      return () => {
+        messageHandlers.delete(channel);
+      };
+    },
   };
-  return { ipc, handlers, portHandlers };
+  return { ipc, handlers, portHandlers, messageHandlers };
 };
 
 describe("NativeChatRelay route policy and forbidden path guards", () => {
@@ -383,7 +392,7 @@ describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252
           generation: 3,
         };
 
-        const { ipc, handlers, portHandlers } = makeFakeRelayIpc();
+        const { ipc, handlers, portHandlers, messageHandlers } = makeFakeRelayIpc();
 
         yield* Effect.scoped(
           Effect.gen(function* () {
@@ -534,12 +543,13 @@ describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252
             );
             assert.strictEqual(voiceTranscribe.status, 200);
 
-            // 6. IPC channels enforce authorizeChatSender and expose exactly 3 channels.
+            // 6. IPC channels enforce authorizeChatSender and expose exactly 5 channels.
             assert.deepStrictEqual([...handlers.keys()].toSorted(), [
               CHAT_ENVIRONMENTS_CHANNEL,
               CHAT_OPEN_EXTERNAL_CHANNEL,
             ]);
             assert.deepStrictEqual([...portHandlers.keys()], [CHAT_SOCKET_OPEN_CHANNEL]);
+            assert.deepStrictEqual([...messageHandlers.keys()], [CHAT_ACTIVE_ENVIRONMENT_CHANNEL]);
 
             const localMain = makeMainFrame("lazurio-app://shell/index.html");
             const authorizedEvent: ChatIpcEvent = {
@@ -552,10 +562,14 @@ describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252
             };
 
             const sentToView: Array<unknown> = [];
+            const sentChannels: Array<string> = [];
             relay.registerChatView({
               id: 55,
               isDestroyed: () => false,
-              send: (_channel, payload) => sentToView.push(payload),
+              send: (channel, payload) => {
+                sentChannels.push(channel);
+                sentToView.push(payload);
+              },
             });
 
             const envHandler = handlers.get(CHAT_ENVIRONMENTS_CHANNEL);
@@ -592,6 +606,38 @@ describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252
             );
             assert.deepStrictEqual(externalOpened, ["https://example.com"]);
 
+            // 6b. Chat's open thread's Environment: kept only from a registered Chat view and only
+            // for a listed id; the app's open request reaches the view only for a listed id.
+            const activeHandler = messageHandlers.get(CHAT_ACTIVE_ENVIRONMENT_CHANNEL);
+            if (activeHandler === undefined) throw new Error("missing activeHandler");
+            let activeChanges = 0;
+            const stopActive = relay.onActiveEnvironmentChange(() => {
+              activeChanges += 1;
+            });
+            activeHandler(unauthorizedEvent, { environmentId: ENV_ID });
+            assert.isNull(relay.activeEnvironment());
+            activeHandler(authorizedEvent, { environmentId: "not-listed" });
+            assert.isNull(relay.activeEnvironment());
+            activeHandler(authorizedEvent, { environmentId: 42 });
+            assert.isNull(relay.activeEnvironment());
+            activeHandler(authorizedEvent, { environmentId: ENV_ID });
+            assert.strictEqual(relay.activeEnvironment(), ENV_ID);
+            activeHandler(authorizedEvent, { environmentId: ENV_ID });
+            assert.strictEqual(activeChanges, 1);
+            activeHandler(authorizedEvent, { environmentId: null });
+            assert.isNull(relay.activeEnvironment());
+            assert.strictEqual(activeChanges, 2);
+            const openedBefore = sentToView.length;
+            relay.openEnvironment("not-listed");
+            assert.strictEqual(sentToView.length, openedBefore);
+            relay.openEnvironment(ENV_ID);
+            assert.deepStrictEqual(sentToView.slice(openedBefore), [ENV_ID]);
+            assert.deepStrictEqual(sentChannels.slice(openedBefore), [
+              CHAT_OPEN_ENVIRONMENT_CHANNEL,
+            ]);
+            activeHandler(authorizedEvent, { environmentId: ENV_ID });
+            stopActive();
+
             // 7. Binary /ws/voice MessagePort relay issues `media` ticket, forwards PCM, and tears down on 0252 invalidation.
             const socketHandler = portHandlers.get(CHAT_SOCKET_OPEN_CHANNEL);
             if (socketHandler === undefined) throw new Error("missing socketHandler");
@@ -621,6 +667,36 @@ describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252
             yield* Effect.promise(() => fakePort.closedPromise);
             assert.isTrue(fakePort.isClosed());
             assert.strictEqual(relay.activeSocketCount(ENV_ID), 0);
+
+            // A sign-out or an account switch: the new Chat view may come before the old one
+            // goes. The old view's report ends with it, its late report changes nothing, and an
+            // open request reaches only the view registered now.
+            const newSent: Array<unknown> = [];
+            relay.registerChatView({
+              id: 56,
+              isDestroyed: () => false,
+              send: (_channel, payload) => newSent.push(payload),
+            });
+            assert.strictEqual(relay.activeEnvironment(), ENV_ID);
+            relay.unregisterChatView(55);
+            assert.isNull(relay.activeEnvironment());
+            const sentBeforeSwitch = sentToView.length;
+            activeHandler(authorizedEvent, { environmentId: ENV_ID });
+            assert.isNull(relay.activeEnvironment());
+            relay.openEnvironment(ENV_ID);
+            assert.strictEqual(sentToView.length, sentBeforeSwitch);
+            assert.deepStrictEqual(newSent.slice(-1), [ENV_ID]);
+            const newMain = makeMainFrame("lazurio-app://shell/index.html");
+            activeHandler(
+              {
+                sender: { id: 56, isDestroyed: () => false, mainFrame: newMain },
+                senderFrame: newMain,
+              },
+              { environmentId: ENV_ID },
+            );
+            assert.strictEqual(relay.activeEnvironment(), ENV_ID);
+            relay.unregisterChatView(56);
+            assert.isNull(relay.activeEnvironment());
           }),
         );
       }),

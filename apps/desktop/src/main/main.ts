@@ -1174,12 +1174,9 @@ const program = Effect.gen(function* () {
           Effect.provideService(FileSystem.FileSystem, fileSystem),
         ),
   );
-  // Close the old page before resetting the selection. A selection change alone would
-  // reopen a visible panel on the next Environment.
-  const forgetChatAccount = Effect.suspend(() => {
-    if (Option.isSome(windowControls)) windowControls.value.clearChatAccount();
-    return Option.isSome(environmentSwitcher) ? environmentSwitcher.value.reset : Effect.void;
-  });
+  const forgetChatAccount = Effect.suspend(() =>
+    ChatCatalogSession.forgetChatAccount(windowControls, environmentSwitcher),
+  );
   const signOutApp = Effect.suspend(() => {
     signingOut = true;
     return restartGate.hold.pipe(
@@ -1710,38 +1707,7 @@ const program = Effect.gen(function* () {
       // The Launchpad of the chosen/first Environment; Overview never loads in the right panel.
       panelPage: () =>
         Effect.runPromiseWith(panelServices)(
-          Effect.gen(function* () {
-            const snapshot = catalog.current();
-            const picked = yield* Option.match(environmentSwitcher, {
-              onNone: () => Effect.succeedNone,
-              onSome: (switcher) => Effect.map(switcher.state, (state) => state.current),
-            });
-            const environmentId = Option.orElse(picked, () =>
-              Option.map(
-                Option.fromUndefinedOr(snapshot.listAvailable()[0]),
-                (first) => first.environmentId,
-              ),
-            );
-            if (Option.isSome(environmentId) && Option.isSome(panelSessions)) {
-              const address = snapshot.launchpadOf(environmentId.value);
-              if (Option.isSome(address)) {
-                const session = yield* panelSessions.value.sessionFor({
-                  environmentId: environmentId.value,
-                  access: Option.getOrElse(
-                    snapshot.accessOfEnvironment(environmentId.value),
-                    () => "service" as const,
-                  ),
-                });
-                if (snapshot !== catalog.current()) return Option.none();
-                return Option.some({
-                  session,
-                  address: `${address.value}/`,
-                  firstTarget: "environment" as const,
-                });
-              }
-            }
-            return Option.none();
-          }),
+          ChatCatalogSession.panelPage(catalog, environmentSwitcher, panelSessions),
         ),
       panelFailed: () =>
         Effect.runForkWith(panelServices)(

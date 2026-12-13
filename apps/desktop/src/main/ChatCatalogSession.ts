@@ -1,8 +1,11 @@
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
+import type { EnvironmentSwitcher } from "./EnvironmentSwitcher.ts";
 import { makeCatalog } from "./NativeChatCatalog.ts";
+import type { PanelSessions } from "./PanelSessions.ts";
 import * as ShellNames from "./ShellNames.ts";
+import type { UnifiedWindowControls } from "./UnifiedWindow.ts";
 
 // The relay and the window live longer than one sign-in. They must always consult the same
 // current catalog, even if an Environment's id and origin are reassigned without changing.
@@ -79,3 +82,47 @@ export const make = Effect.fn("ChatCatalogSession.make")(function* (
 });
 
 export type ChatCatalogSession = Effect.Success<ReturnType<typeof make>>;
+
+// Close the old page before resetting the selection. A selection change alone would
+// reopen a visible panel on the next Environment.
+export const forgetChatAccount = Effect.fn("ChatCatalogSession.forgetChatAccount")(function* (
+  windowControls: Option.Option<Pick<UnifiedWindowControls, "clearChatAccount">>,
+  environmentSwitcher: Option.Option<EnvironmentSwitcher>,
+) {
+  if (Option.isSome(windowControls)) windowControls.value.clearChatAccount();
+  if (Option.isSome(environmentSwitcher)) yield* environmentSwitcher.value.reset;
+});
+
+export const panelPage = Effect.fn("ChatCatalogSession.panelPage")(function* (
+  catalog: ChatCatalogSession,
+  environmentSwitcher: Option.Option<EnvironmentSwitcher>,
+  panelSessions: Option.Option<PanelSessions>,
+) {
+  const snapshot = catalog.current();
+  const picked = yield* Option.match(environmentSwitcher, {
+    onNone: () => Effect.succeedNone,
+    onSome: (switcher) => Effect.map(switcher.state, (state) => state.current),
+  });
+  const environmentId = Option.orElse(picked, () =>
+    Option.map(Option.fromUndefinedOr(snapshot.listAvailable()[0]), (first) => first.environmentId),
+  );
+  if (Option.isSome(environmentId) && Option.isSome(panelSessions)) {
+    const address = snapshot.launchpadOf(environmentId.value);
+    if (Option.isSome(address)) {
+      const session = yield* panelSessions.value.sessionFor({
+        environmentId: environmentId.value,
+        access: Option.getOrElse(
+          snapshot.accessOfEnvironment(environmentId.value),
+          () => "service" as const,
+        ),
+      });
+      if (snapshot !== catalog.current()) return Option.none();
+      return Option.some({
+        session,
+        address: `${address.value}/`,
+        firstTarget: "environment" as const,
+      });
+    }
+  }
+  return Option.none();
+});

@@ -2629,6 +2629,8 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
       );
       if (Option.isSome(loaded)) {
         const currentMs = yield* nowMs;
+        // The file matched Auth at the start of the read. Auth may have changed
+        // while the keystore and key import were still running.
         const candidate = loaded.value;
         if (
           signedOut ||

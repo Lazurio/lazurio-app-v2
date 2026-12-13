@@ -1,7 +1,7 @@
 // The right panel's openings in the unified window (UnifiedWindow.ts), each a request whose page
 // comes asynchronously. Only the latest waiting request may show its page or end the wait; a toggle
-// or a closing window calls off what waits, so a late answer opens and cancels nothing. Every
-// failure is logged, also one of a request called off.
+// or a closing window calls off what waits, so a late answer opens and cancels nothing. Only the
+// current request can report a failure to the window.
 
 import * as Option from "effect/Option";
 

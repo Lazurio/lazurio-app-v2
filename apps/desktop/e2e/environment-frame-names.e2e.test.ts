@@ -153,15 +153,18 @@ describe("the 0248 frame's label in a window already open", () => {
 
 // This fixture supplies records at startup without a real issuer. Exercise the normal sign-out
 // action on an already rendered Launchpad while its shell.json is still in flight.
-it("drops the old panel, Chat document, frame and selection on sign-out", async () => {
+// With no explicit selection there is no selection change to close the panel for us.
+it.each(["chosen", "default"])("sign-out drops the %s panel and Chat", async (choice) => {
   const running = await launch();
   app = running;
   const bar = await localPage(running, "view=unified-topbar");
-  await bar.evaluate(async () => {
-    await window.lazurio.shell.command({ _tag: "SwitcherToggle" });
-    await window.lazurio.shell.command({ _tag: "SwitcherChoose" });
+  await bar.evaluate(async (choose) => {
+    if (choose) {
+      await window.lazurio.shell.command({ _tag: "SwitcherToggle" });
+      await window.lazurio.shell.command({ _tag: "SwitcherChoose" });
+    }
     await window.lazurio.shell.command({ _tag: "PanelToggle" });
-  });
+  }, choice === "chosen");
   await readHeld(running);
   const old = await running.evaluate(({ webContents, session }, address) => {
     const all = webContents.getAllWebContents();
@@ -172,9 +175,16 @@ it("drops the old panel, Chat document, frame and selection on sign-out", async 
   }, `${LAUNCHPAD}/`);
   assert.isDefined(old.panel);
   assert.isDefined(old.chat);
-  const previous = await bar.evaluate(() => window.lazurio.shell.getState());
+  // An empty catalog masks a stale choice but cannot hide a retained search.
+  const previous = await bar.evaluate(async () => {
+    await window.lazurio.shell.command({ _tag: "SwitcherToggle" });
+    await window.lazurio.shell.command({ _tag: "SwitcherType", query: "previous search" });
+    return window.lazurio.shell.getState();
+  });
   assert.isDefined(previous.switcher);
   assert.isNotNull(previous.switcher.current);
+  assert.isTrue(previous.switcher.open);
+  assert.strictEqual(previous.switcher.query, "previous search");
   assert.isTrue(previous.panel.open);
   await bar.evaluate(() => window.lazurio.signOut());
   for (const release of heldReads.splice(0)) release();
@@ -208,6 +218,8 @@ it("drops the old panel, Chat document, frame and selection on sign-out", async 
   assert.isNull(after.frame);
   assert.isDefined(after.switcher);
   assert.isNull(after.switcher.current);
+  assert.isFalse(after.switcher.open);
+  assert.strictEqual(after.switcher.query, "");
   assert.deepStrictEqual(
     after.switcher.sections.flatMap((section) => section.rows),
     [],

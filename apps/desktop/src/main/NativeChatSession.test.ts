@@ -2960,8 +2960,18 @@ describe("NativeChatSession", () => {
         Effect.gen(function* () {
           const harness = yield* makeHarness();
           const observed = yield* makeObservedAuth(harness);
+          let requests = 0;
           const manager = yield* make({
-            auth: observed.auth,
+            auth: {
+              ...observed.auth,
+              nativeChatPairingToken: observed.auth.nativeChatPairingToken.pipe(
+                Effect.tap(() =>
+                  Effect.sync(() => {
+                    requests += 1;
+                  }),
+                ),
+              ),
+            },
             transport: harness.transport,
             keystore: makeMemoryKeystore(),
             storageDir,
@@ -2990,10 +3000,12 @@ describe("NativeChatSession", () => {
           assert.isTrue(Option.isNone(yield* manager.getActiveGrant(TARGET.environmentId)));
           assert.strictEqual((yield* Effect.flip(manager.connect(TARGET))).reason, "signed-out");
           // Auth has replaced the sign-in, but the observer still owns the old slot.
+          const before = requests;
           assert.strictEqual(
             (yield* Effect.flip(manager.silentRePair(TARGET.environmentId))).reason,
             "signed-out",
           );
+          assert.strictEqual(requests, before);
           assert.strictEqual(harness.state.pairCount, 2);
           yield* observed.setAuth("signedIn");
           assert.isTrue(old?.isDestroyed());
@@ -3003,6 +3015,57 @@ describe("NativeChatSession", () => {
           yield* manager.connect(TARGET);
           assert.strictEqual(harness.state.pairCount, 3);
           assert.isTrue(Option.isSome(yield* manager.getActiveGrant(TARGET.environmentId)));
+        }),
+      ).pipe(Effect.scoped, Effect.provide(FileSystemLayer)),
+  );
+
+  it.effect.each(["before", "during"])(
+    "stops connecting when Auth changes %s the ticket request, before the notification",
+    (when) =>
+      withTempDir((storageDir) =>
+        Effect.gen(function* () {
+          const harness = yield* makeHarness();
+          const observed = yield* makeObservedAuth(harness);
+          const keys = makeMemoryKeystore();
+          const manager = yield* make({
+            auth: observed.auth,
+            transport: harness.transport,
+            keystore: {
+              ...keys,
+              seal: (text) => {
+                const sealed = keys.seal(text);
+                // Between the commit's sign-in check and the first ticket request.
+                if (when === "before") harness.state.authSessionId = "replacement";
+                return sealed;
+              },
+            },
+            storageDir,
+            allowWithoutKeystore: false,
+            nowMs: Effect.sync(() => harness.state.nowMs),
+          });
+          yield* observed.awaitInitial;
+          const entered = yield* Deferred.make<void>();
+          const release = yield* Deferred.make<void>();
+          if (when === "during") {
+            harness.state.enteredNextTicket = entered;
+            harness.state.gateNextTicket = release;
+          }
+          const connection = yield* manager.connect(TARGET).pipe(Effect.result, Effect.forkChild);
+          if (when === "during") {
+            yield* Deferred.await(entered);
+            harness.state.authSessionId = "replacement";
+            yield* Deferred.succeed(release, undefined);
+          }
+          assert.strictEqual((yield* Fiber.join(connection))._tag, "Failure");
+          assert.strictEqual(harness.state.pairCount, 1);
+          assert.strictEqual(harness.state.ticketCount, when === "before" ? 0 : 1);
+          assert.lengthOf(harness.sockets, 0);
+          assert.isTrue(Option.isNone(yield* manager.getActiveGrant(TARGET.environmentId)));
+          yield* observed.setAuth("signedIn");
+          assert.deepStrictEqual(NodeFS.readdirSync(storageDir), []);
+          yield* manager.connect(TARGET);
+          assert.strictEqual(harness.state.pairCount, 2);
+          assert.lengthOf(harness.sockets, 1);
         }),
       ).pipe(Effect.scoped, Effect.provide(FileSystemLayer)),
   );

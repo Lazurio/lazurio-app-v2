@@ -4,17 +4,27 @@
 // @effect-diagnostics-next-line nodeBuiltinImport:off - The test resolves the app's path.
 import * as NodePath from "node:path";
 
-import { afterEach, assert, describe, it } from "@effect/vitest";
+import { afterAll, afterEach, assert, beforeAll, describe, it } from "@effect/vitest";
 import * as HostProcess from "@lazurio/app-shared/HostProcess";
 import * as Effect from "effect/Effect";
 import { _electron, type ElectronApplication } from "playwright-core";
 
+import { startFakeAuth, type FakeAuthHarness } from "./fake-auth.ts";
 import { columnPage } from "./local-page.ts";
 import { removeUserData, temporaryUserData } from "./user-data.ts";
 
+let auth: FakeAuthHarness;
 let app: ElectronApplication | undefined;
 let userData: string | undefined;
 const output: Array<string> = [];
+
+beforeAll(async () => {
+  auth = await startFakeAuth();
+});
+
+afterAll(async () => {
+  await auth.close();
+});
 
 afterEach(async () => {
   await app?.close();
@@ -36,7 +46,9 @@ const launch = async (nativeChat: boolean) => {
       ...env,
       LAZURIO_APP_E2E: "true",
       LAZURIO_APP_E2E_USER_DATA: userData,
-      ...(nativeChat ? { LAZURIO_APP_NATIVE_CHAT: "true" } : {}),
+      ...(nativeChat
+        ? { LAZURIO_APP_NATIVE_CHAT: "true", LAZURIO_APP_E2E_AUTH_ISSUER: auth.issuer }
+        : {}),
     },
   });
   app.process().stdout?.on("data", (chunk: Buffer) => output.push(chunk.toString("utf8")));
@@ -46,9 +58,9 @@ const launch = async (nativeChat: boolean) => {
 const SHELL_ENTRY = "lazurio-app://shell/index.html";
 type TargetPage = "column" | "chat";
 
-const waitForChatPage = (running: ElectronApplication) =>
-  running.evaluate(async ({ app: electronApp, session, webContents }) => {
-    const chatSession = session.fromPartition("persist:lazurio-chat");
+const waitForChatPage = (running: ElectronApplication, partition: string) =>
+  running.evaluate(async ({ app: electronApp, session, webContents }, chatPartition) => {
+    const chatSession = session.fromPartition(chatPartition);
     const findChat = () =>
       webContents
         .getAllWebContents()
@@ -76,7 +88,7 @@ const waitForChatPage = (running: ElectronApplication) =>
       });
     }
     return { id: chat.id, url: chat.getURL() };
-  });
+  }, partition);
 
 // Sends Cmd/Ctrl+Shift and a key to the page identified by both its Electron session and URL, as a
 // person types it there, and gives the keys its page saw.
@@ -85,11 +97,12 @@ const typedIn = (
   target: TargetPage,
   keyCode: string,
   command: "control" | "meta",
+  chatPartition?: string,
 ) =>
   running.evaluate(
-    async ({ session, webContents }, [kind, entry, key, modifier]) => {
+    async ({ session, webContents }, [kind, entry, key, modifier, partition]) => {
       const expectedSession =
-        kind === "chat" ? session.fromPartition("persist:lazurio-chat") : session.defaultSession;
+        kind === "chat" ? session.fromPartition(partition ?? "") : session.defaultSession;
       const page = webContents
         .getAllWebContents()
         .find(
@@ -112,7 +125,7 @@ const typedIn = (
         true,
       )) as ReadonlyArray<string>;
     },
-    [target, SHELL_ENTRY, keyCode, command] as const,
+    [target, SHELL_ENTRY, keyCode, command, chatPartition] as const,
   );
 
 const withCommandKey = (body: (command: "control" | "meta") => Promise<void>) =>
@@ -139,10 +152,11 @@ describe("the Environment switcher's shortcut", () => {
     withCommandKey(async (command) => {
       const running = await launch(true);
       await columnPage(running);
-      const chat = await waitForChatPage(running);
+      const partition = await auth.signIn(running);
+      const chat = await waitForChatPage(running, partition);
       assert.isTrue(chat.url.startsWith(SHELL_ENTRY));
-      assert.notInclude(await typedIn(running, "chat", "E", command), "KeyE");
-      assert.notInclude(await typedIn(running, "column", "E", command), "KeyE");
+      assert.notInclude(await typedIn(running, "chat", "E", command, partition), "KeyE");
+      assert.notInclude(await typedIn(running, "column", "E", command, partition), "KeyE");
       // The first opens the switcher's dialog, the second closes it.
       await loggedTimes(running, "Environment switcher closed", 1);
       assert.strictEqual(logged("Environment switcher opened"), 1);

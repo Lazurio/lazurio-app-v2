@@ -5,19 +5,25 @@
 // @effect-diagnostics-next-line nodeBuiltinImport:off - The test resolves the app's path.
 import * as NodePath from "node:path";
 
-import { afterAll, assert, describe, it } from "@effect/vitest";
+import { afterAll, assert, beforeAll, describe, it } from "@effect/vitest";
 import { _electron, type ElectronApplication } from "playwright-core";
 
+import { startFakeAuth, type FakeAuthHarness } from "./fake-auth.ts";
 import { columnPage } from "./local-page.ts";
 import { removeUserData, temporaryUserData } from "./user-data.ts";
 
-const CHAT_PARTITION = "persist:lazurio-chat";
+let auth: FakeAuthHarness;
 let app: ElectronApplication | undefined;
 let userData: string | undefined;
+
+beforeAll(async () => {
+  auth = await startFakeAuth();
+});
 
 afterAll(async () => {
   await app?.close();
   if (userData !== undefined) removeUserData(userData);
+  await auth.close();
 });
 
 // In the page of the session `partition` at the app's origin: what getUserMedia gives for the
@@ -80,12 +86,14 @@ describe("dictation in Chat", () => {
         ...env,
         LAZURIO_APP_E2E: "true",
         LAZURIO_APP_E2E_USER_DATA: userData,
+        LAZURIO_APP_E2E_AUTH_ISSUER: auth.issuer,
         LAZURIO_APP_NATIVE_CHAT: "true",
       },
     });
     await columnPage(app);
+    const chatPartition = await auth.signIn(app);
 
-    assert.deepStrictEqual(await asked(app, CHAT_PARTITION), {
+    assert.deepStrictEqual(await asked(app, chatPartition), {
       audio: "granted",
       video: "NotAllowedError",
       both: "NotAllowedError",

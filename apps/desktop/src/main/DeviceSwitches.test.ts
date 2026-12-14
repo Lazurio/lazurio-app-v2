@@ -10,6 +10,7 @@ import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Redacted from "effect/Redacted";
 import * as References from "effect/References";
+import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -58,6 +59,14 @@ const fakeAuth = (initial: AuthState) =>
       sessionId: SubscriptionRef.get(state).pipe(
         Effect.map((now) => (now === "signedIn" ? Option.some("test-session") : Option.none())),
       ),
+      account: Effect.succeedNone,
+      chatAccount: Effect.succeed({
+        status: "signed-out" as const,
+        account: Option.none(),
+        sessionId: Option.none(),
+      }),
+      chatAccountChanges: Stream.empty,
+      verifyAccount: Effect.fail(new SignedOutError()),
       // The ID token's name, once signed in.
       accountName: SubscriptionRef.get(state).pipe(
         Effect.map((now) => (now === "signedIn" ? Option.some("Bob Novák") : Option.none())),

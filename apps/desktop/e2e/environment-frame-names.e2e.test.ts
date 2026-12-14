@@ -10,6 +10,7 @@ import { afterAll, afterEach, assert, beforeAll, describe, expect, it } from "@e
 import { _electron, type ElectronApplication } from "playwright-core";
 
 import { selfSigned } from "./certificate.ts";
+import { startFakeAuth, type FakeAuthHarness } from "./fake-auth.ts";
 import { localPage } from "./local-page.ts";
 import { closeOrTell } from "./quit-state.ts";
 import { removeUserData, temporaryUserData } from "./user-data.ts";
@@ -20,6 +21,7 @@ const LAUNCHPAD = `https://${LAUNCHPAD_HOST}`;
 const ENVIRONMENT_NAME = "Sdílené Prostředí Žofie";
 const ORGANIZATION_NAME = "Ukázková Organizace";
 
+let auth: FakeAuthHarness;
 let app: ElectronApplication | undefined;
 // The app's process and its output, kept at launch: a close that does not end (#26) says where the
 // app's quit stopped.
@@ -32,6 +34,7 @@ let launchpadPort = 0;
 const heldReads: Array<() => void> = [];
 
 beforeAll(async () => {
+  auth = await startFakeAuth();
   const { cert, key } = selfSigned([LAUNCHPAD_HOST]);
   launchpad = NodeHttps.createServer({ cert, key }, (request, response) => {
     request.resume();
@@ -69,6 +72,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  await auth.close();
   await new Promise<void>((resolve) => launchpad.close(() => resolve()));
 });
 
@@ -91,7 +95,11 @@ const launch = async () => {
   output.length = 0;
   const env = { ...process.env };
   delete env["ELECTRON_RUN_AS_NODE"];
-  const rules = [`MAP ${LAUNCHPAD_HOST} 127.0.0.1:${launchpadPort}`, "MAP * ~NOTFOUND"];
+  const rules = [
+    `MAP ${LAUNCHPAD_HOST} 127.0.0.1:${launchpadPort}`,
+    "EXCLUDE 127.0.0.1",
+    "MAP * ~NOTFOUND",
+  ];
   const running = await _electron.launch({
     args: [
       NodePath.resolve(import.meta.dirname, ".."),
@@ -105,6 +113,7 @@ const launch = async () => {
       ...env,
       LAZURIO_APP_E2E: "true",
       LAZURIO_APP_E2E_USER_DATA: userData,
+      LAZURIO_APP_E2E_AUTH_ISSUER: auth.issuer,
       // The main window shows the Launchpad, which is when the app reads its names.
       LAZURIO_APP_E2E_REMOTE_URL: `${LAUNCHPAD}/`,
       LAZURIO_APP_NATIVE_CHAT: "true",
@@ -121,7 +130,9 @@ const launch = async () => {
   });
   child = running.process();
   child.stdout?.on("data", (chunk: Buffer) => output.push(chunk.toString("utf8")));
-  return running;
+  const partition = await auth.signIn(running);
+  await auth.waitForChatMounted(running, partition);
+  return { running, partition };
 };
 
 // The frame's label in the unified window's top bar once it satisfies `wanted`; each ask is a round
@@ -149,7 +160,8 @@ const readHeld = async (running: ElectronApplication) => {
 
 describe("the 0248 frame's label in a window already open", () => {
   it("follows the names a Launchpad gives after the window showed the address's", async () => {
-    app = await launch();
+    const launched = await launch();
+    app = launched.running;
     const fromAddress = await labelWhen(app, (label) => label !== "");
     assert.notInclude(fromAddress, ENVIRONMENT_NAME);
     // Open the right panel on the Environment's Launchpad, which triggers ShellNames.read.
@@ -166,11 +178,11 @@ describe("the 0248 frame's label in a window already open", () => {
   });
 });
 
-// This fixture supplies records at startup without a real issuer. Exercise the normal sign-out
-// action on an already rendered Launchpad while its shell.json is still in flight.
-// With no explicit selection there is no selection change to close the panel for us.
+// Exercise the normal sign-out action on an already rendered Launchpad while its shell.json is
+// still in flight. With no explicit selection there is no selection change to close the panel for
+// us. After sign-out, both the panel and Chat close and stay closed while signed out (K1.1).
 it.each(["chosen", "default"])("sign-out drops the %s panel and Chat", async (choice) => {
-  const running = await launch();
+  const { running, partition } = await launch();
   app = running;
   const bar = await localPage(running, "view=unified-topbar");
   await bar.evaluate(async (choose) => {
@@ -181,13 +193,16 @@ it.each(["chosen", "default"])("sign-out drops the %s panel and Chat", async (ch
     await window.lazurio.shell.command({ _tag: "PanelToggle" });
   }, choice === "chosen");
   await readHeld(running);
-  const old = await running.evaluate(({ webContents, session }, address) => {
-    const all = webContents.getAllWebContents();
-    return {
-      panel: all.find((page) => page.getURL() === address)?.id,
-      chat: all.find((page) => page.session === session.fromPartition("persist:lazurio-chat"))?.id,
-    };
-  }, `${LAUNCHPAD}/`);
+  const old = await running.evaluate(
+    ({ webContents, session }, [address, chatPartition]) => {
+      const all = webContents.getAllWebContents();
+      return {
+        panel: all.find((page) => page.getURL() === address)?.id,
+        chat: all.find((page) => page.session === session.fromPartition(chatPartition))?.id,
+      };
+    },
+    [`${LAUNCHPAD}/`, partition] as const,
+  );
   assert.isDefined(old.panel);
   assert.isDefined(old.chat);
   // An empty catalog masks a stale choice but cannot hide a retained search.
@@ -212,22 +227,8 @@ it.each(["chosen", "default"])("sign-out drops the %s panel and Chat", async (ch
       ),
     )
     .toBe(false);
-  // The replacement view already exists. Wait for its document, which may still be
-  // loading the pinned bundle when the old view disappears.
-  const hosted = await running.evaluate(async ({ webContents, session }) => {
-    const chat = webContents
-      .getAllWebContents()
-      .find((page) => page.session === session.fromPartition("persist:lazurio-chat"));
-    if (chat === undefined) throw new Error("Missing replacement Chat view");
-    if (chat.isLoading() || chat.getURL() === "") {
-      await new Promise<void>((resolve) => chat.once("did-stop-loading", () => resolve()));
-    }
-    const rows: unknown = await chat.executeJavaScript(
-      "window.lazurioDesktopHost.getHostedEnvironments()",
-    );
-    return rows;
-  });
-  expect(hosted).toEqual([]);
+  // While signed out, no Chat view may mount or remain open (K1.1).
+  assert.isFalse(await auth.hasChatView(running));
   const after = await bar.evaluate(() => window.lazurio.shell.getState());
   assert.isFalse(after.panel.open);
   assert.isNull(after.frame);

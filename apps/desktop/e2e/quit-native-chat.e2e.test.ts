@@ -8,12 +8,14 @@ import * as NodeFS from "node:fs";
 // @effect-diagnostics-next-line nodeBuiltinImport:off - The test resolves the app's path.
 import * as NodePath from "node:path";
 
-import { afterEach, assert, describe, it } from "@effect/vitest";
+import { afterAll, afterEach, assert, beforeAll, describe, it } from "@effect/vitest";
 import { _electron, type ElectronApplication } from "playwright-core";
 
+import { startFakeAuth, type FakeAuthHarness } from "./fake-auth.ts";
 import { closeOrTell, reportAndStop, withinStage } from "./quit-state.ts";
 import { removeUserData, temporaryUserData } from "./user-data.ts";
 
+let auth: FakeAuthHarness;
 let child: ReturnType<ElectronApplication["process"]> | undefined;
 let userData: string | undefined;
 // The stage the test is at, and what it saw there: a failure names it (#73). No address, path or
@@ -22,6 +24,14 @@ let stage = "";
 let seen: Record<string, boolean | number> = {};
 const output: Array<string> = [];
 let closeReported = false;
+
+beforeAll(async () => {
+  auth = await startFakeAuth();
+});
+
+afterAll(async () => {
+  await auth.close();
+});
 
 afterEach((context) => {
   if (context.task.result?.state === "fail") {
@@ -50,6 +60,7 @@ const launch = () => {
       ...env,
       LAZURIO_APP_E2E: "true",
       LAZURIO_APP_E2E_USER_DATA: userData,
+      LAZURIO_APP_E2E_AUTH_ISSUER: auth.issuer,
       LAZURIO_APP_NATIVE_CHAT: "true",
       LAZURIO_APP_E2E_NODE: process.execPath,
       LAZURIO_APP_E2E_DEVICE_HELPER: NodePath.resolve(
@@ -87,16 +98,20 @@ describe("a quit with Native Chat and Agent Desktop's window open", () => {
     child.stdout?.on("data", (chunk: Buffer) => output.push(chunk.toString("utf8")));
     // The unified window is up with Native Chat's view in it: its top bar and Chat's page loaded.
     stage = "waiting for the top bar and Chat's page";
+    let partition: string | undefined;
     await withinStage("quit-native-chat", stage, 15_000, async () => {
-      const open = await running.evaluate(({ session, webContents }) => {
-        const chat = session.fromPartition("persist:lazurio-chat");
+      partition ??= await auth.signIn(running).catch(() => {
+        throw new Error("quit-native-chat: test sign-in failed");
+      });
+      const open = await running.evaluate(({ session, webContents }, chatPartition) => {
+        const chat = session.fromPartition(chatPartition);
         const loaded = webContents.getAllWebContents().filter((each) => !each.isLoading());
         return {
           pages: webContents.getAllWebContents().length,
           topbar: loaded.some((each) => each.getURL().includes("view=unified-topbar")),
           chat: loaded.some((each) => each.session === chat && each.getURL() !== ""),
         };
-      });
+      }, partition);
       seen = open;
       return open.topbar && open.chat ? true : undefined;
     });

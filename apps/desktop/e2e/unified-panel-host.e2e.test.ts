@@ -15,6 +15,7 @@ import { afterAll, assert, beforeAll, describe, expect, it } from "@effect/vites
 import { _electron, type ElectronApplication } from "playwright-core";
 
 import { selfSigned } from "./certificate.ts";
+import { startFakeAuth, type FakeAuthHarness } from "./fake-auth.ts";
 import { localPage } from "./local-page.ts";
 import { removeUserData, temporaryUserData } from "./user-data.ts";
 
@@ -36,6 +37,7 @@ let flakyAllowed = true;
 let rules: ReadonlyArray<string> = [];
 let userData: string;
 let app: ElectronApplication;
+let auth: FakeAuthHarness;
 const requests: Array<string> = [];
 
 const serve = (request: NodeHttp.IncomingMessage, response: NodeHttp.ServerResponse) => {
@@ -97,6 +99,7 @@ beforeAll(async () => {
   if (address === null || typeof address === "string") throw new Error("no server address");
   serverPort = address.port;
   rules = [...HOSTS.map((host) => `MAP ${host} 127.0.0.1:${address.port}`), "MAP * ~NOTFOUND"];
+  auth = await startFakeAuth();
   userData = temporaryUserData();
   const env = { ...process.env };
   delete env["ELECTRON_RUN_AS_NODE"];
@@ -112,14 +115,17 @@ beforeAll(async () => {
       ...env,
       LAZURIO_APP_E2E: "true",
       LAZURIO_APP_E2E_USER_DATA: userData,
+      LAZURIO_APP_E2E_AUTH_ISSUER: auth.issuer,
       LAZURIO_APP_NATIVE_CHAT: "true",
       LAZURIO_APP_E2E_REMOTE_URL: OVERVIEW,
     },
   });
+  await auth.signIn(app);
 });
 
 afterAll(async () => {
   await app?.close();
+  await auth?.close();
   removeUserData(userData);
   server?.closeAllConnections();
   await new Promise<void>((resolve) => server?.close(() => resolve()));
@@ -135,12 +141,14 @@ const unifiedPanelViews = (target: ElectronApplication = app) =>
       ),
     );
     if (window === undefined) return [];
-    const chat = session.fromPartition("persist:lazurio-chat");
     return window.contentView.children
       .filter((child): child is Electron.WebContentsView => "webContents" in child)
       .filter(
         (view) =>
-          view.webContents.session !== session.defaultSession && view.webContents.session !== chat,
+          view.webContents.session !== session.defaultSession &&
+          !(view.webContents.session.getStoragePath() ?? "")
+            .replaceAll("\\", "/")
+            .includes("/lazurio-chat"),
       )
       .map((view) => view.webContents.getURL());
   });
@@ -210,6 +218,7 @@ describe("unified right panel host (Round 7.2)", () => {
           ...env,
           LAZURIO_APP_E2E: "true",
           LAZURIO_APP_E2E_USER_DATA: envUserData,
+          LAZURIO_APP_E2E_AUTH_ISSUER: auth.issuer,
           LAZURIO_APP_NATIVE_CHAT: "true",
           LAZURIO_APP_E2E_REMOTE_URL: OVERVIEW,
           LAZURIO_APP_E2E_NATIVE_CHAT_ENVIRONMENTS: JSON.stringify([
@@ -236,19 +245,21 @@ describe("unified right panel host (Round 7.2)", () => {
             ),
           );
           if (window === undefined) return "";
-          const chat = session.fromPartition("persist:lazurio-chat");
           const panel = window.contentView.children
             .filter((child): child is Electron.WebContentsView => "webContents" in child)
             .find(
               (view) =>
                 view.webContents.session !== session.defaultSession &&
-                view.webContents.session !== chat,
+                !(view.webContents.session.getStoragePath() ?? "")
+                  .replaceAll("\\", "/")
+                  .includes("/lazurio-chat"),
             );
           return panel !== undefined && !panel.webContents.isLoadingMainFrame()
             ? panel.webContents.getURL()
             : "";
         });
       try {
+        await auth.signIn(envApp);
         const bar = await localPage(envApp, "view=unified-topbar");
         await expect
           .poll(() => bar.locator(".unified-topbar").getAttribute("data-frame"))
@@ -273,13 +284,14 @@ describe("unified right panel host (Round 7.2)", () => {
                   .includes("view=unified-topbar"),
             ),
           );
-          const chat = session.fromPartition("persist:lazurio-chat");
           const panel = window?.contentView.children
             .filter((child): child is Electron.WebContentsView => "webContents" in child)
             .find(
               (view) =>
                 view.webContents.session !== session.defaultSession &&
-                view.webContents.session !== chat,
+                !(view.webContents.session.getStoragePath() ?? "")
+                  .replaceAll("\\", "/")
+                  .includes("/lazurio-chat"),
             );
           return (await panel?.webContents.executeJavaScript(
             `window.startThenOpen(${JSON.stringify(target)}, 50)`,
@@ -301,13 +313,14 @@ describe("unified right panel host (Round 7.2)", () => {
                   .includes("view=unified-topbar"),
             ),
           );
-          const chat = session.fromPartition("persist:lazurio-chat");
           const panel = window?.contentView.children
             .filter((child): child is Electron.WebContentsView => "webContents" in child)
             .find(
               (view) =>
                 view.webContents.session !== session.defaultSession &&
-                view.webContents.session !== chat,
+                !(view.webContents.session.getStoragePath() ?? "")
+                  .replaceAll("\\", "/")
+                  .includes("/lazurio-chat"),
             );
           panel?.webContents.navigationHistory.goBack();
         });
@@ -323,13 +336,14 @@ describe("unified right panel host (Round 7.2)", () => {
                   .includes("view=unified-topbar"),
             ),
           );
-          const chat = session.fromPartition("persist:lazurio-chat");
           const panel = window?.contentView.children
             .filter((child): child is Electron.WebContentsView => "webContents" in child)
             .find(
               (view) =>
                 view.webContents.session !== session.defaultSession &&
-                view.webContents.session !== chat,
+                !(view.webContents.session.getStoragePath() ?? "")
+                  .replaceAll("\\", "/")
+                  .includes("/lazurio-chat"),
             );
           return (await panel?.webContents.executeJavaScript(
             `(() => { const link = document.getElementById("broken"); if (link === null) return "missing"; link.click(); return "clicked"; })()`,
@@ -371,13 +385,14 @@ describe("unified right panel host (Round 7.2)", () => {
                   .includes("view=unified-topbar"),
             ),
           );
-          const chat = session.fromPartition("persist:lazurio-chat");
           const panel = window?.contentView.children
             .filter((child): child is Electron.WebContentsView => "webContents" in child)
             .find(
               (view) =>
                 view.webContents.session !== session.defaultSession &&
-                view.webContents.session !== chat,
+                !(view.webContents.session.getStoragePath() ?? "")
+                  .replaceAll("\\", "/")
+                  .includes("/lazurio-chat"),
             );
           const panelCookies =
             panel === undefined ? [] : await panel.webContents.session.cookies.get({});
@@ -421,6 +436,7 @@ describe("unified right panel host (Round 7.2)", () => {
         ...env,
         LAZURIO_APP_E2E: "true",
         LAZURIO_APP_E2E_USER_DATA: envUserData,
+        LAZURIO_APP_E2E_AUTH_ISSUER: auth.issuer,
         LAZURIO_APP_NATIVE_CHAT: "true",
         LAZURIO_APP_E2E_REMOTE_URL: OVERVIEW,
         LAZURIO_APP_E2E_NODE: process.execPath,
@@ -463,19 +479,21 @@ describe("unified right panel host (Round 7.2)", () => {
           ),
         );
         if (window === undefined) return "";
-        const chat = session.fromPartition("persist:lazurio-chat");
         const panel = window.contentView.children
           .filter((child): child is Electron.WebContentsView => "webContents" in child)
           .find(
             (view) =>
               view.webContents.session !== session.defaultSession &&
-              view.webContents.session !== chat,
+              !(view.webContents.session.getStoragePath() ?? "")
+                .replaceAll("\\", "/")
+                .includes("/lazurio-chat"),
           );
         return panel !== undefined && !panel.webContents.isLoadingMainFrame()
           ? panel.webContents.getURL()
           : "";
       });
     try {
+      await auth.signIn(envApp);
       const bar = await localPage(envApp, "view=unified-topbar");
       await expect
         .poll(
@@ -516,13 +534,14 @@ describe("unified right panel host (Round 7.2)", () => {
                 .includes("view=unified-topbar"),
           ),
         );
-        const chat = session.fromPartition("persist:lazurio-chat");
         const panel = window?.contentView.children
           .filter((child): child is Electron.WebContentsView => "webContents" in child)
           .find(
             (view) =>
               view.webContents.session !== session.defaultSession &&
-              view.webContents.session !== chat,
+              !(view.webContents.session.getStoragePath() ?? "")
+                .replaceAll("\\", "/")
+                .includes("/lazurio-chat"),
           );
         return (await panel?.webContents.executeJavaScript(
           `(() => { const link = document.getElementById("flaky"); if (link === null) return "missing"; link.click(); return "clicked"; })()`,
@@ -600,7 +619,7 @@ describe("unified right panel host (Round 7.2)", () => {
         hasChat: webContents
           .getAllWebContents()
           .some((wc) =>
-            (wc.session.getStoragePath() ?? "").replaceAll("\\", "/").endsWith("/lazurio-chat"),
+            (wc.session.getStoragePath() ?? "").replaceAll("\\", "/").includes("/lazurio-chat"),
           ),
       }));
       assert.deepStrictEqual(summary, { windows: 1, hasChat: false });

@@ -1,134 +1,63 @@
 // End-to-end (Q23 K1.1): what one Lazurio account leaves in Chat is not there for another account
-// signed in later in the same app profile. Account A searches in Chat's sidebar; after a plain
-// sign-out, account B's Chat neither offers A's search in its history nor reads it from its own
-// storage, also after a restart; A, signed in again, has it back. Synthetic data only: a local
-// fake Lazurio Auth gives each sign-in the subject the test chose, and no Environment is listed.
-// @effect-diagnostics-next-line nodeBuiltinImport:off - A plain HTTP server plays Lazurio Auth.
-import * as NodeHttp from "node:http";
-// @effect-diagnostics-next-line nodeBuiltinImport:off - The test resolves the app on disk.
+// signed in later in the same app profile.
+// 1. Search history isolation on pinned Chat: account A searches in Chat's sidebar; pre-existing
+//    legacy `Partitions/lazurio-chat` stays untouched and closed; after plain sign-out Chat stays
+//    closed; account B's Chat neither reads nor offers A's search, also after a restart; A's
+//    return is recorded separately.
+// 2. Offline cold start, different issuer with the same `sub`, and legacy sealed SessionRecord
+//    without `sub` (closed with flag ON; normal Overview without re-sign-in prompt with flag OFF).
+// @effect-diagnostics-next-line nodeBuiltinImport:off - Checks legacy partition sentinel and sealed session in synthetic userData.
+import * as NodeFS from "node:fs";
+// @effect-diagnostics-next-line nodeBuiltinImport:off - Resolves the app and test files on disk.
 import * as NodePath from "node:path";
 
-import { afterAll, assert, beforeAll, describe, expect, it } from "@effect/vitest";
+import { afterAll, afterEach, assert, beforeAll, describe, expect, it } from "@effect/vitest";
 import { _electron, type ElectronApplication } from "playwright-core";
 
+import { startFakeAuth, type FakeAuthHarness } from "./fake-auth.ts";
 import { localPage } from "./local-page.ts";
 import { removeUserData, temporaryUserData } from "./user-data.ts";
 
 const MARK = "Q23-HOST-A-71F4";
 const HISTORY_KEY = "t3code:thread-search-history:v1";
 
-let auth: NodeHttp.Server;
-let issuer: string;
-let userData: string;
+let authPrimary: FakeAuthHarness;
+let authOtherIssuer: FakeAuthHarness;
 let app: ElectronApplication | undefined;
-let subject = "q23-a";
-let signIns = 0;
-let offered = "";
-const nonces = new Map<string, { readonly nonce: string; readonly subject: string }>();
+const temporaryDirs: Array<string> = [];
 
-const segment = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
-const token = (claims: Record<string, unknown>) =>
-  [segment({ alg: "none", typ: "JWT" }), segment(claims), ""].join(".");
-const times = { iat: 1_600_000_000, exp: 4_102_444_800 };
-
-const readBody = (request: NodeHttp.IncomingMessage): Promise<string> =>
-  new Promise((resolve, reject) => {
-    const chunks: Array<Buffer> = [];
-    request.on("data", (chunk: Buffer) => chunks.push(chunk));
-    request.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
-    request.on("error", reject);
-  });
-
-const json = (response: NodeHttp.ServerResponse, status: number, body: unknown) => {
-  response.writeHead(status, { "content-type": "application/json" });
-  response.end(JSON.stringify(body));
+const newUserData = (): string => {
+  const dir = temporaryUserData();
+  temporaryDirs.push(dir);
+  return dir;
 };
 
-const serveAuth = async (request: NodeHttp.IncomingMessage, response: NodeHttp.ServerResponse) => {
-  const url = new URL(request.url ?? "/", issuer);
-  const path = url.pathname.replace(new URL(issuer).pathname, "");
-  const body = await readBody(request);
-  switch (`${request.method} ${path}`) {
-    case "GET /.well-known/openid-configuration":
-      return json(response, 200, {
-        issuer,
-        authorization_endpoint: `${issuer}/protocol/openid-connect/auth`,
-        token_endpoint: `${issuer}/protocol/openid-connect/token`,
-        revocation_endpoint: `${issuer}/protocol/openid-connect/revoke`,
-      });
-    case "GET /protocol/openid-connect/auth": {
-      signIns += 1;
-      const back = new URL(url.searchParams.get("redirect_uri") ?? "");
-      const code = `code-${signIns}`;
-      nonces.set(code, { nonce: url.searchParams.get("nonce") ?? "", subject });
-      back.searchParams.set("code", code);
-      back.searchParams.set("state", url.searchParams.get("state") ?? "");
-      back.searchParams.set("iss", issuer);
-      response.writeHead(302, { location: back.toString() });
-      response.end();
-      return;
-    }
-    case "POST /protocol/openid-connect/token": {
-      const form = new URLSearchParams(body);
-      const signIn = nonces.get(form.get("code") ?? "");
-      const scope = form.get("scope") ?? "openid lazurio-device-entry lazurio-network-directory";
-      const sub = signIn?.subject ?? subject;
-      return json(response, 200, {
-        ...(form.get("grant_type") === "authorization_code" && signIn !== undefined
-          ? {
-              id_token: token({
-                iss: issuer,
-                aud: "lazurio-app",
-                azp: "lazurio-app",
-                sub,
-                nonce: signIn.nonce,
-                ...times,
-              }),
-            }
-          : {}),
-        access_token: token({
-          iss: issuer,
-          aud: scope.includes(" ") ? "account" : scope,
-          azp: "lazurio-app",
-          sub,
-          scope,
-          ...times,
-        }),
-        token_type: "Bearer",
-        expires_in: 300,
-        refresh_token: `refresh-${signIns}`,
-        scope,
-      });
-    }
-    case "POST /protocol/openid-connect/revoke":
-      response.writeHead(200);
-      response.end();
-      return;
-    // No network and no Environment: the test needs Chat's own page, not a target.
-    case "GET /lazurio-network-directory/networks":
-      return json(response, 503, { error: "network_directory_unavailable" });
-    default:
-      response.writeHead(404);
-      response.end();
-  }
-};
-
-const launch = async () => {
+const launch = async (options: {
+  readonly userData: string;
+  readonly issuer: string;
+  readonly nativeChat?: boolean;
+}) => {
   const env = { ...process.env };
   for (const key of Object.keys(env)) {
     if (key.startsWith("LAZURIO_") || key.startsWith("NODE_") || key === "ELECTRON_RUN_AS_NODE") {
       delete env[key];
     }
   }
+  const nativeChat = options.nativeChat !== false;
+  const args = [
+    NodePath.resolve(import.meta.dirname, ".."),
+    ...(nativeChat ? ["--show-native-chat"] : []),
+    "--lang=en-US",
+  ];
   const running = await _electron.launch({
-    args: [NodePath.resolve(import.meta.dirname, ".."), "--show-native-chat", "--lang=en-US"],
+    args,
     chromiumSandbox: process.env["LAZURIO_APP_E2E_OS_SANDBOX"] === "true",
     env: {
       ...env,
       LAZURIO_APP_E2E: "true",
-      LAZURIO_APP_E2E_USER_DATA: userData,
-      LAZURIO_APP_E2E_AUTH_ISSUER: issuer,
-      LAZURIO_APP_NATIVE_CHAT: "true",
+      LAZURIO_APP_E2E_USER_DATA: options.userData,
+      LAZURIO_APP_E2E_AUTH_ISSUER: options.issuer,
+      ...(nativeChat ? { LAZURIO_APP_NATIVE_CHAT: "true" } : {}),
       LAZURIO_APP_E2E_NODE: process.execPath,
       LAZURIO_APP_E2E_TAILNET_HELPER: NodePath.resolve(
         import.meta.dirname,
@@ -140,54 +69,28 @@ const launch = async () => {
       ),
     },
   });
-  running.process().stdout?.on("data", (chunk: Buffer) => {
-    const text = chunk.toString("utf8");
-    if (text.includes("lazurio-app-e2e sign-in-offered ")) offered = text;
-  });
   app = running;
   return running;
 };
 
 const bar = (running: ElectronApplication) => localPage(running, "view=unified-topbar");
 
-const accountOf = async (running: ElectronApplication) =>
-  (await (await bar(running)).evaluate(() => window.lazurio.status())).account;
-
-// Signs in through the app's own flow, the fake Auth answering for the chosen subject.
-const signIn = async (running: ElectronApplication, who: string) => {
-  subject = who;
-  offered = "";
-  const page = await bar(running);
-  const doing = page.evaluate(() => window.lazurio.signInElsewhere());
-  await expect.poll(() => offered.includes("lazurio-app-e2e sign-in-offered ")).toBe(true);
-  const address = /lazurio-app-e2e sign-in-offered (\S+)/u.exec(offered)?.[1] ?? "";
-  assert.strictEqual(new URL(address).origin, new URL(issuer).origin);
-  // @effect-diagnostics-next-line globalFetch:off - The person's browser, outside the app and Effect.
-  const reply = await fetch(address, { redirect: "manual" });
-  const back = reply.headers.get("location") ?? "";
-  assert.strictEqual(new URL(back).hostname, "127.0.0.1");
-  await page.evaluate((value) => window.lazurio.finishSignInElsewhere(value), back);
-  await doing;
-  await expect.poll(() => accountOf(running)).toBe("signed-in");
-};
-
-const signOut = async (running: ElectronApplication) => {
-  await (await bar(running)).evaluate(() => window.lazurio.signOut());
-  await expect.poll(() => accountOf(running)).toBe("signed-out");
-};
+const statusOf = async (running: ElectronApplication) =>
+  (await bar(running)).evaluate(() => window.lazurio.status());
 
 // Runs in the Chat page the window shows now: the local page outside the default session, its
-// document whatever partition it is in.
+// document whatever verified per-account partition it is in.
 const inChat = (running: ElectronApplication, source: string) =>
   running.evaluate(async ({ BaseWindow, session }, code) => {
     const view = BaseWindow.getAllWindows()
-      .flatMap((window) => window.contentView.children)
+      .flatMap((win) => win.contentView.children)
       .find(
         (child): child is Electron.WebContentsView =>
           "webContents" in child &&
           (child as Electron.WebContentsView).webContents.session !== session.defaultSession &&
-          (child as Electron.WebContentsView).webContents.getURL() ===
-            "lazurio-app://shell/index.html",
+          (child as Electron.WebContentsView).webContents
+            .getURL()
+            .startsWith("lazurio-app://shell/"),
       );
     if (view === undefined || view.webContents.isLoading()) return null;
     if (code === "focus") {
@@ -201,11 +104,23 @@ const chatWhen = async <A>(
   running: ElectronApplication,
   source: string,
   ready: (a: A) => boolean,
-) => {
-  for (;;) {
-    const value = (await inChat(running, source)) as A | null;
-    if (value !== null && ready(value)) return value;
-  }
+): Promise<A> => {
+  let matched: A | undefined;
+  await expect
+    .poll(
+      async () => {
+        const value = (await inChat(running, source)) as A | null;
+        if (value !== null && ready(value)) {
+          matched = value;
+          return true;
+        }
+        return false;
+      },
+      { timeout: 15_000, interval: 100 },
+    )
+    .toBe(true);
+  if (matched === undefined) throw new Error("chatWhen settled without a value");
+  return matched;
 };
 
 const SEARCH = `document.querySelector('[aria-label="Search threads"]')`;
@@ -223,13 +138,14 @@ const search = async (running: ElectronApplication, text: string) => {
   await inChat(running, `(${SEARCH}.focus(), true)`);
   await running.evaluate(async ({ BaseWindow, session }, typed) => {
     const view = BaseWindow.getAllWindows()
-      .flatMap((window) => window.contentView.children)
+      .flatMap((win) => win.contentView.children)
       .find(
         (child): child is Electron.WebContentsView =>
           "webContents" in child &&
           (child as Electron.WebContentsView).webContents.session !== session.defaultSession &&
-          (child as Electron.WebContentsView).webContents.getURL() ===
-            "lazurio-app://shell/index.html",
+          (child as Electron.WebContentsView).webContents
+            .getURL()
+            .startsWith("lazurio-app://shell/"),
       );
     if (view === undefined) throw new Error("no Chat page");
     await view.webContents.insertText(typed);
@@ -241,52 +157,163 @@ const search = async (running: ElectronApplication, text: string) => {
 };
 
 beforeAll(async () => {
-  auth = NodeHttp.createServer((request, response) => {
-    serveAuth(request, response).catch(() => {
-      response.writeHead(500);
-      response.end();
-    });
-  });
-  await new Promise<void>((resolve) => auth.listen(0, "127.0.0.1", resolve));
-  const address = auth.address();
-  if (address === null || typeof address === "string") throw new Error("no port");
-  issuer = `http://127.0.0.1:${address.port}/realms/workspace`;
-  userData = temporaryUserData();
+  authPrimary = await startFakeAuth({ realmPath: "/realms/workspace" });
+  authOtherIssuer = await startFakeAuth({ realmPath: "/realms/other-issuer" });
+});
+
+afterEach(async () => {
+  await app?.close();
+  app = undefined;
+  authPrimary.setRefreshStatus(200);
+  authOtherIssuer.setRefreshStatus(200);
 });
 
 afterAll(async () => {
-  await app?.close();
-  removeUserData(userData);
-  await new Promise<void>((resolve) => auth.close(() => resolve()));
+  for (const dir of temporaryDirs) removeUserData(dir);
+  await authPrimary.close();
+  await authOtherIssuer.close();
 });
 
 describe("Chat's local data and the Lazurio account (Q23 K1.1)", () => {
-  it("keeps account A's search from account B, after a sign-out and after a restart", async () => {
-    let running = await launch();
-    await signIn(running, "q23-a");
+  it("keeps account A's search from account B, keeps Chat closed while signed out, and leaves legacy persist:lazurio-chat untouched", async () => {
+    const userData = newUserData();
+    // Pre-seed a synthetic legacy shared partition sentinel to prove it is never opened or altered.
+    const legacyDir = NodePath.join(userData, "Partitions", "lazurio-chat");
+    const legacySentinel = NodePath.join(legacyDir, "sentinel.txt");
+    NodeFS.mkdirSync(legacyDir, { recursive: true });
+    NodeFS.writeFileSync(legacySentinel, "legacy-untouched", "utf8");
+    const legacyBefore = NodeFS.readdirSync(legacyDir).toSorted();
+
+    let running = await launch({ userData, issuer: authPrimary.issuer });
+    // Before sign-in, no Chat document may be mounted.
+    await expect.poll(async () => (await statusOf(running)).account).toBe("signed-out");
+    assert.isFalse(await authPrimary.hasChatView(running));
+
+    const partitionA = await authPrimary.signIn(running, "q23-a");
+    await authPrimary.waitForChatMounted(running, partitionA);
     await search(running, MARK);
     // A's own Chat keeps and offers it.
     await chatWhen<ReadonlyArray<string>>(running, HISTORY, (queries) => queries.includes(MARK));
     await chatWhen<boolean>(running, RECENT, Boolean);
 
-    await signOut(running);
-    await signIn(running, "q23-b");
-    // B's Chat has its own page; nothing of A's is in its storage or its history menu.
+    // Plain sign-out closes Chat completely.
+    await authPrimary.signOut(running);
+    await expect.poll(() => authPrimary.hasChatView(running)).toBe(false);
+
+    // Account B signs in: B gets its own partition; nothing of A's is in B's storage or UI.
+    const partitionB = await authPrimary.signIn(running, "q23-b");
+    assert.notStrictEqual(partitionB, partitionA);
+    await authPrimary.waitForChatMounted(running, partitionB);
     await chatWhen<boolean>(running, `${SEARCH} !== null`, Boolean);
     assert.notInclude((await inChat(running, HISTORY)) as ReadonlyArray<string>, MARK);
     assert.isFalse((await inChat(running, RECENT)) as boolean);
 
-    // The same after a restart signed in as B.
+    // The same after a restart signed in as B (cold start verifies B live with Auth).
     await running.close();
     app = undefined;
-    running = await launch();
-    await expect.poll(() => accountOf(running)).toBe("signed-in");
+    running = await launch({ userData, issuer: authPrimary.issuer });
+    await expect.poll(async () => (await statusOf(running)).account).toBe("signed-in");
+    await authPrimary.waitForChatMounted(running, partitionB);
     await chatWhen<boolean>(running, `${SEARCH} !== null`, Boolean);
     assert.notInclude((await inChat(running, HISTORY)) as ReadonlyArray<string>, MARK);
+    assert.isFalse((await inChat(running, RECENT)) as boolean);
 
-    // A, signed in again, has its own search back.
-    await signOut(running);
-    await signIn(running, "q23-a");
+    // Legacy shared partition directory was never opened, copied, migrated, or deleted.
+    assert.strictEqual(NodeFS.readFileSync(legacySentinel, "utf8"), "legacy-untouched");
+    assert.deepStrictEqual(NodeFS.readdirSync(legacyDir).toSorted(), legacyBefore);
+
+    // Return to A (recorded separately from A/B isolation).
+    await authPrimary.signOut(running);
+    await expect.poll(() => authPrimary.hasChatView(running)).toBe(false);
+    await authPrimary.signIn(running, "q23-a");
+    await authPrimary.waitForChatMounted(running, partitionA);
     await chatWhen<ReadonlyArray<string>>(running, HISTORY, (queries) => queries.includes(MARK));
+  });
+
+  it("keeps Chat closed on offline cold start, isolates same sub across different issuers, and keeps legacy sessions without sub inert", async () => {
+    const userData = newUserData();
+
+    // 1. Sign in as `same-sub` under authPrimary and save search history.
+    let running = await launch({ userData, issuer: authPrimary.issuer });
+    const partitionIssuer1 = await authPrimary.signIn(running, "same-sub");
+    await authPrimary.waitForChatMounted(running, partitionIssuer1);
+    await search(running, MARK);
+    await chatWhen<ReadonlyArray<string>>(running, HISTORY, (queries) => queries.includes(MARK));
+    await running.close();
+    app = undefined;
+
+    // 2. Cold start offline (Auth returns 503 on refresh): Chat must stay closed.
+    authPrimary.setRefreshStatus(503);
+    running = await launch({ userData, issuer: authPrimary.issuer });
+    await expect.poll(async () => (await statusOf(running)).account).toBe("signed-in");
+    assert.isFalse(await authPrimary.hasChatView(running));
+    await running.close();
+    app = undefined;
+    authPrimary.setRefreshStatus(200);
+
+    // 3. Same `sub` under a different issuer opens a distinct partition with zero data from issuer 1.
+    const partitionIssuer2 = authOtherIssuer.partitionFor("same-sub");
+    assert.notStrictEqual(partitionIssuer2, partitionIssuer1);
+    running = await launch({ userData, issuer: authOtherIssuer.issuer });
+    assert.isFalse(await authOtherIssuer.hasChatView(running));
+    await authOtherIssuer.signIn(running, "same-sub");
+    await authOtherIssuer.waitForChatMounted(running, partitionIssuer2);
+    await chatWhen<boolean>(running, `${SEARCH} !== null`, Boolean);
+    assert.notInclude((await inChat(running, HISTORY)) as ReadonlyArray<string>, MARK);
+    await running.close();
+    app = undefined;
+
+    // 4. Legacy sealed SessionRecord without `sub`: stays closed with Native Chat ON, and leaves
+    //    Overview signed-in without a re-sign-in prompt when Native Chat is OFF.
+    const legacyUserData = newUserData();
+    running = await launch({ userData: legacyUserData, issuer: authPrimary.issuer });
+    await authPrimary.signIn(running, "legacy-person");
+    // Strip `sub` from sealed SessionRecord using Electron's own safeStorage in the app process.
+    const sessionPath = NodePath.join(legacyUserData, "auth", "session.sealed");
+    await running.evaluate(({ safeStorage }, filePath) => {
+      const fs = process.getBuiltinModule("node:fs") as typeof NodeFS;
+      const decoded = JSON.parse(safeStorage.decryptString(fs.readFileSync(filePath))) as Record<
+        string,
+        unknown
+      >;
+      delete decoded["sub"];
+      fs.writeFileSync(filePath, safeStorage.encryptString(JSON.stringify(decoded)), {
+        mode: 0o600,
+      });
+    }, sessionPath);
+    await running.close();
+    app = undefined;
+
+    // Remove any Partitions dir created during sign-in so we can prove legacy restart creates none.
+    const partitionsDir = NodePath.join(legacyUserData, "Partitions");
+    NodeFS.rmSync(partitionsDir, { recursive: true, force: true });
+
+    // With LAZURIO_APP_NATIVE_CHAT=true: Chat stays closed and opens zero Chat partitions.
+    running = await launch({
+      userData: legacyUserData,
+      issuer: authPrimary.issuer,
+      nativeChat: true,
+    });
+    await expect.poll(async () => (await statusOf(running)).account).toBe("signed-in");
+    assert.isFalse(await authPrimary.hasChatView(running));
+    const entriesAfterLegacyOn = NodeFS.existsSync(partitionsDir)
+      ? NodeFS.readdirSync(partitionsDir)
+      : [];
+    assert.deepStrictEqual(
+      entriesAfterLegacyOn.filter((name) => name.startsWith("lazurio-chat")),
+      [],
+    );
+    await running.close();
+    app = undefined;
+
+    // With LAZURIO_APP_NATIVE_CHAT OFF: legacy session stays signed-in without re-sign-in prompt.
+    running = await launch({
+      userData: legacyUserData,
+      issuer: authPrimary.issuer,
+      nativeChat: false,
+    });
+    const statusOff = await statusOf(running);
+    assert.strictEqual(statusOff.account, "signed-in");
+    assert.isFalse(await authPrimary.hasChatView(running));
   });
 });

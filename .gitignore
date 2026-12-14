@@ -16,3 +16,5 @@ helpers/tailnet/bin/
 helpers/tailnet/resource_windows_amd64.syso
 .DS_Store
 apps/desktop/trial/out/
+# Local-only macOS Beta icon asset; never commit private Beta icons to this public repository.
+apps/desktop/build/beta/icon.*

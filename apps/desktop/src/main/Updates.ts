@@ -49,6 +49,15 @@ class UpdateChannelBusy extends Schema.TaggedError<UpdateChannelBusy>()("UpdateC
   }
 }
 
+class UpdateChannelLocked extends Schema.TaggedError<UpdateChannelLocked>()(
+  "UpdateChannelLocked",
+  {},
+) {
+  override get message(): string {
+    return "the update channel is fixed for this build";
+  }
+}
+
 // The Device helper did not confirm, after the helpers stopped, that no tool can still run
 // (docs/adr/0006, point 7): nothing installs and the helpers start again.
 class DeviceNotStopped extends Schema.TaggedError<DeviceNotStopped>()("DeviceNotStopped", {}) {
@@ -105,6 +114,10 @@ export interface UpdatesOptions {
   // Whether a channel has a release, asked after a failed check: Some(false) only when its feed
   // confirms none (ReleaseFeed.channelHasRelease), none when that is not known.
   readonly channelHasRelease?: (channel: UpdateChannel) => Effect.Effect<Option.Option<boolean>>;
+  // Locks the build against switching update channels: ignores updates.json overrides and refuses setChannel.
+  readonly channelLocked?: boolean;
+  // Keeps self-updates completely inactive with zero updater calls even when signed (e.g. K1 Beta).
+  readonly disabled?: boolean;
 }
 
 export interface Updates {
@@ -113,7 +126,7 @@ export interface Updates {
   readonly check: Effect.Effect<void>;
   readonly setChannel: (
     channel: UpdateChannel,
-  ) => Effect.Effect<void, UpdateSettingsError | UpdateChannelBusy>;
+  ) => Effect.Effect<void, UpdateSettingsError | UpdateChannelBusy | UpdateChannelLocked>;
   // The window's Restart: installs a downloaded update and starts the new version, `true` when the
   // app quits to install it, `false` when there is none or the install failed.
   readonly install: Effect.Effect<boolean>;
@@ -203,13 +216,16 @@ export const make = Effect.fn("Updates.make")(function* (options: UpdatesOptions
   const updater = yield* ElectronUpdater;
   const fileSystem = yield* FileSystem.FileSystem;
   const activity = yield* DeviceActivity;
-  const settings = settingsFrom(
-    yield* fileSystem.readFileString(options.settingsPath).pipe(Effect.option),
-    options.appVersion,
-  );
+  const settings = options.channelLocked
+    ? { channel: "latest" as const }
+    : settingsFrom(
+        yield* fileSystem.readFileString(options.settingsPath).pipe(Effect.option),
+        options.appVersion,
+      );
   const off: Option.Option<UpdatesOffReason> = options.packaged
     ? options.unsupported
     : Option.some("unpackaged");
+  const inactive = Option.isSome(off) || options.disabled === true;
   // The update a quit could not install. A start that already runs it, or a newer build, forgets it.
   const notInstalledPath = options.notInstalledPath;
   let memory =
@@ -232,7 +248,8 @@ export const make = Effect.fn("Updates.make")(function* (options: UpdatesOptions
     channel: settings.channel,
     ...(options.installAtStart === undefined ? {} : { installsAtStart: true as const }),
     state: Option.match(off, {
-      onNone: (): UpdateState => ({ phase: "idle" }),
+      onNone: (): UpdateState =>
+        options.disabled === true ? { phase: "no-release" } : { phase: "idle" },
       onSome: (reason): UpdateState => ({ phase: "off", reason }),
     }),
     ...Option.match(memory, {
@@ -292,6 +309,7 @@ export const make = Effect.fn("Updates.make")(function* (options: UpdatesOptions
     });
 
   const check = Effect.suspend(() => {
+    if (inactive) return Effect.void;
     const phase = latest.state.phase;
     // A ready update stays ready while the app looks for a newer one, which replaces it; a failed
     // look leaves it as it is.
@@ -517,6 +535,7 @@ export const make = Effect.fn("Updates.make")(function* (options: UpdatesOptions
   }
 
   const setChannel = Effect.fn("Updates.setChannel")(function* (channel: UpdateChannel) {
+    if (options.channelLocked) return yield* new UpdateChannelLocked();
     // The whole change takes its turn with starting an install (transitions).
     const changed = yield* Semaphore.withPermit(
       transitions,
@@ -549,7 +568,7 @@ export const make = Effect.fn("Updates.make")(function* (options: UpdatesOptions
     if (changed) yield* check;
   });
 
-  if (Option.isNone(off)) {
+  if (!inactive) {
     const services = yield* Effect.context<never>();
     const run = (effect: Effect.Effect<void>) => {
       Effect.runForkWith(services)(effect);

@@ -27,14 +27,14 @@ export const installedBundle = (executable: string, home: string): Option.Option
 };
 
 // The agent: at the sign-in, open the bundle in the background with `--hidden`.
-export const launchAgent = (bundle: string): string =>
+export const launchAgent = (bundle: string, label: string = LABEL): string =>
   [
     '<?xml version="1.0" encoding="UTF-8"?>',
     '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
     '<plist version="1.0">',
     "<dict>",
     "  <key>Label</key>",
-    `  <string>${LABEL}</string>`,
+    `  <string>${escapeXml(label)}</string>`,
     "  <key>ProgramArguments</key>",
     "  <array>",
     "    <string>/usr/bin/open</string>",
@@ -55,8 +55,13 @@ export const launchAgent = (bundle: string): string =>
 
 // `ensure`, and when the agent cannot be written, `tell` says so to the person: the app would not
 // start at the sign-in, so the switches they left on would not go on again by themselves.
-export const ensureOrTell = (home: string, bundle: string, tell: Effect.Effect<void>) =>
-  ensure(home, bundle).pipe(
+export const ensureOrTell = (
+  home: string,
+  bundle: string,
+  tell: Effect.Effect<void>,
+  label: string = LABEL,
+) =>
+  ensure(home, bundle, label).pipe(
     Effect.asVoid,
     Effect.catch((error) =>
       Effect.logWarning("the start at the sign-in to the Mac could not be set", {
@@ -66,12 +71,16 @@ export const ensureOrTell = (home: string, bundle: string, tell: Effect.Effect<v
   );
 
 // Writes the agent for `bundle` when it is missing or names another place; changes nothing else.
-export const ensure = Effect.fn("MacLoginItem.ensure")(function* (home: string, bundle: string) {
+export const ensure = Effect.fn("MacLoginItem.ensure")(function* (
+  home: string,
+  bundle: string,
+  label: string = LABEL,
+) {
   const fileSystem = yield* FileSystem.FileSystem;
   const paths = yield* Path.Path;
   const directory = paths.join(home, "Library", "LaunchAgents");
-  const file = paths.join(directory, `${LABEL}.plist`);
-  const wanted = launchAgent(bundle);
+  const file = paths.join(directory, `${label}.plist`);
+  const wanted = launchAgent(bundle, label);
   const present = yield* fileSystem.readFileString(file).pipe(Effect.option);
   if (Option.isSome(present) && present.value === wanted) return false;
   yield* fileSystem.makeDirectory(directory, { recursive: true });

@@ -41,12 +41,12 @@ export interface NavigationObserver {
 
 // The system could not open the address (on Windows, for example, an account with no application
 // for links): the person gets the address to copy instead of nothing happening.
-export const browserFailed = (url: string) => {
+export const browserFailed = (url: string, title: string = APP_NAME) => {
   const text = messages[localeOf(Electron.app.getLocale())].browser;
   void Electron.dialog
     .showMessageBox({
       type: "warning",
-      title: APP_NAME,
+      title,
       message: text.failed,
       detail: url,
       buttons: [text.copy, text.close],
@@ -58,12 +58,14 @@ export const browserFailed = (url: string) => {
     });
 };
 
-export const electronObserver: NavigationObserver = {
+export const makeElectronObserver = (title: string = APP_NAME): NavigationObserver => ({
   openExternally: (url) => {
-    Electron.shell.openExternal(url).catch(() => browserFailed(url));
+    Electron.shell.openExternal(url).catch(() => browserFailed(url, title));
   },
   refused: () => {},
-};
+});
+
+export const electronObserver: NavigationObserver = makeElectronObserver();
 
 // What each view the app created is for, the page it shows and its navigation under way
 // (Navigation.step). A web contents the app did not register loads nothing.

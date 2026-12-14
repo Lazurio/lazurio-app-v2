@@ -72,4 +72,26 @@ describe("the start at the sign-in to the Mac", () => {
       assert.deepStrictEqual(told, ["told"]);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
+
+  it.effect(
+    "keeps a separate LaunchAgent plist for a custom label without touching the default",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const home = yield* fileSystem.makeTempDirectoryScoped();
+        const betaLabel = "io.lazurio.app.beta.login";
+        const alphaFile = path.join(home, "Library", "LaunchAgents", `${LABEL}.plist`);
+        const betaFile = path.join(home, "Library", "LaunchAgents", `${betaLabel}.plist`);
+        yield* ensure(home, "/Applications/Lazurio App.app");
+        const alphaBefore = yield* fileSystem.readFileString(alphaFile);
+        assert.isTrue(yield* ensure(home, "/Applications/Lazurio App Beta.app", betaLabel));
+        assert.strictEqual(yield* fileSystem.readFileString(alphaFile), alphaBefore);
+        assert.strictEqual(
+          yield* fileSystem.readFileString(betaFile),
+          launchAgent("/Applications/Lazurio App Beta.app", betaLabel),
+        );
+        assert.include(yield* fileSystem.readFileString(betaFile), `<string>${betaLabel}</string>`);
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
 });

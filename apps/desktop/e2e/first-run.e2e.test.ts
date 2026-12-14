@@ -220,7 +220,7 @@ const authorize = async (address: string) => {
 const browserReturn = (back: string, rejected: boolean) =>
   rejected ? browser(back, "denied callback", 400) : browser(back, "success callback", 200);
 
-const submitReturn = async (page: Page, back: string) => {
+const fillReturn = async (page: Page, back: string) => {
   const field = page.getByRole("textbox", { name: /Address/iu });
   // Playwright's fill diagnostics can otherwise include the full return address.
   await field.fill(back).catch(() => {
@@ -228,6 +228,11 @@ const submitReturn = async (page: Page, back: string) => {
   });
   assert.isNull(await field.getAttribute("aria-describedby"));
   assert.strictEqual(await page.getByRole("alert").count(), 0);
+  return field;
+};
+
+const submitReturn = async (page: Page, back: string) => {
+  const field = await fillReturn(page, back);
   await field.press("Enter");
 };
 
@@ -252,6 +257,37 @@ const signedInPanel = async (page: Page) => {
       page.evaluate(async () => (await window.lazurio.status()).account),
     ),
     "signed-in",
+  );
+};
+
+const doubleSubmit = async (app: ElectronApplication, output: SignInOutput) => {
+  const page = await sample(app, "en");
+  await page.getByRole("button", { name: "Copy sign-in link" }).click();
+  const address = await output.nextAddress("sign-in-offered", 1);
+  await page.getByRole("status").filter({ hasText: "Link copied" }).waitFor();
+  await fillReturn(page, await authorize(address));
+  await page.evaluate(() => {
+    const form = document.querySelector(".first-run form");
+    if (!(form instanceof HTMLFormElement)) throw new Error("Missing return form");
+    // The error can disappear along with the card before the next Playwright call.
+    new MutationObserver((records) => {
+      for (const record of records) {
+        for (const node of record.addedNodes) {
+          if (node instanceof Element && node.matches('[role="alert"]'))
+            document.body.dataset["returnAlert"] = "true";
+        }
+      }
+    }).observe(form, { childList: true });
+    form.requestSubmit();
+    form.requestSubmit();
+  });
+  await signedInPanel(page);
+  assert.deepStrictEqual(
+    await page.evaluate(() => ({
+      calls: Number(document.body.dataset["finishes"]),
+      alert: document.body.dataset["returnAlert"] === "true",
+    })),
+    { calls: 1, alert: false },
   );
 };
 
@@ -317,16 +353,21 @@ const journey = async (app: ElectronApplication, output: SignInOutput, elsewhere
     const original = await field.evaluateHandle((el) => el);
     assert.strictEqual(await field.getAttribute("inputmode"), "url");
     await capture(page, "en-focused", 390);
-    await field.fill("invalid");
-    await field.press("Enter");
-    await page.getByRole("alert").waitFor();
-    // React commits the alert before its effect can restore focus after the disabled state.
-    // Wait for the same input without moving focus or accepting a replacement field.
-    await page.waitForFunction(
-      (input) => input.matches(':enabled[aria-invalid="true"]') && document.activeElement === input,
-      original,
-    );
-    assert.isTrue(await field.evaluate((el) => el === document.activeElement));
+    for (const submit of ["click", "keyboard"]) {
+      await fillReturn(page, `invalid-${submit}`);
+      if (submit === "click")
+        await page.getByRole("button", { name: "Finish the sign-in" }).click();
+      else await field.press("Enter");
+      await page.getByRole("alert").waitFor();
+      // React commits the alert before its effect can restore focus after the disabled state.
+      // Wait for the same input without moving focus or accepting a replacement field.
+      await page.waitForFunction(
+        (input) =>
+          input.matches(':enabled[aria-invalid="true"]') && document.activeElement === input,
+        original,
+      );
+      assert.isTrue(await field.evaluate((el) => el === document.activeElement));
+    }
     await original.dispose();
     assert.strictEqual(await field.getAttribute("aria-invalid"), "true");
     const errorId = await page.getByRole("alert").getAttribute("id");
@@ -506,6 +547,8 @@ describe("First run in a test window", () => {
   it("keeps the normal start unchanged with Native Chat", () => withApp(true, ordinaryStart));
   it("signs in once in the system browser and recovers after denial", () =>
     withApp(true, (app, output) => journey(app, output, false), true));
+  it("submits a valid return twice in one task without a second call or a false alert", () =>
+    withApp(true, doubleSubmit, true));
   it("copies the other browser's link and accepts only its own return", () =>
     withApp(true, (app, output) => journey(app, output, true), true));
 });

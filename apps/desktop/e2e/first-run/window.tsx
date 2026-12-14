@@ -17,6 +17,7 @@ document.documentElement.lang = locale;
 
 // Count at the renderer boundary, before AuthClient could mask a double start.
 let attempts = 0;
+let finishes = 0;
 const counted = (start: () => Promise<void>) => async () => {
   document.body.dataset["attempts"] = String(++attempts);
   // In the paired-click test only, isolate the card's guard from IPC timing.
@@ -56,7 +57,10 @@ const actions = {
     }
     await bridge.copySignIn();
   },
-  finishSignInElsewhere: bridge.finishSignInElsewhere,
+  finishSignInElsewhere: (address: string) => {
+    document.body.dataset["finishes"] = String(++finishes);
+    return bridge.finishSignInElsewhere(address);
+  },
 };
 
 const root = document.getElementById("root");

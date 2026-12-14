@@ -120,6 +120,7 @@ function OtherBrowser({ locale, actions }: Props) {
   const [address, setAddress] = useState("");
   const [finish, setFinish] = useState<"idle" | "pending" | "wrong">("idle");
   const field = useRef<HTMLInputElement>(null);
+  const finishing = useRef(false);
   const errorId = useId();
   const started = useRef(false);
   const copyLink = useCallback(() => {
@@ -151,9 +152,14 @@ function OtherBrowser({ locale, actions }: Props) {
       <form
         onSubmit={(event) => {
           event.preventDefault();
-          if (!address.trim() || finish === "pending") return;
+          if (!address.trim() || finishing.current) return;
+          // Claim the return before React disables the form. Success replaces the card.
+          finishing.current = true;
           setFinish("pending");
-          void actions.finishSignInElsewhere(address).catch(() => setFinish("wrong"));
+          void actions.finishSignInElsewhere(address).catch(() => {
+            finishing.current = false;
+            setFinish("wrong");
+          });
         }}
       >
         <label>

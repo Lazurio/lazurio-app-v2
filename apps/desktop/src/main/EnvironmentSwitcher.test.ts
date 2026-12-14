@@ -2,6 +2,8 @@ import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
+import { indexed, movesTo } from "../ui/switcherRows.ts";
+
 import * as Switcher from "./EnvironmentSwitcher.ts";
 
 const environment = (
@@ -255,6 +257,102 @@ it.effect(
 describe("confirming the row targeted by the last switcher gesture", () => {
   const demo = (letters: string) =>
     [...letters].map((id) => environment(id, id, "work", "own", "Demo"));
+
+  it.effect.each([
+    { target: "B", before: 0, after: "ACD" },
+    { target: "C", before: 1, after: "ABD" },
+    { target: "C", before: 2, after: "ABD" },
+    { target: "D", before: 0, after: "0ABCD" },
+  ])(
+    "rejects a click on $target when the rows change after $before moves",
+    ({ target, before, after }) =>
+      Effect.gen(function* () {
+        let rows = demo("ABCD");
+        const switcher = yield* Switcher.make(() => rows);
+        yield* switcher.toggle;
+        const view = yield* switcher.view;
+        const clicked = indexed(view.sections)
+          .flatMap((section) => section.rows)
+          .find(({ row }) => row.name === target);
+        if (!clicked) return assert.fail("missing original row");
+        const moves = movesTo(view.cursor, clicked.index);
+        for (const [step, by] of moves.entries()) {
+          if (step === before) rows = demo(after);
+          yield* switcher.move(by);
+        }
+        if (before === moves.length) rows = demo(after);
+        const choice = yield* switcher.choose;
+        assert.deepStrictEqual(
+          [choice, yield* switcher.panelEnvironment],
+          [Option.none(), Option.none()],
+        );
+        assert.deepStrictEqual((yield* switcher.state).recent, []);
+        assert.isTrue(Option.isNone(yield* switcher.choose));
+        yield* switcher.close;
+        yield* switcher.toggle;
+        const fresh = yield* switcher.view;
+        for (const by of movesTo(fresh.cursor, 1)) yield* switcher.move(by);
+        assert.deepStrictEqual(yield* switcher.choose, Option.some(after[1]));
+      }),
+  );
+
+  it.effect("keeps a changed click invalid even when the original rows return before Enter", () =>
+    Effect.gen(function* () {
+      let rows = demo("ABCD");
+      const switcher = yield* Switcher.make(() => rows);
+      yield* switcher.toggle;
+      const view = yield* switcher.view;
+      rows = demo("ACD");
+      for (const by of movesTo(view.cursor, 2)) {
+        yield* switcher.move(by);
+        rows = demo("ABCD");
+      }
+      assert.isTrue(Option.isNone(yield* switcher.choose));
+      assert.isTrue(Option.isNone(yield* switcher.panelEnvironment));
+    }),
+  );
+
+  it.effect("a refresh with the same labels and a different ID invalidates a click", () =>
+    Effect.gen(function* () {
+      let rows = demo("ABCD");
+      const switcher = yield* Switcher.make(() => rows);
+      yield* switcher.toggle;
+      const view = yield* switcher.view;
+      rows = demo("ABCD");
+      rows[1] = environment("other", "B", "work", "own", "Demo");
+      assert.deepStrictEqual(yield* switcher.view, view);
+      rows = demo("ABCD");
+      for (const by of movesTo(view.cursor, 1)) yield* switcher.move(by);
+      assert.isTrue(Option.isNone(yield* switcher.choose));
+      assert.isTrue(Option.isNone(yield* switcher.panelEnvironment));
+    }),
+  );
+
+  it.effect("accepts a click across equivalent reads and ignores Enter on a closed dialog", () =>
+    Effect.gen(function* () {
+      let rows = demo("ABCD");
+      let changes = 0;
+      const switcher = yield* Switcher.make(
+        () => rows,
+        () => {
+          changes += 1;
+        },
+      );
+      yield* switcher.toggle;
+      const view = yield* switcher.view;
+      for (const by of movesTo(view.cursor, 2)) {
+        rows = demo("DCBA"); // Same displayed order after sorting.
+        yield* switcher.move(by);
+      }
+      assert.deepStrictEqual(yield* switcher.choose, Option.some("C"));
+      assert.isTrue(Option.isNone(yield* switcher.choose));
+      assert.deepStrictEqual(yield* switcher.panelEnvironment, Option.some("C"));
+      assert.strictEqual(changes, 1);
+      rows = demo("ABD");
+      assert.isTrue(Option.isNone(yield* switcher.choose));
+      assert.isTrue(Option.isNone(yield* switcher.panelEnvironment));
+    }),
+  );
 
   it.effect.each([
     { change: "remove B", moves: 1, after: "AC", target: "B" },

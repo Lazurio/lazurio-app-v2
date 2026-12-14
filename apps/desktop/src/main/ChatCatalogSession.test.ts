@@ -4,6 +4,8 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 
+import { movesTo } from "../ui/switcherRows.ts";
+
 import { make, panelPage } from "./ChatCatalogSession.ts";
 import * as EnvironmentSwitcher from "./EnvironmentSwitcher.ts";
 import { makePanelOpenings } from "./PanelRequests.ts";
@@ -264,6 +266,32 @@ describe("the panel follows its advertised target across catalog reads", () => {
       assert.strictEqual(panel.shown(), origin + "/");
       assert.strictEqual(panel.pages.length, 1);
       assert.strictEqual(panel.answers.length, 0);
+    }),
+  );
+
+  it.effect("a stale mouse click cannot replace a visible panel or reopen a removed one", () =>
+    Effect.gen(function* () {
+      const panel = yield* panelTest;
+      yield* panel.catalog.read(Effect.succeed([work, next, third]));
+      panel.openings.toggle();
+      yield* Effect.flatten(panel.prepare);
+      yield* panel.switcher.toggle;
+      const view = yield* panel.switcher.view;
+      assert.strictEqual(view.sections[0]?.rows[1]?.name, "B");
+      const moves = movesTo(view.cursor, 1);
+      yield* panel.catalog.read(Effect.succeed([work, third]));
+      for (const by of moves) yield* panel.switcher.move(by);
+      const result = yield* panel.switcher.choose;
+      assert.strictEqual(panel.answers.length, 0);
+      assert.isTrue(Option.isNone(result));
+      assert.isTrue(Option.isNone(yield* panel.switcher.choose));
+      assert.strictEqual(panel.shown(), origin + "/");
+      yield* panel.catalog.read(Effect.succeed([third]));
+      assert.isUndefined(panel.shown());
+      assert.isTrue(Option.isNone(yield* panel.switcher.choose));
+      assert.isTrue(Option.isNone(yield* panel.switcher.panelEnvironment));
+      assert.strictEqual(panel.answers.length, 0);
+      assert.deepStrictEqual(panel.pages, [origin + "/"]);
     }),
   );
 

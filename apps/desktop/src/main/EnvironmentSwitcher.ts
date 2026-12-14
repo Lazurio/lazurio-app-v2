@@ -32,8 +32,10 @@ export interface SwitcherState {
   // The Environments chosen last, the latest first.
   readonly recent: ReadonlyArray<string>;
   readonly dialog: Dialog;
-  // Only a gesture can target a row. A catalog refresh can move the cursor underneath it.
-  readonly cursorId?: string | undefined;
+  // A click can span several moves and one confirmation. All must refer to the same rows.
+  readonly selection?:
+    | { readonly ids: ReadonlyArray<string>; readonly canChoose: boolean }
+    | undefined;
 }
 
 type SectionTitle =
@@ -186,8 +188,15 @@ export const withCatalog = (
     recent: state.recent.filter((id) => known.has(id)),
   };
   if (kept.dialog._tag !== "Open") return kept;
-  const last = Math.max(0, rowsOf(environments, kept).length - 1);
-  return { ...kept, dialog: { ...kept.dialog, cursor: Math.min(kept.dialog.cursor, last) } };
+  const rows = rowsOf(environments, kept);
+  const last = Math.max(0, rows.length - 1);
+  const dialog = { ...kept.dialog, cursor: Math.min(kept.dialog.cursor, last) };
+  const ids = kept.selection?.ids;
+  if (ids && (ids.length !== rows.length || rows.some((row, i) => row.environmentId !== ids[i]))) {
+    // Once invalidated, further moves in this click cannot establish a new target.
+    return { ...kept, dialog, selection: undefined };
+  }
+  return { ...kept, dialog };
 };
 
 // The Environment of the right panel and the 0248 frame: the one chosen, else the catalog's first.
@@ -271,36 +280,47 @@ export const make = Effect.fn("EnvironmentSwitcher.make")(function* (
       const catalog = environments();
       return f(catalog, withCatalog(catalog, now));
     }).pipe(Effect.tap(() => changed));
-  const point = (
+  const captureRows = (
     catalog: ReadonlyArray<SwitcherEnvironment>,
     next: SwitcherState,
+    canChoose = true,
   ): SwitcherState => ({
     ...next,
-    cursorId:
+    selection:
       next.dialog._tag === "Open"
-        ? rowsOf(catalog, next)[next.dialog.cursor]?.environmentId
+        ? { ids: rowsOf(catalog, next).map((row) => row.environmentId), canChoose }
         : undefined,
+  });
+  // A refresh observed between commands must still count if the old order later returns.
+  const snapshot = Ref.modify(state, (now) => {
+    const catalog = environments();
+    const next = withCatalog(catalog, now);
+    return [{ catalog, next }, next] as const;
   });
   const switcher: EnvironmentSwitcher = {
     toggle: step((catalog, now) => {
-      const next = point(catalog, toggled(now));
+      const next = captureRows(catalog, toggled(now));
       return [next.dialog._tag, next] as const;
     }),
-    close: step((_catalog, now) => [undefined, closed(now)] as const),
+    close: step((_catalog, now) => [undefined, { ...closed(now), selection: undefined }] as const),
     reset: Ref.set(state, initial).pipe(Effect.andThen(changed)),
     type: (query) =>
-      step((catalog, now) => [undefined, point(catalog, typed(now, query))] as const),
+      step((catalog, now) => [undefined, captureRows(catalog, typed(now, query))] as const),
     move: (by) =>
-      step((catalog, now) => [undefined, point(catalog, moved(catalog, now, by))] as const),
+      step((catalog, now) => {
+        const next = moved(catalog, now, by);
+        if (now.selection?.canChoose === false)
+          return [undefined, captureRows(catalog, next)] as const;
+        return [undefined, next] as const;
+      }),
     choose: step((catalog, now) => {
-      const { state: next, environmentId } = chosen(catalog, now);
-      if (now.dialog._tag === "Open" && now.cursorId !== Option.getOrUndefined(environmentId)) {
-        // Keep the existing panel and wait for a fresh gesture, even if the old row returns.
-        return [
-          { environmentId: Option.none<string>(), different: false },
-          { ...now, cursorId: undefined, defaultUsed: true },
-        ] as const;
+      const refused = { environmentId: Option.none<string>(), different: false };
+      if (now.dialog._tag === "Closed") return [refused, now] as const;
+      if (!now.selection?.canChoose) {
+        // Consume the stale confirmation. Keep the panel and require a new gesture.
+        return [refused, captureRows(catalog, { ...now, defaultUsed: true }, false)] as const;
       }
+      const { state: next, environmentId } = chosen(catalog, now);
       const different = Option.getOrNull(now.current) !== Option.getOrNull(environmentId);
       return [
         { environmentId, different },
@@ -312,17 +332,16 @@ export const make = Effect.fn("EnvironmentSwitcher.make")(function* (
         return environmentId;
       }),
     ),
-    panelEnvironment: Ref.modify(state, (now) => {
+    panelEnvironment: Ref.modify(state, (previous) => {
+      const catalog = environments();
+      const now = withCatalog(catalog, previous);
       if (now.defaultUsed) return [now.current, now] as const;
-      const current = Option.map(shownOf(environments(), now), (row) => row.environmentId);
+      const current = Option.map(shownOf(catalog, now), (row) => row.environmentId);
       if (Option.isNone(current)) return [current, now] as const;
       return [current, { ...now, current, defaultUsed: true }] as const;
     }),
-    state: Effect.map(Ref.get(state), (now) => withCatalog(environments(), now)),
-    view: Effect.map(Ref.get(state), (now) => {
-      const catalog = environments();
-      return switcherViewOf(catalog, withCatalog(catalog, now));
-    }),
+    state: Effect.map(snapshot, ({ next }) => next),
+    view: Effect.map(snapshot, ({ catalog, next }) => switcherViewOf(catalog, next)),
     onChange: (listener) => {
       listeners.add(listener);
       return () => {

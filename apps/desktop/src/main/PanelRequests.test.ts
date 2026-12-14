@@ -74,15 +74,21 @@ const heldPanel = () => {
   const asked: Array<{
     readonly environment: string;
     readonly answer: () => Promise<void>;
+    readonly refuse: () => Promise<void>;
   }> = [];
   const showings: Array<string> = [];
+  const failures: Array<unknown> = [];
   const openings = makePanelOpenings<string>({
     shown: () => shown !== undefined,
     page: () => {
       const environment = chosen;
-      const { promise, resolve } = Promise.withResolvers<Option.Option<string>>();
+      const { promise, resolve, reject } = Promise.withResolvers<Option.Option<string>>();
       asked.push({
         environment,
+        refuse: async () => {
+          reject(new Error("previous account detail"));
+          await promise.catch(() => undefined);
+        },
         // Answers, then lets the panel's own reaction to the answer run first.
         answer: async () => {
           resolve(Option.some(environment));
@@ -99,7 +105,7 @@ const heldPanel = () => {
     close: () => {
       shown = undefined;
     },
-    failed: () => undefined,
+    failed: (cause) => failures.push(cause),
   });
   return {
     openings,
@@ -110,6 +116,7 @@ const heldPanel = () => {
     asked: (environment: string) => asked.find((each) => each.environment === environment),
     shown: () => shown,
     showings,
+    failures,
   };
 };
 
@@ -178,4 +185,33 @@ describe("the right panel when another Environment is chosen while it opens", ()
     await secondAnswer;
     assert.strictEqual(shown, "env-a");
   });
+});
+
+it.each(["pending", "shown"])(
+  "discards the %s panel at sign-out without opening another",
+  async (phase) => {
+    const panel = heldPanel();
+    panel.openings.toggle();
+    const first = panel.asked("A");
+    assert.isDefined(first);
+    if (phase === "shown") await first?.answer();
+    panel.openings.clear();
+    panel.choose("B");
+    if (phase === "pending") await first?.answer();
+    assert.isUndefined(panel.shown());
+    assert.isUndefined(panel.asked("B"));
+    assert.deepStrictEqual(panel.showings, phase === "shown" ? ["A"] : []);
+  },
+);
+
+it("ignores an old rejection after clearing while the next account opens its panel", async () => {
+  const panel = heldPanel();
+  panel.openings.toggle();
+  panel.openings.clear();
+  panel.choose("B");
+  panel.openings.toggle();
+  await panel.asked("A")?.refuse();
+  await panel.asked("B")?.answer();
+  assert.strictEqual(panel.shown(), "B");
+  assert.deepStrictEqual(panel.failures, []);
 });

@@ -100,7 +100,7 @@ describe("Lazurio App GEN4 while an agent holds the computer", () => {
   };
 
   it("keeps the label through quick steps and takes it away when the hold ends", async () => {
-    const strip = await localPage(app, "view=tabs");
+    const strip = await localPage(app, "view=unified-topbar");
     // Counts each time the label goes, after every change of the strip.
     await strip.evaluate(() => {
       let shown = false;
@@ -131,7 +131,7 @@ describe("Lazurio App GEN4 while an agent holds the computer", () => {
   });
 
   it("takes the label away at once after Stop", async () => {
-    const strip = await localPage(app, "view=tabs");
+    const strip = await localPage(app, "view=unified-topbar");
     takeTheComputer();
     const label = strip.locator('[data-strip-label="agent"]');
     await label.locator('[data-action="device-stop"]:not([disabled])').click();
@@ -141,7 +141,7 @@ describe("Lazurio App GEN4 while an agent holds the computer", () => {
 
   // The tray's menu (Windows, Linux) and the Mac's menu-bar menu stop the agent the same way.
   it("stops the agent from the tray's or menu bar's Stop", async () => {
-    const strip = await localPage(app, "view=tabs");
+    const strip = await localPage(app, "view=unified-topbar");
     const hasTray = !(await strip.evaluate(() => navigator.platform)).startsWith("Mac");
     takeTheComputer();
     const label = strip.locator('[data-strip-label="agent"]');

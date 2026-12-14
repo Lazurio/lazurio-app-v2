@@ -185,15 +185,25 @@ export const withCatalog = (
   return { ...kept, dialog: { ...kept.dialog, cursor: Math.min(kept.dialog.cursor, last) } };
 };
 
+// The Environment of the right panel and the 0248 frame: the one chosen, else the catalog's first.
+// Chat is not told of it; it shows every Environment's threads (v2#48, the coordinator's variant 1).
+export const shownOf = (
+  environments: ReadonlyArray<SwitcherEnvironment>,
+  state: SwitcherState,
+): Option.Option<SwitcherEnvironment> =>
+  Option.match(state.current, {
+    onNone: () => Option.fromUndefinedOr(environments[0]),
+    onSome: (id) => Option.fromUndefinedOr(environments.find((each) => each.environmentId === id)),
+  });
+
 // What the top bar draws of the switcher (ShellBridge.ts): names, kinds and the cursor, never an
-// Environment's id; the bar chooses by the cursor.
+// Environment's id; the bar chooses by the cursor. Its current one is the right panel's and frame's.
 export const switcherViewOf = (
   environments: ReadonlyArray<SwitcherEnvironment>,
   state: SwitcherState,
-): ShellView["switcher"] => {
-  const current = Option.flatMap(state.current, (id) =>
-    Option.fromUndefinedOr(environments.find((each) => each.environmentId === id)),
-  );
+): NonNullable<ShellView["switcher"]> => {
+  const current = shownOf(environments, state);
+  const shownId = Option.map(current, (environment) => environment.environmentId);
   const named = (environment: SwitcherEnvironment) =>
     environment.organization === undefined
       ? { name: environment.name }
@@ -210,7 +220,8 @@ export const switcherViewOf = (
       rows: section.environments.map((environment) => ({
         ...named(environment),
         kind: environment.kind,
-        current: Option.contains(state.current, environment.environmentId),
+        access: environment.access === "service" ? ("service" as const) : ("own" as const),
+        current: Option.contains(shownId, environment.environmentId),
       })),
     })),
     current: Option.match(current, { onNone: () => null, onSome: named }),
@@ -222,12 +233,14 @@ export const switcherViewOf = (
 export interface EnvironmentSwitcher {
   readonly toggle: Effect.Effect<Dialog["_tag"]>;
   readonly close: Effect.Effect<void>;
+  // A different sign-in may be assigned the same id. Never restore the old choice by id.
+  readonly reset: Effect.Effect<void>;
   readonly type: (query: string) => Effect.Effect<void>;
   readonly move: (by: 1 | -1) => Effect.Effect<void>;
   // The Environment chosen under the cursor, none where no row is.
   readonly choose: Effect.Effect<Option.Option<string>>;
   readonly state: Effect.Effect<SwitcherState>;
-  readonly view: Effect.Effect<ShellView["switcher"]>;
+  readonly view: Effect.Effect<NonNullable<ShellView["switcher"]>>;
   readonly onChange: (listener: () => void) => () => void;
 }
 
@@ -256,6 +269,7 @@ export const make = Effect.fn("EnvironmentSwitcher.make")(function* (
       return [next.dialog._tag, next] as const;
     }),
     close: step((_catalog, now) => [undefined, closed(now)] as const),
+    reset: Ref.set(state, initial).pipe(Effect.andThen(changed)),
     type: (query) => step((_catalog, now) => [undefined, typed(now, query)] as const),
     move: (by) => step((catalog, now) => [undefined, moved(catalog, now, by)] as const),
     choose: step((catalog, now) => {

@@ -62,7 +62,7 @@ const shown = () =>
 
 describe("Lazurio App GEN4 without the Organization's network, on a page outside it", () => {
   it("says in the strip's label that the network is missing, without the status column", async () => {
-    const strip = await localPage(app, "view=tabs");
+    const strip = await localPage(app, "view=unified-topbar");
     const label = strip.locator('[data-strip-label="network"]');
     await label.waitFor();
     assert.match(
@@ -102,7 +102,7 @@ describe("Lazurio App GEN4 without the Organization's network, on a page outside
       return page.getURL();
     }, overview);
     assert.strictEqual(moved, `${overview}signed-in`);
-    const strip = await localPage(app, "view=tabs");
+    const strip = await localPage(app, "view=unified-topbar");
     await strip.locator('[data-strip-label="network"]').waitFor();
     assert.deepStrictEqual(await shown(), { window: true, column: false });
   });
@@ -118,7 +118,7 @@ describe("Lazurio App GEN4 without the Organization's network, on a page outside
       };
       Reflect.set(dialog, "showMessageBox", record);
     });
-    const strip = await localPage(app, "view=tabs");
+    const strip = await localPage(app, "view=unified-topbar");
     await strip.locator('[data-action="status-bubble"]').click();
     await strip.locator('[data-status-bubble] [data-action="network-help"]').click();
     const dialogs = [

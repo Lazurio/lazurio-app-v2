@@ -188,6 +188,9 @@ catalogs:
     '@oxlint/plugins':
       specifier: 1.89.0
       version: 1.89.0
+    '@types/js-yaml':
+      specifier: 4.0.9
+      version: 4.0.9
     '@types/node':
       specifier: 24.12.4
       version: 24.12.4
@@ -203,6 +206,9 @@ catalogs:
     '@vitejs/plugin-react':
       specifier: 6.1.2
       version: 6.1.2
+    builder-util-runtime:
+      specifier: 9.7.0
+      version: 9.7.0
     effect:
       specifier: 4.1.2
       version: 4.1.2
@@ -215,6 +221,9 @@ catalogs:
     electron-updater:
       specifier: 6.8.9
       version: 6.8.9
+    js-yaml:
+      specifier: 4.3.2
+      version: 4.3.2
     knip:
       specifier: 6.34.0
       version: 6.34.0
@@ -373,9 +382,15 @@ importers:
       '@lazurio/app-shared':
         specifier: workspace:*
         version: link:../packages/shared
+      builder-util-runtime:
+        specifier: 'catalog:'
+        version: 9.7.0(supports-color@7.2.0)
       effect:
         specifier: 'catalog:'
         version: 4.1.2
+      js-yaml:
+        specifier: 'catalog:'
+        version: 4.3.2
     devDependencies:
       '@effect/tsgo':
         specifier: 'catalog:'
@@ -383,6 +398,9 @@ importers:
       '@effect/vitest':
         specifier: 'catalog:'
         version: 4.1.2(patch_hash=299510b71c36537a832a67e9d160a5f112a5f326a29e95c41cb45fc8234e47c7)(@types/node@24.12.4)(@vitest/ui@5.0.5)(effect@4.1.2)(jiti@2.7.0)(typescript@5.4.5)(yaml@2.9.1)
+      '@types/js-yaml':
+        specifier: 'catalog:'
+        version: 4.0.9
       '@types/node':
         specifier: 'catalog:'
         version: 24.12.4
@@ -1247,6 +1265,9 @@ packages:
 
   '@types/http-cache-semantics@4.2.0':
     resolution: {integrity: sha512-L3LgimLHXtGkWikKnsPg0/VFx9OGZaC+eN1u4r+OB1XRqH3meBIAVC2zr1WdMH+RHmnRkqliQAOHNJ/E0j/e0Q==}
+
+  '@types/js-yaml@4.0.9':
+    resolution: {integrity: sha512-k4MGaQl5TGo/iipqb2UDG2UwjXziSWkh0uysQelTlJpX1qGlpUZYm8PnO4DxG1qBomtJUdYJ6qR6xdIah10JLg==}
 
   '@types/keyv@3.1.4':
     resolution: {integrity: sha512-BQ5aZNSCpj7D6K2ksrRCTmKRLEpnPvWDiLPfoGyhZ++8YtiK9d/3DBKPJgry359X/P1PfruyYwvnvwFjuEiEIg==}
@@ -3495,6 +3516,8 @@ snapshots:
       '@types/node': 24.12.4
 
   '@types/http-cache-semantics@4.2.0': {}
+
+  '@types/js-yaml@4.0.9': {}
 
   '@types/keyv@3.1.4':
     dependencies:

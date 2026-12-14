@@ -390,12 +390,15 @@ describe("confirming the row targeted by the last switcher gesture", () => {
 
   it.effect("closes on a stale highlighted click and accepts a fresh click after reopening", () =>
     Effect.gen(function* () {
-      let rows = demo("AB");
+      const rows = demo("AB");
+      const b = environment("B", "B", "work", "own", "Demo");
+      rows[1] = { ...b, targetKey: Symbol() };
       const switcher = yield* Switcher.make(() => rows);
       yield* switcher.toggle;
       yield* switcher.move(1);
       const before = yield* switcher.view;
-      rows = rows.map((row) => (row.name === "B" ? { ...row, targetKey: Symbol() } : row));
+      rows[1] = { ...b, targetKey: Symbol() };
+      assert.deepStrictEqual(yield* switcher.view, before);
       assert.deepStrictEqual(movesTo(before.cursor, 1), []);
       assert.isTrue(Option.isNone(yield* switcher.choose));
       assert.isFalse((yield* switcher.view).open);

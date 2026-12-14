@@ -639,7 +639,7 @@ describe("Agent Desktop's switch", () => {
     // @effect-diagnostics-next-line globalFetch:off - The person's browser, outside the app and Effect.
     await fetch(await handedToBrowser(from));
     await inPhase("channel", "working");
-    const bar = await localPage(app, "view=tabs");
+    const bar = await localPage(app, "view=unified-topbar");
     await bar.locator('[data-strip-label="agent"] [data-action="device-stop"]').waitFor();
     // The strip's label says that an agent works; the window names the Environment as its Lazurio
     // does, and the row says nothing of the work, which the window's head says with Stop.

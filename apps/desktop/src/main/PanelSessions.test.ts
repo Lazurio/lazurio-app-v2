@@ -11,6 +11,8 @@ import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as References from "effect/References";
 
+import * as ChatCatalogSession from "./ChatCatalogSession.ts";
+import * as EnvironmentSwitcher from "./EnvironmentSwitcher.ts";
 import * as PanelSessions from "./PanelSessions.ts";
 
 const OWN = "00000000-0000-4000-8000-0000000e0001";
@@ -92,6 +94,73 @@ const inTemp = <A, E>(
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
 
 describe("PanelSessions", () => {
+  it.effect(
+    "drops a pending page and selection when the next sign-in has the very same target",
+    () =>
+      inTemp((directory) =>
+        Effect.gen(function* () {
+          const target = {
+            id: OWN,
+            baseHost: "work.example.lazurio.io",
+            apps: ["launchpad", "t3code"],
+            kind: "work",
+            state: "active",
+          };
+          let account = "A";
+          const signIn = Effect.sync(() => Option.some(account));
+          const catalog = yield* ChatCatalogSession.make(signIn);
+          const switcher = yield* EnvironmentSwitcher.make(() =>
+            catalog.listAvailable().map(({ environmentId, name }) => ({
+              environmentId,
+              name,
+              kind: "work" as const,
+              access: "own" as const,
+            })),
+          );
+          const started = yield* Deferred.make<void>();
+          const release = yield* Deferred.make<void>();
+          const test = harness(Option.none(), directory, () =>
+            account === "A"
+              ? Deferred.succeed(started, undefined).pipe(Effect.andThen(Deferred.await(release)))
+              : Effect.void,
+          );
+          const sessions = yield* PanelSessions.make({
+            ...test.options,
+            signInKey: Effect.suspend(() => Effect.asSome(PanelSessions.signInKeyOf(account))),
+          });
+          const page = ChatCatalogSession.panelPage(
+            catalog,
+            Option.some(switcher),
+            Option.some(sessions),
+          );
+          yield* catalog.read(Effect.succeed([target]));
+          yield* switcher.toggle;
+          assert.deepStrictEqual(yield* switcher.choose, Option.some(OWN));
+          const selected = yield* switcher.state;
+          assert.deepStrictEqual(selected.current, Option.some(OWN));
+          assert.deepStrictEqual(selected.recent, [OWN]);
+          const pending = yield* Effect.forkChild(page);
+          yield* Deferred.await(started);
+
+          account = "B";
+          assert.isTrue(yield* catalog.sync);
+          yield* ChatCatalogSession.forgetChatAccount(Option.none(), Option.some(switcher));
+          yield* catalog.read(Effect.succeed([target]));
+          // Check the state with OWN back in the catalog. An empty list masks stale choices.
+          assert.isTrue(Option.isSome(catalog.resolveTarget(OWN)));
+          assert.deepStrictEqual(yield* switcher.state, EnvironmentSwitcher.initial);
+          const current = Option.getOrThrow(yield* page);
+          assert.strictEqual(
+            partitionOf(current.session),
+            `persist:lazurio-panel-${yield* PanelSessions.signInKeyOf("B")}-${OWN}`,
+          );
+          yield* Deferred.succeed(release, undefined);
+          assert.isTrue(Option.isNone(yield* Fiber.join(pending)));
+          assert.strictEqual(Option.getOrThrow(yield* page).session, current.session);
+        }),
+      ),
+  );
+
   it.effect("keeps a person's own Environment in one persistent partition of the sign-in", () =>
     inTemp((directory) =>
       Effect.gen(function* () {
@@ -196,9 +265,9 @@ describe("PanelSessions", () => {
     ),
   );
 
-  // main.ts's wiring, which a unit test does not reach: the flag is off by default, and the app's
-  // sign-out clears the panel's sessions.
-  it.effect("is off by default in main.ts, and the app's sign-out clears it", () =>
+  // main.ts's wiring, which a unit test does not reach: panel sessions follow Native Chat (off by
+  // default), and the app's sign-out clears them.
+  it.effect("is gated behind Native Chat (off by default) in main.ts, and sign-out clears it", () =>
     Effect.gen(function* () {
       const path = yield* Path.Path;
       const source = yield* (yield* FileSystem.FileSystem).readFileString(
@@ -206,8 +275,9 @@ describe("PanelSessions", () => {
       );
       assert.match(
         source,
-        /Config\.Boolean\(PanelSessions\.RIGHT_PANEL_FLAG_ENV\)\.pipe\(\s*Config\.withDefault\(false\)/u,
+        /const nativeChatEnabled = yield\* Config\.Boolean\(NativeChatView\.NATIVE_CHAT_FLAG_ENV\)\.pipe\(\s*Config\.withDefault\(false\)/u,
       );
+      assert.match(source, /const panelSessions =\s*nativeChatEnabled\s*\?/u);
       const signOut = source.slice(
         source.indexOf("const signOutApp = Effect.suspend("),
         source.indexOf("}).pipe(", source.indexOf("const signOutApp = Effect.suspend(")),

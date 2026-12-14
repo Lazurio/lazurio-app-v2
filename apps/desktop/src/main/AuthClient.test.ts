@@ -43,6 +43,7 @@ import {
   type HandOver,
 } from "./AuthClient.ts";
 import { openOrOffer } from "./BrowserOpen.ts";
+import * as ChatCatalogSession from "./ChatCatalogSession.ts";
 import type { NativeChatPairingAuth } from "./NativeChatSession.ts";
 import { routed, textOf, unroutable } from "./NetworkDirectory.ts";
 import type { Keystore } from "./NodeKeys.ts";
@@ -2490,6 +2491,70 @@ describe("AuthClient native Chat pairing scope (feature-flagged)", () => {
           const handOver = yield* secondRestart.handOver(ENVIRONMENT_ORIGIN);
           assert.isTrue(Redacted.value(handOver.handOver).length > 0);
           assert.strictEqual(fake.handOvers.length, 1);
+        }),
+      ),
+  );
+});
+
+describe("Chat catalog across Auth sessions in one profile", () => {
+  const view = {
+    id: "00000000-0000-4000-8000-000000000001",
+    kind: "work",
+    apps: ["launchpad", "t3code"],
+    baseHost: "work.example.lazurio.io",
+    state: "active",
+  };
+  it.effect.each([
+    { first: "A", second: "B" },
+    { first: "B", second: "A" },
+  ])(
+    "separates $first from $second at the same id and origin, including restart",
+    ({ first, second }) =>
+      withHarness(({ client, fake, opened }) =>
+        Effect.gen(function* () {
+          const auth = yield* client();
+          fake.settings.idTokenNames = { sub: first, name: first };
+          yield* signInThroughBrowser(auth, opened);
+          const previous = yield* auth.sessionId;
+          const catalog = yield* ChatCatalogSession.make(auth.sessionId);
+          yield* catalog.read(Effect.succeed([view]));
+          const origin = Option.getOrThrow(catalog.current().launchpadOf(view.id));
+          yield* catalog.readNames(origin, () =>
+            Promise.resolve(
+              Response.json({
+                schema: "lazurio.shell.v1",
+                current: view.id,
+                environments: [{ id: view.id, name: "Old label" }],
+              }),
+            ),
+          );
+          assert.strictEqual(catalog.listAvailable()[0]?.name, "Old label");
+
+          yield* auth.networks;
+          fake.settings.refresh = "unavailable";
+          assert.isTrue(isUnreachable(yield* Effect.flip(auth.networks)));
+          assert.deepStrictEqual(yield* auth.sessionId, previous);
+          assert.isFalse(yield* catalog.sync);
+          assert.strictEqual(catalog.listAvailable()[0]?.name, "Old label");
+          fake.settings.refresh = "ok";
+
+          yield* auth.signOut;
+          assert.isTrue(yield* catalog.sync);
+          assert.deepStrictEqual(catalog.listAvailable(), []);
+          assert.strictEqual(yield* (yield* client()).state, "signedOut");
+          fake.settings.idTokenNames = { sub: second, name: second };
+          yield* signInThroughBrowser(auth, opened);
+          assert.isTrue(yield* catalog.sync);
+          assert.deepStrictEqual(catalog.listAvailable(), []);
+          yield* catalog.read(Effect.succeed([view]));
+          assert.strictEqual(catalog.listAvailable()[0]?.name, "Work");
+          const reopened = yield* client();
+          assert.deepStrictEqual(yield* reopened.accountName, Option.some(second));
+          assert.deepStrictEqual(yield* reopened.sessionId, yield* auth.sessionId);
+          const fresh = yield* ChatCatalogSession.make(reopened.sessionId);
+          assert.deepStrictEqual(fresh.listAvailable(), []);
+          yield* fresh.read(Effect.succeed([view]));
+          assert.deepStrictEqual(fresh.listAvailable(), catalog.listAvailable());
         }),
       ),
   );

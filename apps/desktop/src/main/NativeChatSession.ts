@@ -22,7 +22,7 @@ import {
   NativeChatPairingAuthError,
   type AuthState,
   type AuthUnreachableError,
-  type SignedOutError,
+  SignedOutError,
 } from "./AuthClient.ts";
 import {
   decodeWsRpcExitFrames,
@@ -436,7 +436,14 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
   let wipeRetryAttempt = 0;
   let probeSeq = 0;
   let globalSignOutEpoch = 0;
+  // A late refusal identifies its grant by Environment id and generation. Neither a
+  // new slot nor a new account should let it match a later grant in this process.
+  let previousSignInGeneration = 0;
   let signedOut = (yield* options.auth.state) === "signedOut";
+  let observedSignIn = Option.getOrUndefined(yield* options.auth.sessionId);
+  // A grant can finish between a change in Auth and delivery of its stream event.
+  const belongsToSignIn = (credential: ActiveCredential) =>
+    Effect.map(options.auth.sessionId, (id) => Option.contains(id, credential.authSessionId));
   let schedulePendingWipeRetry: () => Effect.Effect<void> = () => Effect.void;
   const hasUnresolvedWipe = () => failedWipePaths.size > 0 || pendingWipeAllCredentials;
 
@@ -845,6 +852,7 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
     onCleanWipe?: () => void,
     preserve: WipePreserve = "none",
   ) {
+    if (slots.get(slot.target.environmentId) !== slot) return Option.none<string>();
     slot.wipeEpoch += 1;
     slot.renewalFence += 1;
     slot.outageAttempt = 0;
@@ -896,13 +904,23 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
           if (Option.isSome(previous)) {
             previous.value.keyPair.destroy();
           }
-          const primaryWipeError = yield* removePersistedFile(
-            slot.sessionPath,
-            slot.target.environmentId,
-          );
-          const tempWipeError = yield* removePersistedFile(
-            `${slot.sessionPath}.new`,
-            slot.target.environmentId,
+          // A disconnect can wait for socket closure across sign-out. The file name
+          // only carries the Environment id, so check ownership inside the writer lock.
+          const [primaryWipeError, tempWipeError] = yield* storageLock.withPermits(1)(
+            Effect.gen(function* () {
+              if (slots.get(slot.target.environmentId) !== slot) {
+                return [Option.none<string>(), Option.none<string>()] as const;
+              }
+              const primaryWipeError = yield* removePersistedFile(
+                slot.sessionPath,
+                slot.target.environmentId,
+              );
+              const tempWipeError = yield* removePersistedFile(
+                `${slot.sessionPath}.new`,
+                slot.target.environmentId,
+              );
+              return [primaryWipeError, tempWipeError] as const;
+            }),
           );
           const wipeError = Option.orElse(primaryWipeError, () => tempWipeError);
           if (Option.isSome(primaryWipeError)) {
@@ -1600,12 +1618,12 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
       });
 
     const connectWork = Effect.gen(function* () {
-      if (isFenced()) return yield* fencedError();
+      if (isFenced() || !(yield* belongsToSignIn(credential))) return yield* fencedError();
 
       const ticketResult = yield* options.transport
         .issueWebSocketTicket(slot.target, credential.accessToken, credential.keyPair)
         .pipe(Effect.result);
-      if (isFenced()) return yield* fencedError();
+      if (isFenced() || !(yield* belongsToSignIn(credential))) return yield* fencedError();
       if (ticketResult._tag === "Failure") {
         return yield* applyClassification(
           slot,
@@ -1686,7 +1704,12 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
         const finalized = yield* slot.swapLock.withPermits(1)(
           Effect.uninterruptible(
             Effect.gen(function* () {
-              if (isFenced() || Option.isNone(slot.activeWs) || slot.activeWs.value.ws !== ws) {
+              if (
+                isFenced() ||
+                Option.isNone(slot.activeWs) ||
+                slot.activeWs.value.ws !== ws ||
+                !(yield* belongsToSignIn(credential))
+              ) {
                 if (Option.isSome(slot.activeWs) && slot.activeWs.value.ws === ws) {
                   slot.activeWs = Option.none();
                 }
@@ -1806,12 +1829,21 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
     return yield* slot.rePairLock.withPermits(1)(
       Effect.gen(function* () {
         const startedSignOutEpoch = globalSignOutEpoch;
+        // Slots belong to the last observed sign-in. Auth can already have a different
+        // session while the sign-in notification is still in flight.
+        const startedAuthSessionId = observedSignIn;
         const startedWipeEpoch = slot.wipeEpoch;
 
         // Step 1: Acquire per-Environment swap lock, cancel/fence any in-flight gen-N renewal.
         yield* slot.swapLock.withPermits(1)(
           Effect.gen(function* () {
-            if (signedOut || globalSignOutEpoch !== startedSignOutEpoch) {
+            if (
+              signedOut ||
+              globalSignOutEpoch !== startedSignOutEpoch ||
+              slots.get(slot.target.environmentId) !== slot ||
+              startedAuthSessionId === undefined ||
+              !Option.contains(yield* options.auth.sessionId, startedAuthSessionId)
+            ) {
               return yield* new NativeChatSessionError({
                 reason: "signed-out",
                 environmentId: slot.target.environmentId,
@@ -1862,6 +1894,15 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
           let keyCommitted = false;
           let supersededKeyToDestroy: DpopKeyPair | undefined;
           return yield* Effect.gen(function* () {
+            if (
+              startedAuthSessionId === undefined ||
+              !Option.contains(yield* options.auth.sessionId, startedAuthSessionId)
+            ) {
+              return yield* new NativeChatSessionError({
+                reason: "signed-out",
+                environmentId: slot.target.environmentId,
+              });
+            }
             // Step 4: POST /.lazurio/native/chat/pairing with DPoP proof and exchange bootstrap.
             const pairResult = yield* options.transport
               .pair(slot.target, tokenResult.success, nextKeyPair)
@@ -1906,7 +1947,10 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
                     return { _tag: "Aborted" as const };
                   }
                   const authSessionId = yield* options.auth.sessionId;
-                  if (Option.isNone(authSessionId)) {
+                  if (
+                    Option.isNone(authSessionId) ||
+                    authSessionId.value !== startedAuthSessionId
+                  ) {
                     return { _tag: "Aborted" as const };
                   }
                   const commitNowMs = yield* nowMs;
@@ -1914,7 +1958,8 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
                     pairResult.success.sessionExpiresAtMs,
                     commitNowMs + MAX_CHAT_SESSION_TTL_MS,
                   );
-                  const nextGeneration = slot.credentialGeneration + 1;
+                  const nextGeneration =
+                    Math.max(slot.credentialGeneration, previousSignInGeneration) + 1;
                   const nextCredential: ActiveCredential = {
                     generation: nextGeneration,
                     authSessionId: authSessionId.value,
@@ -2060,11 +2105,13 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
       return false;
     }
     const snapshot = started.value;
+    if (!(yield* belongsToSignIn(snapshot.credential))) return false;
     const renewalWork = Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
         const renewed = yield* restore(
           Effect.gen(function* () {
             const token = yield* options.auth.nativeChatPairingToken;
+            if (!(yield* belongsToSignIn(snapshot.credential))) return yield* new SignedOutError();
             const pairing = yield* options.transport.pair(
               slot.target,
               token,
@@ -2101,7 +2148,7 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
                 slot.wipeEpoch !== snapshot.wipeEpoch,
             ),
           );
-          if (isStale) {
+          if (isStale || !(yield* belongsToSignIn(snapshot.credential))) {
             slot.staleRenewalsDiscarded += 1;
             options.onStaleRenewalDiscarded?.(slot.target.environmentId, snapshot.generation);
             return false;
@@ -2130,7 +2177,8 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
               globalSignOutEpoch !== snapshot.signOutEpoch ||
               slot.wipeEpoch !== snapshot.wipeEpoch ||
               Option.isNone(slot.activeCredential) ||
-              slot.activeCredential.value.generation !== snapshot.generation
+              slot.activeCredential.value.generation !== snapshot.generation ||
+              !(yield* belongsToSignIn(snapshot.credential))
             ) {
               slot.staleRenewalsDiscarded += 1;
               options.onStaleRenewalDiscarded?.(slot.target.environmentId, snapshot.generation);
@@ -2449,18 +2497,30 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
   yield* retryPendingWipes();
 
   // React to auth sign-out events automatically across all Environments.
-  let observedAuthState = yield* options.auth.state;
   yield* options.auth.changes.pipe(
     Stream.runForEach((nextState) =>
-      Effect.suspend(() => {
-        const previous = observedAuthState;
-        observedAuthState = nextState;
-        if (nextState === "signedOut") {
-          signedOut = true;
-          return previous === "signedIn" ? handleSignOut : Effect.void;
+      Effect.gen(function* () {
+        const previous = observedSignIn;
+        observedSignIn =
+          nextState === "signedOut"
+            ? undefined
+            : Option.getOrUndefined(yield* options.auth.sessionId);
+        // A fresh authorization can replace the active sign-in without an intervening
+        // signedOut event. Token rotation leaves the sign-in id unchanged.
+        if (previous !== undefined && previous !== observedSignIn) yield* handleSignOut;
+        // A signed-out slot still reports the final state to its observers. Its id and
+        // origin must not reserve either name in the next sign-in. Failed wipe paths and
+        // scan failures are tracked independently and still block every new connection.
+        if (signedOut && observedSignIn !== undefined) {
+          for (const slot of slots.values()) {
+            previousSignInGeneration = Math.max(
+              previousSignInGeneration,
+              slot.credentialGeneration,
+            );
+          }
+          slots.clear();
         }
-        signedOut = false;
-        return Effect.void;
+        signedOut = observedSignIn === undefined;
       }),
     ),
     Effect.forkIn(managerScope),
@@ -2515,6 +2575,15 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
       slot = existing;
       const currentState = yield* SubscriptionRef.get(slot.stateRef);
       if (currentState.phase === "connected" && Option.isSome(slot.activeWs)) {
+        if (
+          Option.isNone(slot.activeCredential) ||
+          !(yield* belongsToSignIn(slot.activeCredential.value))
+        ) {
+          return yield* new NativeChatSessionError({
+            reason: "signed-out",
+            environmentId: target.environmentId,
+          });
+        }
         return yield* snapshotOf(slot);
       }
     } else {
@@ -2551,10 +2620,29 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
 
     // Attempt to restore a sealed persisted session if still well inside its <8h lifetime.
     if (Option.isNone(slot.activeCredential)) {
-      const loaded = yield* loadPersistedCredential(slot);
+      const loaded = yield* storageLock.withPermits(1)(
+        Effect.suspend(() =>
+          slots.get(target.environmentId) === slot
+            ? loadPersistedCredential(slot)
+            : Effect.succeedNone,
+        ),
+      );
       if (Option.isSome(loaded)) {
         const currentMs = yield* nowMs;
+        // The file matched Auth at the start of the read. Auth may have changed
+        // while the keystore and key import were still running.
         const candidate = loaded.value;
+        if (
+          signedOut ||
+          slots.get(target.environmentId) !== slot ||
+          !(yield* belongsToSignIn(candidate))
+        ) {
+          candidate.keyPair.destroy();
+          return yield* new NativeChatSessionError({
+            reason: "signed-out",
+            environmentId: target.environmentId,
+          });
+        }
         slot.credentialGeneration = Math.max(slot.credentialGeneration, candidate.generation);
         if (
           currentMs < candidate.sessionExpiresAtMs - rePairLeadMs &&
@@ -2708,7 +2796,7 @@ export const make = Effect.fn("NativeChatSession.make")(function* (
       return Option.none<ActiveChatGrant>();
     }
     const credential = slot.activeCredential.value;
-    if (credential.keyPair.isDestroyed()) {
+    if (credential.keyPair.isDestroyed() || !(yield* belongsToSignIn(credential))) {
       return Option.none<ActiveChatGrant>();
     }
     const currentMs = yield* nowMs;

@@ -32,6 +32,8 @@ export interface SwitcherState {
   // The Environments chosen last, the latest first.
   readonly recent: ReadonlyArray<string>;
   readonly dialog: Dialog;
+  // Only a gesture can target a row. A catalog refresh can move the cursor underneath it.
+  readonly cursorId?: string | undefined;
 }
 
 type SectionTitle =
@@ -269,17 +271,36 @@ export const make = Effect.fn("EnvironmentSwitcher.make")(function* (
       const catalog = environments();
       return f(catalog, withCatalog(catalog, now));
     }).pipe(Effect.tap(() => changed));
+  const point = (
+    catalog: ReadonlyArray<SwitcherEnvironment>,
+    next: SwitcherState,
+  ): SwitcherState => ({
+    ...next,
+    cursorId:
+      next.dialog._tag === "Open"
+        ? rowsOf(catalog, next)[next.dialog.cursor]?.environmentId
+        : undefined,
+  });
   const switcher: EnvironmentSwitcher = {
-    toggle: step((_catalog, now) => {
-      const next = toggled(now);
+    toggle: step((catalog, now) => {
+      const next = point(catalog, toggled(now));
       return [next.dialog._tag, next] as const;
     }),
     close: step((_catalog, now) => [undefined, closed(now)] as const),
     reset: Ref.set(state, initial).pipe(Effect.andThen(changed)),
-    type: (query) => step((_catalog, now) => [undefined, typed(now, query)] as const),
-    move: (by) => step((catalog, now) => [undefined, moved(catalog, now, by)] as const),
+    type: (query) =>
+      step((catalog, now) => [undefined, point(catalog, typed(now, query))] as const),
+    move: (by) =>
+      step((catalog, now) => [undefined, point(catalog, moved(catalog, now, by))] as const),
     choose: step((catalog, now) => {
       const { state: next, environmentId } = chosen(catalog, now);
+      if (now.dialog._tag === "Open" && now.cursorId !== Option.getOrUndefined(environmentId)) {
+        // Keep the existing panel and wait for a fresh gesture, even if the old row returns.
+        return [
+          { environmentId: Option.none<string>(), different: false },
+          { ...now, cursorId: undefined, defaultUsed: true },
+        ] as const;
+      }
       const different = Option.getOrNull(now.current) !== Option.getOrNull(environmentId);
       return [
         { environmentId, different },

@@ -20,6 +20,11 @@ const next = {
   id: "00000000-0000-4000-8000-000000000002",
   baseHost: "other.example.lazurio.io",
 };
+const third = {
+  ...work,
+  id: "00000000-0000-4000-8000-000000000003",
+  baseHost: "third.example.lazurio.io",
+};
 const origin = "https://launchpad.work.example.lazurio.io";
 
 describe("the Chat catalog of one sign-in", () => {
@@ -158,7 +163,7 @@ const panelTest = Effect.gen(function* () {
     () =>
       catalog.listAvailable().map(({ environmentId }) => ({
         environmentId,
-        name: environmentId === work.id ? "A" : "B",
+        name: environmentId === work.id ? "A" : environmentId === next.id ? "B" : "C",
         kind: "work" as const,
         access: "own" as const,
       })),
@@ -260,6 +265,36 @@ describe("the panel follows its advertised target across catalog reads", () => {
       assert.strictEqual(panel.pages.length, 1);
       assert.strictEqual(panel.answers.length, 0);
     }),
+  );
+
+  it.effect.each(["shown", "pending"])(
+    "stale Enter cannot redirect the %s panel from A to C",
+    (phase) =>
+      Effect.gen(function* () {
+        const panel = yield* panelTest;
+        yield* panel.catalog.read(Effect.succeed([work, next, third]));
+        panel.openings.toggle();
+        const original = yield* panel.prepare;
+        if (phase === "shown") yield* original;
+        yield* panel.switcher.toggle;
+        yield* panel.switcher.move(1);
+        const view = yield* panel.switcher.view;
+        assert.strictEqual(view.sections[0]?.rows[view.cursor]?.name, "B");
+        yield* panel.catalog.read(Effect.succeed([work, third]));
+        const result = yield* panel.switcher.choose;
+        assert.strictEqual(panel.answers.length, 0);
+        assert.isTrue(Option.isNone(result));
+        if (phase === "pending") yield* original;
+        assert.strictEqual(panel.shown(), origin + "/");
+        assert.deepStrictEqual(panel.pages, [origin + "/"]);
+        yield* panel.switcher.type("C");
+        assert.deepStrictEqual(yield* panel.switcher.choose, Option.some(third.id));
+        yield* Effect.flatten(panel.prepare);
+        assert.deepStrictEqual(panel.pages, [
+          origin + "/",
+          "https://launchpad.third.example.lazurio.io/",
+        ]);
+      }),
   );
 
   it.effect("only an explicit new choice can replace the pending target", () =>

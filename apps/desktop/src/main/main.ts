@@ -957,7 +957,9 @@ const program = Effect.gen(function* () {
       ),
     );
   if (nativeChatEnabled) {
-    const switcher = yield* EnvironmentSwitcher.make(switcherEnvironments);
+    const switcher = yield* EnvironmentSwitcher.make(switcherEnvironments, () => {
+      if (Option.isSome(windowControls)) windowControls.value.environmentChanged();
+    });
     environmentSwitcher = Option.some(switcher);
     const run = Effect.runForkWith(yield* Effect.context<never>());
     yield* EnvironmentShortcut.catchSwitcherShortcut(
@@ -1678,7 +1680,13 @@ const program = Effect.gen(function* () {
     const chatBundleLock = yield* decodeChatBundleLock(chatBundleLockText);
     const chatSession = yield* NativeChatView.hardenChatSession();
     // Only Lazurio Auth's records (NativeChatCatalog), and the tests' own records.
-    const catalog = yield* ChatCatalogSession.make(auth.sessionId, hooks.nativeChatEnvironments);
+    const catalog = yield* ChatCatalogSession.make(
+      auth.sessionId,
+      hooks.nativeChatEnvironments,
+      () => {
+        if (Option.isSome(windowControls)) windowControls.value.clearPanel();
+      },
+    );
     if (hooks.nativeChatEnvironments.length === 0) {
       yield* catalog.read(Effect.sync(NativeChatCatalog.noEnvironments.views));
     }
@@ -1780,11 +1788,10 @@ const program = Effect.gen(function* () {
       if (Option.isSome(windowControls)) windowControls.value.showDownload();
     },
   });
-  // The window's 0248 frame and the right panel follow the Environment shown when Native Chat is on.
+  // Refreshing the frame or dialog must never open a replacement panel.
   if (Option.isSome(environmentSwitcher) && Option.isSome(chatCatalog)) {
     const switcher = environmentSwitcher.value;
     const catalog = chatCatalog.value;
-    let chosen = Option.none<string>();
     const follow = () =>
       Effect.runForkWith(panelServices)(
         Effect.all([shownFrame(switcher), switcher.state]).pipe(
@@ -1794,9 +1801,6 @@ const program = Effect.gen(function* () {
               // The switcher's dialog takes the keys while it is open (UnifiedWindow.switcherShown).
               controls.switcherShown(state.dialog._tag === "Open");
             });
-            if (Option.getOrNull(state.current) === Option.getOrNull(chosen)) return;
-            chosen = state.current;
-            Option.map(windowControls, (controls) => controls.environmentChanged());
           }),
         ),
       );

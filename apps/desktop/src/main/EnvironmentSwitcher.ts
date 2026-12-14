@@ -26,6 +26,9 @@ type Dialog =
 
 export interface SwitcherState {
   readonly current: Option.Option<string>;
+  // The initial default is available only until the first opening or explicit choice.
+  // After that a missing current row means there is no target.
+  readonly defaultUsed?: true;
   // The Environments chosen last, the latest first.
   readonly recent: ReadonlyArray<string>;
   readonly dialog: Dialog;
@@ -176,9 +179,9 @@ export const withCatalog = (
 ): SwitcherState => {
   const known = new Set(environments.map((environment) => environment.environmentId));
   const kept: SwitcherState = {
+    ...state,
     current: Option.filter(state.current, (id) => known.has(id)),
     recent: state.recent.filter((id) => known.has(id)),
-    dialog: state.dialog,
   };
   if (kept.dialog._tag !== "Open") return kept;
   const last = Math.max(0, rowsOf(environments, kept).length - 1);
@@ -192,7 +195,7 @@ export const shownOf = (
   state: SwitcherState,
 ): Option.Option<SwitcherEnvironment> =>
   Option.match(state.current, {
-    onNone: () => Option.fromUndefinedOr(environments[0]),
+    onNone: () => (state.defaultUsed ? Option.none() : Option.fromUndefinedOr(environments[0])),
     onSome: (id) => Option.fromUndefinedOr(environments.find((each) => each.environmentId === id)),
   });
 
@@ -239,6 +242,8 @@ export interface EnvironmentSwitcher {
   readonly move: (by: 1 | -1) => Effect.Effect<void>;
   // The Environment chosen under the cursor, none where no row is.
   readonly choose: Effect.Effect<Option.Option<string>>;
+  // Pin the initial default on first use. Never substitute another row for a lost choice.
+  readonly panelEnvironment: Effect.Effect<Option.Option<string>>;
   readonly state: Effect.Effect<SwitcherState>;
   readonly view: Effect.Effect<NonNullable<ShellView["switcher"]>>;
   readonly onChange: (listener: () => void) => () => void;
@@ -246,6 +251,7 @@ export interface EnvironmentSwitcher {
 
 export const make = Effect.fn("EnvironmentSwitcher.make")(function* (
   environments: () => ReadonlyArray<SwitcherEnvironment>,
+  panelChanged: () => void = () => undefined,
 ) {
   const state = yield* Ref.make(initial);
   const listeners = new Set<() => void>();
@@ -273,8 +279,23 @@ export const make = Effect.fn("EnvironmentSwitcher.make")(function* (
     type: (query) => step((_catalog, now) => [undefined, typed(now, query)] as const),
     move: (by) => step((catalog, now) => [undefined, moved(catalog, now, by)] as const),
     choose: step((catalog, now) => {
-      const choice = chosen(catalog, now);
-      return [choice.environmentId, choice.state] as const;
+      const { state: next, environmentId } = chosen(catalog, now);
+      const different = Option.getOrNull(now.current) !== Option.getOrNull(environmentId);
+      return [
+        { environmentId, different },
+        { ...next, current: environmentId, defaultUsed: true },
+      ] as const;
+    }).pipe(
+      Effect.map(({ environmentId, different }) => {
+        if (different) panelChanged();
+        return environmentId;
+      }),
+    ),
+    panelEnvironment: Ref.modify(state, (now) => {
+      if (now.defaultUsed) return [now.current, now] as const;
+      const current = Option.map(shownOf(environments(), now), (row) => row.environmentId);
+      if (Option.isNone(current)) return [current, now] as const;
+      return [current, { ...now, current, defaultUsed: true }] as const;
     }),
     state: Effect.map(Ref.get(state), (now) => withCatalog(environments(), now)),
     view: Effect.map(Ref.get(state), (now) => {

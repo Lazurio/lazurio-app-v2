@@ -4,7 +4,9 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 
-import { make } from "./ChatCatalogSession.ts";
+import { make, panelPage } from "./ChatCatalogSession.ts";
+import * as EnvironmentSwitcher from "./EnvironmentSwitcher.ts";
+import { makePanelOpenings } from "./PanelRequests.ts";
 
 const work = {
   id: "00000000-0000-4000-8000-000000000001",
@@ -125,6 +127,205 @@ describe("the Chat catalog of one sign-in", () => {
         assert.isFalse(yield* Fiber.join(old));
         assert.isTrue(Option.isNone(session.resolveTarget(work.id)));
       }
+    }),
+  );
+});
+
+// Hold the answer after sessionFor and the catalog check, just before PanelRequests settles it.
+const panelTest = Effect.gen(function* () {
+  let shown: string | undefined;
+  const pages: Array<string> = [];
+  const answers: Array<ReturnType<typeof Promise.withResolvers<Option.Option<string>>>> = [];
+  const openings = makePanelOpenings<string>({
+    shown: () => shown !== undefined,
+    starting: () => undefined,
+    page: () => {
+      const answer = Promise.withResolvers<Option.Option<string>>();
+      answers.push(answer);
+      return answer.promise;
+    },
+    show: (address) => {
+      shown = address;
+      pages.push(address);
+    },
+    close: () => {
+      shown = undefined;
+    },
+    failed: () => assert.fail("unexpected page failure"),
+  });
+  const catalog = yield* make(Effect.succeedSome("A"), [work, next], openings.clear);
+  const switcher = yield* EnvironmentSwitcher.make(
+    () =>
+      catalog.listAvailable().map(({ environmentId }) => ({
+        environmentId,
+        name: environmentId === work.id ? "A" : "B",
+        kind: "work" as const,
+        access: "own" as const,
+      })),
+    openings.environmentChanged,
+  );
+  const choose = (query: string) =>
+    Effect.gen(function* () {
+      yield* switcher.toggle;
+      yield* switcher.type(query);
+      return yield* switcher.choose;
+    });
+  const page = (wait = Effect.void) =>
+    panelPage(
+      catalog,
+      Option.some(switcher),
+      Option.some({
+        sessionFor: () => Effect.as(wait, {} as Electron.Session),
+        clearAll: Effect.void,
+      }),
+    ).pipe(Effect.map(Option.map((result) => result.address)));
+  const prepare = Effect.gen(function* () {
+    const answer = answers.shift();
+    if (!answer) return assert.fail("expected a page request");
+    const result = yield* page();
+    return Effect.promise(async () => {
+      answer.resolve(result);
+      await answer.promise;
+    });
+  });
+  return { catalog, switcher, choose, openings, page, prepare, shown: () => shown, pages, answers };
+});
+
+describe("the panel follows its advertised target across catalog reads", () => {
+  for (const selection of ["implicit", "explicit"]) {
+    for (const phase of ["shown", "pending"]) {
+      it.effect.each([
+        { reason: "Apps withdrawn", rows: [{ ...work, apps: ["t3code"] }, next] },
+        {
+          reason: "origin replaced",
+          rows: [{ ...work, baseHost: "new.example.lazurio.io" }, next],
+        },
+        { reason: "access changed", rows: [{ ...work, access: "service" }, next] },
+        { reason: "id removed", rows: [{ ...next, baseHost: work.baseHost }] },
+        { reason: "no rights", rows: [] },
+      ])(
+        `drops the ${phase} ${selection} page without replacement on $reason`,
+        ({ rows, reason }) =>
+          Effect.gen(function* () {
+            const panel = yield* panelTest;
+            if (selection === "explicit") yield* panel.choose("A");
+            panel.openings.toggle();
+            const answer = yield* panel.prepare;
+            if (phase === "shown") {
+              yield* answer;
+              assert.strictEqual(panel.shown(), origin + "/");
+            }
+            yield* panel.catalog.read(Effect.succeed(rows));
+            assert.isUndefined(panel.shown());
+            if (reason === "Apps withdrawn") {
+              assert.isTrue(Option.isSome(panel.catalog.resolveTarget(work.id)));
+            }
+            if (reason === "id removed") {
+              assert.isNull((yield* panel.switcher.view).current);
+              assert.isTrue(Option.isNone(yield* panel.page()));
+            }
+            yield* panel.catalog.read(Effect.succeed([next, work]));
+            if (phase === "pending") yield* answer;
+            assert.isUndefined(panel.shown());
+            assert.deepStrictEqual(panel.pages, phase === "shown" ? [origin + "/"] : []);
+            assert.strictEqual(panel.answers.length, 0);
+          }),
+      );
+    }
+  }
+
+  it.effect.each([false, true])("reorders during routing, temporarily revoked: %s", (revoked) =>
+    Effect.gen(function* () {
+      const panel = yield* panelTest;
+      const started = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const pending = yield* Effect.forkChild(
+        panel.page(
+          Deferred.succeed(started, undefined).pipe(Effect.andThen(Deferred.await(release))),
+        ),
+      );
+      yield* Deferred.await(started);
+      if (revoked) yield* panel.catalog.read(Effect.succeed([{ ...work, apps: ["t3code"] }]));
+      yield* panel.catalog.read(Effect.succeed([next, work]));
+      yield* Deferred.succeed(release, undefined);
+      assert.deepStrictEqual(
+        yield* Fiber.join(pending),
+        revoked ? Option.none() : Option.some(origin + "/"),
+      );
+      assert.strictEqual((yield* panel.switcher.view).current?.name, "A");
+      panel.openings.toggle();
+      yield* Effect.flatten(panel.prepare);
+      yield* panel.catalog.read(Effect.succeed([work, next]));
+      assert.strictEqual(panel.shown(), origin + "/");
+      assert.strictEqual(panel.pages.length, 1);
+      assert.strictEqual(panel.answers.length, 0);
+    }),
+  );
+
+  it.effect("only an explicit new choice can replace the pending target", () =>
+    Effect.gen(function* () {
+      const panel = yield* panelTest;
+      panel.openings.toggle();
+      const old = yield* panel.prepare;
+      assert.deepStrictEqual(yield* panel.choose("B"), Option.some(next.id));
+      const replacement = yield* panel.prepare;
+      yield* panel.catalog.read(Effect.succeed([next]));
+      yield* old;
+      assert.isUndefined(panel.shown());
+      yield* replacement;
+      assert.deepStrictEqual(panel.pages, ["https://launchpad.other.example.lazurio.io/"]);
+    }),
+  );
+
+  it.effect("never substitutes the first row for a rejected or Chat-only choice", () =>
+    Effect.gen(function* () {
+      const panel = yield* panelTest;
+      yield* panel.catalog.read(Effect.succeed([work, { ...next, apps: ["t3code"] }]));
+      assert.deepStrictEqual(yield* panel.choose("B"), Option.some(next.id));
+      assert.isTrue(Option.isNone(yield* panel.page()));
+      assert.deepStrictEqual(yield* panel.choose("A"), Option.some(work.id));
+      assert.isTrue(Option.isNone(yield* panel.choose("absent")));
+      assert.isNull((yield* panel.switcher.view).current);
+      assert.isTrue(Option.isNone(yield* panel.page()));
+    }),
+  );
+
+  it.effect("a late failed read cannot close a panel confirmed by a newer read", () =>
+    Effect.gen(function* () {
+      const panel = yield* panelTest;
+      panel.openings.toggle();
+      yield* Effect.flatten(panel.prepare);
+      const started = yield* Deferred.make<void>();
+      const held = yield* Deferred.make<ReadonlyArray<unknown>, string>();
+      const old = yield* Effect.forkChild(
+        Effect.flip(
+          panel.catalog.read(
+            Deferred.succeed(started, undefined).pipe(Effect.andThen(Deferred.await(held))),
+          ),
+        ),
+      );
+      yield* Deferred.await(started);
+      yield* panel.catalog.read(Effect.succeed([work]));
+      yield* Deferred.fail(held, "offline");
+      assert.strictEqual(yield* Fiber.join(old), "offline");
+      assert.strictEqual(panel.shown(), origin + "/");
+    }),
+  );
+
+  it.effect("closes on a failed read and waits for a new gesture after recovery", () =>
+    Effect.gen(function* () {
+      const panel = yield* panelTest;
+      panel.openings.toggle();
+      yield* Effect.flatten(panel.prepare);
+      yield* Effect.flip(panel.catalog.read(Effect.fail("offline")));
+      assert.isUndefined(panel.shown());
+      assert.isTrue(Option.isNone(yield* panel.page()));
+      yield* panel.catalog.read(Effect.succeed([work]));
+      assert.strictEqual(panel.answers.length, 0);
+      assert.isUndefined(panel.shown());
+      panel.openings.toggle();
+      yield* Effect.flatten(panel.prepare);
+      assert.strictEqual(panel.shown(), origin + "/");
     }),
   );
 });

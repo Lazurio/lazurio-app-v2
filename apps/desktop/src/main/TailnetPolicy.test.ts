@@ -224,4 +224,66 @@ describe("TailnetPolicy.readMac", () => {
       assert.isFalse(ran.some((line) => line.startsWith("/usr/bin/defaults")));
     }),
   );
+
+  it.effect(
+    "keeps IT managed policy on io.lazurio.app for Beta and isolates only user defaults to io.lazurio.app.beta",
+    () =>
+      Effect.gen(function* () {
+        const betaUserDomain = "io.lazurio.app.beta";
+
+        // 1. Managed IT policy under io.lazurio.app still governs Beta; Beta user defaults are not read.
+        const withPolicy = mac({
+          files: [COMPUTER_POLICY],
+          answers: {
+            "/usr/bin/plutil": { output: `${entry("it")}\n`, exitCode: 0 },
+            "/usr/bin/defaults": { output: `${entry("beta-user")}\n`, exitCode: 0 },
+          },
+        });
+        const governed = yield* directoryOf(
+          (source) => readMac(withPolicy.port, "klara", source, betaUserDomain),
+          Effect.succeed(BUILT_IN),
+          "Klaras-MacBook",
+        );
+        assert.strictEqual(governed.source, "policy");
+        assert.deepStrictEqual(tailnetsOf(governed.directory), ["it"]);
+        assert.deepStrictEqual(withPolicy.ran, [
+          `/usr/bin/plutil -extract Tailnets raw -o - ${COMPUTER_POLICY}`,
+        ]);
+
+        // 2. Managed IT policy read failure fails closed: Beta user defaults cannot bypass it.
+        const brokenPolicy = mac({
+          files: [ACCOUNT_POLICY],
+          answers: {
+            "/usr/bin/plutil": { output: "", exitCode: 1 },
+            "/usr/bin/defaults": { output: `${entry("beta-user")}\n`, exitCode: 0 },
+          },
+        });
+        const refused = yield* directoryOf(
+          (source) => readMac(brokenPolicy.port, "klara", source, betaUserDomain),
+          Effect.succeed(BUILT_IN),
+          "Klaras-MacBook",
+        );
+        assert.strictEqual(refused.source, "built-in");
+        assert.deepStrictEqual(tailnetsOf(refused.directory), ["built-in"]);
+        assert.deepStrictEqual(brokenPolicy.ran, [
+          `/usr/bin/plutil -extract Tailnets raw -o - ${ACCOUNT_POLICY}`,
+        ]);
+
+        // 3. Without a managed policy, Beta reads only its own user defaults domain, never Alpha's.
+        const withoutPolicy = mac({
+          files: [],
+          answers: { "/usr/bin/defaults": { output: `${entry("beta-user")}\n`, exitCode: 0 } },
+        });
+        const personal = yield* directoryOf(
+          (source) => readMac(withoutPolicy.port, "klara", source, betaUserDomain),
+          Effect.succeed(BUILT_IN),
+          "Klaras-MacBook",
+        );
+        assert.strictEqual(personal.source, "user-setting");
+        assert.deepStrictEqual(tailnetsOf(personal.directory), ["beta-user"]);
+        assert.deepStrictEqual(withoutPolicy.ran, [
+          `/usr/bin/defaults read ${betaUserDomain} Tailnets`,
+        ]);
+      }),
+  );
 });

@@ -703,6 +703,12 @@ const program = Effect.fn("main.program")(function* (
         openBrowser: openInSystemBrowserFor(identity.displayName),
         notice: systemNoticeFor(identity.displayName),
       };
+  // Test only. In reverse acquisition order each marker starts a cleanup interval. A group can
+  // own several finalizers, so the last marker alone does not identify a particular call.
+  const releasing = (part: string) =>
+    hooks.fixtures
+      ? Effect.addFinalizer(() => Effect.sync(() => hooks.quitStep(`ending ${part}`)))
+      : Effect.void;
   // Released last of the program's scope: a quit's step once every other finalizer ran.
   yield* Effect.addFinalizer(() => Effect.sync(() => hooks.quitStep("finalizers ended")));
   // Electron quits by itself when the last window closes with no listener. Parts end last-started
@@ -1025,6 +1031,7 @@ const program = Effect.fn("main.program")(function* (
   }
   yield* Hardening.hardenSession(Electron.session.defaultSession);
   yield* LocalScheme.serve(path.join(appPath, "dist-ui"), { fixtures: hooks.fixtures });
+  yield* releasing("the app's local scheme");
 
   // The helpers live in a scope of their own, which the updater closes before it installs: on
   // Windows a running helper keeps its .exe locked (docs/adr/0005, point 5).
@@ -1032,6 +1039,7 @@ const program = Effect.fn("main.program")(function* (
   const helpers = yield* Helpers.startAll(
     yield* helperBinaries(hooks.tailnetHelper, hooks.deviceHelper),
   ).pipe(Scope.provide(helpersScope));
+  yield* releasing("the helpers");
   for (const helper of helpers) {
     if (Option.isSome(helper.connection)) {
       hooks.helperStarted(helper.status.name, helper.connection.value.pid);
@@ -1088,6 +1096,7 @@ const program = Effect.fn("main.program")(function* (
     Effect.repeat(Schedule.spaced(AuthClient.REVOKE_AGAIN_EVERY)),
     Effect.forkScoped,
   );
+  yield* releasing("the revocation left over");
   // Networks belong to the signed-in account (SignedOutNetworks): a packaged app that starts
   // signed out removes their list and states and starts no network, so no node signs in through
   // the browser's single sign-on. Development keeps its own tailnets for its tests.
@@ -1120,6 +1129,7 @@ const program = Effect.fn("main.program")(function* (
             ),
         })
       : Tailnet.noTailnets;
+  yield* releasing("the tailnets");
   // The right panel's sessions (PanelSessions), active with Native Chat (round 7.3).
   const panelSessions = nativeChatEnabled
     ? Option.some(
@@ -1154,6 +1164,7 @@ const program = Effect.fn("main.program")(function* (
           }),
         )
       : Option.none<DeviceService.DeviceService>();
+  yield* releasing("the Device service");
   // macOS's permissions for its engine: on a Mac a switch goes on only with both, and the window
   // leads through them, offered at the first start (MacPermissions).
   const permissions = yield* MacPermissions.make({
@@ -1203,6 +1214,7 @@ const program = Effect.fn("main.program")(function* (
         auth,
         environments: deviceEnvironments,
       });
+  yield* releasing("the Device switches");
   // Without a Device helper no switch can go on: each the person left on says so.
   if (Option.isNone(device)) {
     for (const origin of deviceEnvironments.origins()) {
@@ -1312,11 +1324,13 @@ const program = Effect.fn("main.program")(function* (
       focused: () => Effect.runForkWith(panelServices)(permissions.refresh),
     }),
   );
+  yield* releasing("the Device panel");
   // While the window shows the permissions, they are read again every 2 seconds, so the block goes
   // once both are allowed; the switch stays off until the person turns it on.
   yield* Effect.suspend(() =>
     Option.isSome(devicePanel) && devicePanel.value.visible() ? permissions.refresh : Effect.void,
   ).pipe(Effect.repeat(Schedule.spaced("2 seconds")), Effect.forkScoped);
+  yield* releasing("the permissions' refresh");
   // The updater's view of the computer: the configured helper's, or the default (always idle).
   const idleByDefault = yield* DeviceActivity;
   const deviceActivity = Option.getOrElse(
@@ -1340,6 +1354,7 @@ const program = Effect.fn("main.program")(function* (
     }),
     (forUpdate) => Effect.sync(() => Electron.autoUpdater.off("before-quit-for-update", forUpdate)),
   );
+  yield* releasing("the update's own quit");
   const updateBoundary = yield* selfUpdateBoundaryFor(identity, appPackageJson);
   // The update feed's GitHub repository, from the packaged app's own app-update.yml; none in
   // development, macOS Beta, or a trial build's local feed, so Beta never queries public GitHub.
@@ -1414,6 +1429,7 @@ const program = Effect.fn("main.program")(function* (
     Effect.provide(ElectronUpdater.layer),
     Effect.provideService(DeviceActivity, deviceActivity),
   );
+  yield* releasing("the updates");
   // Windows: the ready update installs by itself while nobody uses the app (QuietInstall.ts). One
   // quiet install per version in a run; one that did not apply is remembered by the updater
   // (quietNotApplied) and left to the person in later starts too.
@@ -1532,6 +1548,7 @@ const program = Effect.fn("main.program")(function* (
     Effect.sync(() => tailnets.subscribe(broadcastStatus)),
     (stop) => Effect.sync(stop),
   );
+  yield* releasing("the tailnet status subscription");
   // The menus offer the ready update by its version (AppMenu.readyVersion): they follow its changes.
   const updateListeners = new Set<() => void>();
   let menuReadyVersion: string | null = null;
@@ -1545,6 +1562,7 @@ const program = Effect.fn("main.program")(function* (
     ),
     Effect.forkScoped,
   );
+  yield* releasing("the updates' changes");
   // Check for updates in the menus: installs the ready update as the window's Restart does,
   // otherwise looks for one now and shows the app's status, where Updates says what it found.
   const checkUpdates = () => {
@@ -1612,6 +1630,7 @@ const program = Effect.fn("main.program")(function* (
     ),
     Effect.forkScoped,
   );
+  yield* releasing("the sign-in's changes");
   // Each time the window's front page enters the Overview, one at most waiting: a moment for the
   // directory to read the person's networks again (NetworkDirectory.entersOverview).
   const overviewEntered = yield* Queue.sliding<void>(1);
@@ -1649,6 +1668,7 @@ const program = Effect.fn("main.program")(function* (
         ),
       ),
     });
+    yield* releasing("the network directory");
   }
   // Only the app's local windows may start the sign-in for the person's networks.
   yield* SignInIpc.serve(
@@ -1671,6 +1691,7 @@ const program = Effect.fn("main.program")(function* (
       ),
     ),
   );
+  yield* releasing("the sign-in's IPC");
   // The window follows AuthClient, a cheap read each second: a later attempt in this run that
   // revokes the token ends the warning, whenever that came.
   yield* unrevokedNow.pipe(
@@ -1684,10 +1705,13 @@ const program = Effect.fn("main.program")(function* (
     Effect.repeat(Schedule.spaced("1 second")),
     Effect.forkScoped,
   );
+  yield* releasing("the unrevoked sign-out's notice");
   // Only the app's local windows may pick the channel or install (UpdatesIpc.ts).
   yield* UpdatesIpc.serve(updates);
+  yield* releasing("the updates' IPC");
   // Only the app's local windows see Agent Desktop's state and may press Stop (DeviceIpc.ts).
   yield* DeviceIpc.serve(deviceControls);
+  yield* releasing("the Device's IPC");
   // Feature-flagged Native Chat (default off): only when LAZURIO_APP_NATIVE_CHAT=true does the app
   // harden persist:lazurio-chat, serve the pinned Chat bundle, build the known-Environments
   // catalog, start the session manager, and open the isolated Native Chat panel. Without the flag,
@@ -1788,6 +1812,7 @@ const program = Effect.fn("main.program")(function* (
           Effect.logWarning("The right panel's page could not be had"),
         ),
     });
+    yield* releasing("Native Chat");
   }
   // The unified main window's top bar bridge: always active (round 7.3); switcher and 0248 frame
   // populate only when Native Chat is enabled and mounted.
@@ -1834,6 +1859,7 @@ const program = Effect.fn("main.program")(function* (
       if (Option.isSome(windowControls)) windowControls.value.showDownload();
     },
   });
+  yield* releasing("the shell bridge");
   // The window's 0248 frame and the right panel follow the Environment shown when Native Chat is on.
   if (Option.isSome(environmentSwitcher) && Option.isSome(chatCatalog)) {
     const switcher = environmentSwitcher.value;
@@ -1868,6 +1894,7 @@ const program = Effect.fn("main.program")(function* (
       ),
       (stop) => Effect.sync(stop),
     );
+    yield* releasing("the Chat selection listeners");
   }
   // The app ends only when it quits: Quit in the tray, Cmd+Q on a Mac, a session that ends, or
   // opening the window failing. Closing the window hides it (Lifecycle.closeStep), so the app and
@@ -1878,6 +1905,7 @@ const program = Effect.fn("main.program")(function* (
     hooks.programEnds(how);
     restartGate.quit();
     Deferred.doneUnsafe(quitRequested, Effect.void);
+    if (hooks.fixtures && how === "window-all-closed") hooks.quitStep("window-all-closed handled");
   };
   const endByLastWindow = endProgram("window-all-closed");
   yield* Effect.acquireRelease(
@@ -1887,6 +1915,7 @@ const program = Effect.fn("main.program")(function* (
     }),
     () => Effect.sync(() => Electron.app.off("window-all-closed", endByLastWindow)),
   );
+  yield* releasing("the last window's end");
   yield* hooks.startGate;
   // Every quit while the program runs goes through its end (Lifecycle.beforeQuitStep): a
   // downloaded update installs first (on Windows at the next start instead), a quit while an install
@@ -1904,6 +1933,7 @@ const program = Effect.fn("main.program")(function* (
     Effect.sync(() => Electron.app.on("child-process-gone", childGone)),
     () => Effect.sync(() => Electron.app.off("child-process-gone", childGone)),
   );
+  yield* releasing("the child processes' watch");
   yield* Effect.acquireRelease(
     Effect.sync(() => {
       const beforeQuit = (event: Electron.Event) => {
@@ -1945,6 +1975,7 @@ const program = Effect.fn("main.program")(function* (
         Electron.app.off("before-quit", beforeQuit);
       }),
   );
+  yield* releasing("the before-quit listener");
   // A quit held while the app started goes its own way now.
   if (quitWasHeld) Electron.app.quit();
   // The icon in the notification area keeps the app reachable while its window is hidden; a Mac
@@ -1991,6 +2022,7 @@ const program = Effect.fn("main.program")(function* (
       iconShown: hooks.trayIcon,
     });
   }
+  yield* releasing("the tray or menu bar");
   // The window's menu in the app's language instead of Electron's English default (AppMenu.ts).
   refreshMenu = () => {
     menuReadyVersion = AppMenu.readyVersion(updates.current().state);
@@ -2095,6 +2127,7 @@ const program = Effect.fn("main.program")(function* (
         Option.isSome(windowControls) ? windowControls.value.firstPage() : Promise.resolve(),
       ),
   });
+  yield* releasing("the window IPC");
   // An agent holds the computer, or may (the helper was lost and nothing confirmed that its work
   // ended): the window stays in view, with the strip's label and Stop (docs/adr/0006).
   agentWorksNow = () => deviceControls.current().agent !== null;
@@ -2111,6 +2144,7 @@ const program = Effect.fn("main.program")(function* (
           : hooks.notice(text.networkFound).pipe(Effect.andThen(restartOnce(argsWithoutHidden()))),
       ),
     });
+    yield* releasing("the network setting watch");
   }
   let agentBefore: DeviceStatus["agent"] = null;
   // The strip's label with Stop says that an agent works; the status column never opens for it. A helper lost
@@ -2133,6 +2167,7 @@ const program = Effect.fn("main.program")(function* (
     ),
     (stop) => Effect.sync(stop),
   );
+  yield* releasing("the window subscription");
   // The helper may have been lost, or an agent may work, before this subscription.
   showWhileAgentWorks();
   // And every second, as the system does not report every way a window hides (a Mac reports no
@@ -2141,6 +2176,7 @@ const program = Effect.fn("main.program")(function* (
     Effect.repeat(Schedule.spaced("1 second")),
     Effect.forkScoped,
   );
+  yield* releasing("the window visibility check");
   const hiddenNotice = yield* Lifecycle.noticeOnce(
     path.join(Electron.app.getPath("userData"), "tray.json"),
     hooks.notice(text.tray.hiddenNotice),
@@ -2148,6 +2184,7 @@ const program = Effect.fn("main.program")(function* (
   const downloadsFolder = Option.getOrUndefined(hooks.downloads);
   yield* Effect.raceFirst(
     UnifiedWindow.open({
+      ...(hooks.fixtures ? { quitStep: hooks.quitStep } : {}),
       preloadPath: path.join(appPath, "dist-electron", "preload.cjs"),
       title: identity.displayName,
       status,

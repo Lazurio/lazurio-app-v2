@@ -7,10 +7,35 @@ import * as NodePath from "node:path";
 
 import { assert, describe, it } from "@effect/vitest";
 
-import { quitSteps, quitStepsMark } from "./quit-state.ts";
+import { processTree, quitOutput, quitSteps, quitStepsMark } from "./quit-state.ts";
 import { removeUserData, temporaryUserData } from "./user-data.ts";
 
 describe("the quit's steps in e2e diagnostics", () => {
+  it("reports helper roles and a held quit without paths or sign-in output", () => {
+    const tree = processTree(
+      80,
+      [
+        "  83 81 S 00:01 /Users/fixture/Private Child",
+        "  80 1 S+ 00:03 /Users/fixture/Electron",
+        "  81 80 S 00:02 /Users/fixture/lazurio-tailnet",
+        "  82 80 S 00:02 lazurio-device",
+        "  84 1 S 00:01 unrelated",
+      ].join("\n"),
+    );
+    assert.deepStrictEqual(tree.split("\n"), [
+      "83 81 S 00:01 child",
+      "80 1 S+ 00:03 app",
+      "81 80 S 00:02 lazurio-tailnet",
+      "82 80 S 00:02 lazurio-device",
+    ]);
+    const browser = "lazurio-app-e2e system-browser https://example.invalid/?code=fixture\n";
+    assert.strictEqual(quitOutput([browser]), "");
+    assert.strictEqual(
+      quitOutput([browser, "lazurio-app-e2e quit-", "held\n"]),
+      "stdout observed quit-held\n",
+    );
+  });
+
   it("shows only the current launch's steps, none when its quit stopped before the first", () => {
     const userData = temporaryUserData();
     try {

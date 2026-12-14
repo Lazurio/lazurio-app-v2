@@ -84,6 +84,8 @@ export interface UnifiedWindowNativeChat {
 }
 
 export interface UnifiedWindowOptions {
+  // Unpackaged e2e runs only. The last window event can fire inside destroy().
+  readonly quitStep?: (step: string) => void;
   readonly preloadPath: string;
   readonly title?: string;
   // Reads the app's current status whenever a local window asks.
@@ -251,7 +253,11 @@ export const open = Effect.fn("UnifiedWindow.open")(function* (options: UnifiedW
     ),
     (win) =>
       Effect.sync(() => {
-        if (!win.isDestroyed()) win.destroy();
+        if (!win.isDestroyed()) {
+          options.quitStep?.("window destroy start");
+          win.destroy();
+          options.quitStep?.("window destroy returned");
+        }
       }),
   );
   options.created(window);
@@ -868,6 +874,10 @@ export const open = Effect.fn("UnifiedWindow.open")(function* (options: UnifiedW
     }
   });
 
+  if (options.quitStep !== undefined) {
+    const step = options.quitStep;
+    yield* Effect.addFinalizer(() => Effect.sync(() => step("ending the unified window's views")));
+  }
   yield* Effect.promise(() => local.webContents.loadURL(LOCAL_ENTRY));
   if (overviewPage?.waiting !== undefined) {
     const waiting = overviewPage.waiting;

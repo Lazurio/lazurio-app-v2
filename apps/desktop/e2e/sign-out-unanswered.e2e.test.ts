@@ -13,7 +13,7 @@ import { afterAll, afterEach, assert, beforeAll, describe, it } from "@effect/vi
 import { _electron, type ElectronApplication } from "playwright-core";
 
 import { localPage } from "./local-page.ts";
-import { closeOrTell, processState, quitSteps, quitStepsMark } from "./quit-state.ts";
+import { closeOrTell, quitReport, quitSteps, quitStepsMark } from "./quit-state.ts";
 import { removeUserData, temporaryUserData } from "./user-data.ts";
 
 // Nothing serves it: the page of a network the app does not have.
@@ -200,8 +200,7 @@ beforeAll(async () => {
   await launch();
 });
 
-// The step the test is at: a failure, such as a timeout, names it with the app's last lines, which
-// carry no token, so a failure in CI says which wait did not end.
+// Failures name the wait and its quit steps without printing the browser sign-in URL.
 let step = "";
 
 // Each close is bounded well inside the test's 60 s, which takes about 7 s in CI: a close that
@@ -218,9 +217,8 @@ const close = () =>
 
 afterEach((context) => {
   if (context.task.result?.state !== "fail") return;
-  const last = output.join("").split("\n").slice(-60).join("\n");
   process.stderr.write(
-    `sign-out-unanswered stopped at: ${step}\n${processState(child)}\nquit steps:\n${quitSteps(userData, stepsMark)}${last}\n`,
+    `sign-out-unanswered stopped at: ${step}\n${quitReport(child, userData, output, stepsMark)}`,
   );
 });
 
@@ -242,6 +240,46 @@ describe("Lazurio App GEN4's sign-out while Lazurio Auth does not answer", () =>
     await signInThroughBrowser();
     step = "quitting after the sign-in";
     await close();
+    // Use complete lines. The first close exercises the window and directory with Chat off.
+    const ended = quitSteps(userData, stepsMark).split("\n");
+    if (ended.includes("ends window-all-closed")) {
+      assert.isAbove(
+        ended.indexOf("quit window-all-closed handled"),
+        ended.indexOf("ends window-all-closed"),
+      );
+    }
+    if (process.env["LAZURIO_APP_NATIVE_CHAT"] === undefined) {
+      assert.notInclude(ended, "quit ending Native Chat");
+    }
+    let previous = -1;
+    for (const marker of [
+      "quit finalizers start",
+      "quit ending the unified window's views",
+      "quit window destroy start",
+      "quit window destroy returned",
+      "quit ending the window visibility check",
+      "quit ending the window subscription",
+      "quit ending the window IPC",
+      "quit ending the tray or menu bar",
+      "quit ending the before-quit listener",
+      "quit ending the child processes' watch",
+      "quit ending the last window's end",
+      "quit ending the shell bridge",
+      "quit ending the sign-in's IPC",
+      "quit ending the network directory",
+      "quit ending the sign-in's changes",
+      "quit ending the updates' changes",
+      "quit ending the tailnet status subscription",
+      "quit ending the updates",
+      "quit ending the permissions' refresh",
+      "quit ending the Device panel",
+      "quit ending the helpers",
+      "quit finalizers ended",
+    ]) {
+      const index = ended.indexOf(marker);
+      assert.isAbove(index, previous, `missing or out of order: ${marker}\n${ended.join("\n")}`);
+      previous = index;
+    }
     // From the next start on, Lazurio Auth answers nothing: the start's own calls wait.
     discoveryGate = Promise.withResolvers<void>();
     step = "starting again while Auth does not answer";
@@ -255,30 +293,31 @@ describe("Lazurio App GEN4's sign-out while Lazurio Auth does not answer", () =>
     await printed("auth: signed out", from);
     assert.isFalse(NodeFS.existsSync(sessionFile()));
     assert.isTrue(NodeFS.existsSync(revocationsFile()));
-    assert.lengthOf(revocations, 0);
+    assert.strictEqual(revocations.length, 0);
     // The sign-out's own attempt finds no answer within its limit: "not revoked", and the token
     // stays sealed for a later attempt.
     step = "waiting for the sign-out's own revocation to give up";
     await printed("the sign-out was not revoked at Lazurio Auth", from);
-    assert.include(output.join("").slice(from), "again later");
+    assert.isTrue(output.join("").slice(from).includes("again later"));
     assert.isTrue(NodeFS.existsSync(revocationsFile()));
     // The person quits while the revocation still waits.
     step = "quitting while the revocation waits";
     await close();
     assert.isTrue(NodeFS.existsSync(revocationsFile()));
-    assert.lengthOf(revocations, 0);
+    assert.strictEqual(revocations.length, 0);
     // The next start is signed out; Auth still does not answer, then does.
     step = "starting signed out";
     await launch();
     assert.isFalse(NodeFS.existsSync(sessionFile()));
-    assert.notInclude(output.join(""), "auth: signed in");
-    assert.lengthOf(revocations, 0);
+    assert.isFalse(output.join("").includes("auth: signed in"));
+    assert.strictEqual(revocations.length, 0);
     discoveryGate.resolve();
     discoveryGate = undefined;
     step = "waiting for the earlier sign-out's revocation";
     await printed("auth: an earlier sign-out revoked at Lazurio Auth");
-    assert.deepStrictEqual(revocations, ["refresh-1"]);
+    assert.strictEqual(revocations.length, 1);
+    assert.isTrue(revocations[0] === "refresh-1");
     assert.isFalse(NodeFS.existsSync(revocationsFile()));
-    assert.notInclude(output.join(""), "refresh-1");
+    assert.isFalse(output.join("").includes("refresh-1"));
   });
 });

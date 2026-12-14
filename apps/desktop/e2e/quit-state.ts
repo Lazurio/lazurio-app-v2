@@ -13,29 +13,43 @@ import type { ElectronApplication } from "playwright-core";
 
 type AppProcess = ReturnType<ElectronApplication["process"]>;
 
-export const processState = (child: AppProcess | undefined): string => {
-  const listed = NodeChildProcess.spawnSync("ps", ["-eo", "pid,ppid,stat,etime,args"], {
-    encoding: "utf8",
+// ps can include a user's home directory even in the executable name. Emit only the numeric
+// process relationships, state, elapsed time and fixed roles. Never request command arguments.
+export const processTree = (pid: number | undefined, listing: string): string => {
+  const rows = listing.split("\n").flatMap((line) => {
+    const match = /^\s*(\d+)\s+(\d+)\s+([A-Za-z+<>-]+)\s+([\d:-]+)\s+(.+)$/u.exec(line);
+    if (match === null) return [];
+    const [, id, parent, state, elapsed, executable] = match;
+    const name = NodePath.basename(executable ?? "");
+    const role =
+      name === "lazurio-device" || name === "lazurio-tailnet"
+        ? name
+        : id === String(pid)
+          ? "app"
+          : "child";
+    return [{ id, parent, line: `${id} ${parent} ${state} ${elapsed} ${role}` }];
   });
-  const rows = (listed.stdout ?? "")
-    .split("\n")
-    .map((line) => ({ line, ids: /^\s*(\d+)\s+(\d+)/u.exec(line) }))
-    .filter((row) => row.ids !== null);
-  // The app's process and everything below it: Electron's own processes and the helpers.
-  const family = new Set([String(child?.pid)]);
+  const family = new Set([String(pid)]);
   for (let grew = true; grew;) {
     grew = false;
-    for (const row of rows) {
-      if (family.has(row.ids?.[2] ?? "") && !family.has(row.ids?.[1] ?? "")) {
-        family.add(row.ids?.[1] ?? "");
+    for (const { id, parent } of rows) {
+      if (id !== undefined && parent !== undefined && family.has(parent) && !family.has(id)) {
+        family.add(id);
         grew = true;
       }
     }
   }
-  const tree = rows
-    .filter((row) => family.has(row.ids?.[1] ?? ""))
-    .map((row) => row.line)
+  return rows
+    .filter(({ id }) => id !== undefined && family.has(id))
+    .map(({ line }) => line)
     .join("\n");
+};
+
+const processState = (child: AppProcess | undefined): string => {
+  const listed = NodeChildProcess.spawnSync("ps", ["-eo", "pid,ppid,stat,etime,comm"], {
+    encoding: "utf8",
+  });
+  const tree = processTree(child?.pid, listed.stdout ?? "");
   return [
     `app process ${child?.pid}: exitCode ${child?.exitCode}, signal ${child?.signalCode}`,
     `its processes:\n${tree || "(none, or not listed)"}`,
@@ -64,6 +78,20 @@ export const quitSteps = (userData: string | undefined, since = 0): string => {
   return written === "" ? `(no quit step written ${label})\n` : `(${label})\n${written}`;
 };
 
+// stdout can contain a sign-in URL. Keep only the fixed signal of a second, held quit.
+export const quitOutput = (output: ReadonlyArray<string>): string =>
+  output.join("").split("\n").includes("lazurio-app-e2e quit-held")
+    ? "stdout observed quit-held\n"
+    : "";
+
+export const quitReport = (
+  child: AppProcess | undefined,
+  userData: string | undefined,
+  output: ReadonlyArray<string>,
+  since = 0,
+): string =>
+  `${processState(child)}\nquit steps:\n${quitSteps(userData, since)}${quitOutput(output)}`;
+
 // Closes the app as app.close() does; a close still running after `within` prints where the quit
 // stopped, sends SIGKILL to the app's process and fails.
 export const closeOrTell = async (
@@ -89,10 +117,9 @@ export const closeOrTell = async (
     }),
   ]).finally(() => clearTimeout(timer));
   if (closed) return;
-  const last = options.output.join("").split("\n").slice(-60).join("\n");
   process.stderr.write(
     `${options.name}: app.close() did not end within ${within} ms\n` +
-      `${processState(options.child)}\nquit steps:\n${quitSteps(options.userData, options.since)}${last}\n`,
+      quitReport(options.child, options.userData, options.output, options.since),
   );
   options.child?.kill("SIGKILL");
   throw new Error(`${options.name}: app.close() did not end within ${within} ms`);

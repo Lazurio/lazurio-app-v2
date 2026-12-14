@@ -49,6 +49,7 @@ interface ResolvedBuilderConfig {
 type FileTransformer = (file: string) => Promise<string | Buffer | null> | string | Buffer | null;
 
 interface AppBuilderLib {
+  readonly macUpdateConfig: (config: ResolvedBuilderConfig) => Promise<unknown>;
   readonly getConfig: (
     projectDir: string,
     configPath: string,
@@ -102,7 +103,46 @@ const loadAppBuilderLib = (): AppBuilderLib => {
     AppBuilderLib,
     "createTransformer"
   >;
+  const { Platform, Arch } = ebRequire("app-builder-lib") as {
+    Platform: { MAC: unknown };
+    Arch: { arm64: number };
+  };
+  const { getAppUpdatePublishConfiguration } = ebRequire(
+    "app-builder-lib/out/publish/PublishManager",
+  ) as {
+    getAppUpdatePublishConfiguration: (
+      packager: unknown,
+      target: null,
+      arch: number,
+      errorIfCannot: boolean,
+    ) => Promise<unknown>;
+  };
   return {
+    macUpdateConfig: (config) => {
+      const appInfo = {
+        version: "1.0.0-beta.1",
+        channel: "beta",
+        updaterCacheDirName: `${String(config.extraMetadata?.["name"])}-updater`,
+      };
+      const repositoryInfo = Promise.resolve({
+        type: "github",
+        user: "example",
+        project: "example",
+      });
+      return getAppUpdatePublishConfiguration(
+        {
+          info: { repositoryInfo, config, appInfo },
+          appInfo,
+          platform: Platform.MAC,
+          config,
+          platformSpecificBuildOptions: config.mac,
+          expandMacro: (value: string) => value,
+        },
+        null,
+        Arch.arm64,
+        false,
+      );
+    },
     getConfig: configMod.getConfig,
     validateConfiguration: configMod.validateConfiguration,
     getFileMatchers: matcherMod.getFileMatchers,
@@ -534,6 +574,15 @@ describe("AppIdentity", () => {
         yield* Effect.promise(() => builder.validateConfiguration(base, new Map()));
         yield* Effect.promise(() => builder.validateConfiguration(beta, new Map()));
 
+        // The macOS ZIP/DMG hook resolves app-update.yml even with --publish never.
+        assert.deepStrictEqual(yield* Effect.promise(() => builder.macUpdateConfig(base)), {
+          provider: "github",
+          owner: "Lazurio",
+          repo: "lazurio-app-v2",
+          updaterCacheDirName: STANDARD_IDENTITY.updaterCacheDirName,
+        });
+        assert.isNull(yield* Effect.promise(() => builder.macUpdateConfig(beta)));
+
         // Real electron-builder package.json transform for standard and Beta.
         const baseTransformedRaw = yield* Effect.promise(async () =>
           builder.createTransformer(root, base, base.extraMetadata, null)(packageJsonPath),
@@ -610,7 +659,7 @@ describe("AppIdentity", () => {
           `${String(beta.extraMetadata?.["name"])}-updater`,
           STANDARD_IDENTITY.updaterCacheDirName,
         );
-        assert.deepStrictEqual(beta.publish, []);
+        assert.isNull(beta.publish);
         assert.strictEqual(beta.directories?.buildResources, "build/beta");
         assert.strictEqual(beta.mac?.icon, BETA_ICON_PATH);
         assert.strictEqual(beta.mac?.entitlements, "build/entitlements.mac.plist");
@@ -675,53 +724,47 @@ describe("AppIdentity", () => {
       }).pipe(Effect.provide(NodeServices.layer)),
   );
 
-  it.effect(
-    "ignores build/beta/icon.png in git and enforces a distinct local icon before real packaging",
-    () =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
-        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-        const root = yield* desktopRoot;
-        const repoRoot = path.resolve(root, "..", "..");
+  it.effect("keeps the Beta icon untracked and ignored whether or not it exists locally", () =>
+    Effect.gen(function* () {
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const root = yield* desktopRoot;
+      const tracked = yield* spawner.exitCode(
+        ChildProcess.make("git", ["ls-files", "--error-unmatch", "--", BETA_ICON_PATH], {
+          cwd: root,
+        }),
+      );
+      assert.strictEqual(Number(tracked), 1, "the Beta icon must be absent from the Git index");
+      const ignored = yield* spawner.exitCode(
+        ChildProcess.make("git", ["check-ignore", "-q", "--", BETA_ICON_PATH], { cwd: root }),
+      );
+      assert.strictEqual(Number(ignored), 0, "Git must ignore the local Beta icon");
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
 
-        // Private Beta icon is absent from the repo and ignored by git so it cannot be committed by mistake.
-        assert.isFalse(yield* fs.exists(path.join(root, "build", "beta", "icon.png")));
-        const checkIgnore = yield* spawner.spawn(
-          ChildProcess.make("git", ["check-ignore", "-q", "apps/desktop/build/beta/icon.png"], {
-            cwd: repoRoot,
-            stdout: "ignore",
-            stderr: "ignore",
-          }),
-        );
-        assert.strictEqual(Number(yield* checkIgnore.exitCode), 0);
+  it.effect("requires a distinct Beta icon with a PNG signature before packaging", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const tempDir = yield* fs.makeTempDirectoryScoped();
+      const alphaPng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+      const betaPng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 9, 8, 7]);
+      yield* fs.makeDirectory(path.join(tempDir, "build", "beta"), { recursive: true });
+      yield* fs.writeFile(path.join(tempDir, "build", "icon.png"), alphaPng);
 
-        const repoOutcome = yield* Effect.result(verifyBetaIcon(root));
-        assert.isTrue(Result.isFailure(repoOutcome));
-        if (Result.isFailure(repoOutcome)) {
-          assert.instanceOf(repoOutcome.failure, BetaIconRequirementError);
-        }
+      // Missing Beta icon fails.
+      assert.instanceOf(yield* Effect.flip(verifyBetaIcon(tempDir)), BetaIconRequirementError);
 
-        const tempDir = yield* fs.makeTempDirectoryScoped();
-        const alphaPng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
-        const betaPng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 9, 8, 7]);
-        yield* fs.makeDirectory(path.join(tempDir, "build", "beta"), { recursive: true });
-        yield* fs.writeFile(path.join(tempDir, "build", "icon.png"), alphaPng);
+      // File without PNG signature fails.
+      yield* fs.writeFileString(path.join(tempDir, "build", "beta", "icon.png"), "not-a-png");
+      assert.instanceOf(yield* Effect.flip(verifyBetaIcon(tempDir)), BetaIconRequirementError);
 
-        // Missing Beta icon fails.
-        assert.isTrue(Result.isFailure(yield* Effect.result(verifyBetaIcon(tempDir))));
+      // Identical copy of Alpha's icon fails.
+      yield* fs.writeFile(path.join(tempDir, "build", "beta", "icon.png"), alphaPng);
+      assert.instanceOf(yield* Effect.flip(verifyBetaIcon(tempDir)), BetaIconRequirementError);
 
-        // File without PNG signature fails.
-        yield* fs.writeFileString(path.join(tempDir, "build", "beta", "icon.png"), "not-a-png");
-        assert.isTrue(Result.isFailure(yield* Effect.result(verifyBetaIcon(tempDir))));
-
-        // Identical copy of Alpha's icon fails.
-        yield* fs.writeFile(path.join(tempDir, "build", "beta", "icon.png"), alphaPng);
-        assert.isTrue(Result.isFailure(yield* Effect.result(verifyBetaIcon(tempDir))));
-
-        // Distinct file with PNG signature succeeds.
-        yield* fs.writeFile(path.join(tempDir, "build", "beta", "icon.png"), betaPng);
-        assert.isTrue(Result.isSuccess(yield* Effect.result(verifyBetaIcon(tempDir))));
-      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+      // Distinct file with PNG signature succeeds.
+      yield* fs.writeFile(path.join(tempDir, "build", "beta", "icon.png"), betaPng);
+      yield* verifyBetaIcon(tempDir);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

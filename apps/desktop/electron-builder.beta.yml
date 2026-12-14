@@ -28,5 +28,5 @@ mac:
   artifactName: Lazurio-App-Beta-${version}-${arch}-mac.${ext}
 dmg:
   artifactName: Lazurio-App-Beta-${version}-${arch}.${ext}
-# No public GitHub release feed: private Beta updates stay off until an approved private source is configured.
-publish: []
+# An empty list lets electron-builder infer a GitHub update feed from the repository.
+publish: null

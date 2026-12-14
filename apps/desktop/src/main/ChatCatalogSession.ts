@@ -1,7 +1,7 @@
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
-import type { EnvironmentSwitcher } from "./EnvironmentSwitcher.ts";
+import type { EnvironmentSwitcher, SwitcherEnvironment } from "./EnvironmentSwitcher.ts";
 import { type EnvironmentAccess, makeCatalog } from "./NativeChatCatalog.ts";
 import type { PanelSessions } from "./PanelSessions.ts";
 import * as ShellNames from "./ShellNames.ts";
@@ -18,23 +18,50 @@ export const make = Effect.fn("ChatCatalogSession.make")(function* (
   let latest = 0;
   // Device names are stored by origin only. They cannot establish whose label it is.
   let current = makeCatalog(initialFixtures);
-  // Bind the single panel before routing starts. Losing the binding is final even if
-  // the next read restores exactly the same record before the page promise settles.
-  let panel: { environmentId: string; origin: string; access: EnvironmentAccess } | undefined;
+  // Keep a host-only identity for each uninterrupted advertisement. Check every
+  // replacement, even when two reads complete before the switcher sees either one.
+  type Target = { environmentId: string; origin: string; access: EnvironmentAccess; key: symbol };
   let panelAvailable = true;
+  const targets = new Map<string, Target>();
+  const targetFor = (environmentId: string) => {
+    if (!panelAvailable) return undefined;
+    const known = targets.get(environmentId);
+    if (known) return known;
+    const origin = current.launchpadOf(environmentId);
+    const access = current.accessOfEnvironment(environmentId);
+    if (Option.isNone(origin) || Option.isNone(access)) return undefined;
+    const target = { environmentId, origin: origin.value, access: access.value, key: Symbol() };
+    targets.set(environmentId, target);
+    return target;
+  };
+  let panel: Target | undefined;
   const dropPanel = () => {
     if (!panel) return;
     panel = undefined;
     clearPanel();
   };
   const bindPanel = (environmentId: string) => {
-    const origin = current.launchpadOf(environmentId);
-    const access = current.accessOfEnvironment(environmentId);
-    if (!panelAvailable || Option.isNone(origin) || Option.isNone(access)) return Option.none();
-    const target = { environmentId, origin: origin.value, access: access.value };
-    panel = target;
-    return Option.some({ ...target, valid: () => panel === target });
+    const target = targetFor(environmentId);
+    if (!target) return Option.none();
+    // Two openings for the same target are still distinct requests.
+    const request = { ...target };
+    panel = request;
+    return Option.some({ ...request, valid: () => panel === request });
   };
+  const switcherEnvironments = (): ReadonlyArray<SwitcherEnvironment> =>
+    current.listAvailable().flatMap((choice) =>
+      Option.toArray(
+        Option.map(current.kindOf(choice.environmentId), (kind) => ({
+          ...choice,
+          kind,
+          access: Option.getOrElse(
+            current.accessOfEnvironment(choice.environmentId),
+            () => "service" as const,
+          ),
+          panelKey: targetFor(choice.environmentId)?.key,
+        })),
+      ),
+    );
   const named = new Set<string>();
   const listeners = new Set<() => void>();
   const changed = () => {
@@ -43,13 +70,15 @@ export const make = Effect.fn("ChatCatalogSession.make")(function* (
   const replace = (views: ReadonlyArray<unknown>) => {
     current = makeCatalog(views);
     panelAvailable = true;
-    if (
-      panel &&
-      (!Option.contains(current.launchpadOf(panel.environmentId), panel.origin) ||
-        !Option.contains(current.accessOfEnvironment(panel.environmentId), panel.access))
-    ) {
-      dropPanel();
+    for (const [id, target] of targets) {
+      if (
+        !Option.contains(current.launchpadOf(id), target.origin) ||
+        !Option.contains(current.accessOfEnvironment(id), target.access)
+      ) {
+        targets.delete(id);
+      }
     }
+    if (panel && targets.get(panel.environmentId)?.key !== panel.key) dropPanel();
     named.clear();
     changed();
   };
@@ -76,6 +105,7 @@ export const make = Effect.fn("ChatCatalogSession.make")(function* (
           // An unavailable directory cannot confirm Apps. Leave Chat and its draft alone.
           if (request !== latest) return;
           panelAvailable = false;
+          targets.clear();
           dropPanel();
         }),
       ),
@@ -104,6 +134,7 @@ export const make = Effect.fn("ChatCatalogSession.make")(function* (
   return {
     sync,
     bindPanel,
+    switcherEnvironments,
     signOut: () => clear(undefined),
     read,
     readNames,

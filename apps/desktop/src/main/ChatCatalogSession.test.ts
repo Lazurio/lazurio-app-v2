@@ -4,7 +4,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 
-import { movesTo } from "../ui/switcherRows.ts";
+import { indexed, movesTo } from "../ui/switcherRows.ts";
 
 import { make, panelPage } from "./ChatCatalogSession.ts";
 import * as EnvironmentSwitcher from "./EnvironmentSwitcher.ts";
@@ -12,7 +12,7 @@ import { makePanelOpenings } from "./PanelRequests.ts";
 
 const work = {
   id: "00000000-0000-4000-8000-000000000001",
-  baseHost: "work.example.lazurio.io",
+  baseHost: "a.one.lazurio.io",
   kind: "work",
   apps: ["launchpad", "t3code"],
   state: "active",
@@ -20,14 +20,19 @@ const work = {
 const next = {
   ...work,
   id: "00000000-0000-4000-8000-000000000002",
-  baseHost: "other.example.lazurio.io",
+  baseHost: "b.one.lazurio.io",
 };
 const third = {
   ...work,
   id: "00000000-0000-4000-8000-000000000003",
-  baseHost: "third.example.lazurio.io",
+  baseHost: "c.one.lazurio.io",
 };
-const origin = "https://launchpad.work.example.lazurio.io";
+const fourth = {
+  ...work,
+  id: "00000000-0000-4000-8000-000000000004",
+  baseHost: "d.one.lazurio.io",
+};
+const origin = "https://launchpad.a.one.lazurio.io";
 
 describe("the Chat catalog of one sign-in", () => {
   it.effect.each([
@@ -142,6 +147,7 @@ describe("the Chat catalog of one sign-in", () => {
 const panelTest = Effect.gen(function* () {
   let shown: string | undefined;
   const pages: Array<string> = [];
+  const routes: Array<{ environmentId: string; access: string }> = [];
   const answers: Array<ReturnType<typeof Promise.withResolvers<Option.Option<string>>>> = [];
   const openings = makePanelOpenings<string>({
     shown: () => shown !== undefined,
@@ -162,13 +168,7 @@ const panelTest = Effect.gen(function* () {
   });
   const catalog = yield* make(Effect.succeedSome("A"), [work, next], openings.clear);
   const switcher = yield* EnvironmentSwitcher.make(
-    () =>
-      catalog.listAvailable().map(({ environmentId }) => ({
-        environmentId,
-        name: environmentId === work.id ? "A" : environmentId === next.id ? "B" : "C",
-        kind: "work" as const,
-        access: "own" as const,
-      })),
+    catalog.switcherEnvironments,
     openings.environmentChanged,
   );
   const choose = (query: string) =>
@@ -182,20 +182,36 @@ const panelTest = Effect.gen(function* () {
       catalog,
       Option.some(switcher),
       Option.some({
-        sessionFor: () => Effect.as(wait, {} as Electron.Session),
+        sessionFor: (target) => {
+          routes.push(target);
+          return Effect.as(wait, {} as Electron.Session);
+        },
         clearAll: Effect.void,
       }),
     ).pipe(Effect.map(Option.map((result) => result.address)));
-  const prepare = Effect.gen(function* () {
-    const answer = answers.shift();
-    if (!answer) return assert.fail("expected a page request");
-    const result = yield* page();
-    return Effect.promise(async () => {
-      answer.resolve(result);
-      await answer.promise;
+  const prepareWith = (wait = Effect.void) =>
+    Effect.gen(function* () {
+      const answer = answers.shift();
+      if (!answer) return assert.fail("expected a page request");
+      const result = yield* page(wait);
+      return Effect.promise(async () => {
+        answer.resolve(result);
+        await answer.promise;
+      });
     });
-  });
-  return { catalog, switcher, choose, openings, page, prepare, shown: () => shown, pages, answers };
+  return {
+    catalog,
+    switcher,
+    choose,
+    openings,
+    page,
+    prepare: prepareWith(),
+    prepareWith,
+    routes,
+    shown: () => shown,
+    pages,
+    answers,
+  };
 });
 
 describe("the panel follows its advertised target across catalog reads", () => {
@@ -269,6 +285,107 @@ describe("the panel follows its advertised target across catalog reads", () => {
     }),
   );
 
+  it.effect("losing Apps on unconfirmed D keeps A until a fresh Chat-only choice", () =>
+    Effect.gen(function* () {
+      const panel = yield* panelTest;
+      yield* panel.catalog.read(Effect.succeed([work, fourth]));
+      panel.openings.toggle();
+      yield* Effect.flatten(panel.prepare);
+      yield* panel.switcher.toggle;
+      yield* panel.switcher.type("D");
+      yield* panel.catalog.read(Effect.succeed([work, { ...fourth, apps: ["t3code"] }]));
+      assert.isTrue(Option.isNone(yield* panel.switcher.choose));
+      assert.strictEqual(panel.shown(), origin + "/");
+      assert.strictEqual(panel.answers.length, 0);
+      assert.isTrue(Option.isSome(panel.catalog.resolveTarget(fourth.id)));
+      yield* panel.switcher.type("D");
+      assert.deepStrictEqual(yield* panel.switcher.choose, Option.some(fourth.id));
+      yield* Effect.flatten(panel.prepare);
+      assert.isUndefined(panel.shown());
+      assert.deepStrictEqual(panel.routes, [{ environmentId: work.id, access: "own" }]);
+    }),
+  );
+
+  const movedHost = { ...fourth, baseHost: "one-d.one.lazurio.io" };
+  const changedAccess = { ...fourth, access: "service" };
+  for (const phase of ["shown", "pending", "routing"]) {
+    for (const { change, replacement, restore } of [
+      { change: "origin", replacement: movedHost },
+      { change: "access", replacement: changedAccess },
+      { change: "temporary origin", replacement: movedHost, restore: true },
+      { change: "temporary access", replacement: changedAccess, restore: true },
+      { change: "equivalent", replacement: { ...fourth } },
+    ]) {
+      it.effect.each([0, 1, 2, 3])(
+        `checks D's ${change} after %i moves while A is ${phase}`,
+        (at) =>
+          Effect.gen(function* () {
+            const panel = yield* panelTest;
+            const original = [work, next, third, fourth];
+            yield* panel.catalog.read(Effect.succeed(original));
+            panel.openings.toggle();
+            const started = yield* Deferred.make<void>();
+            const release = yield* Deferred.make<void>();
+            const first = yield* Effect.forkChild(
+              panel.prepareWith(
+                Deferred.succeed(started, undefined).pipe(Effect.andThen(Deferred.await(release))),
+              ),
+            );
+            yield* Deferred.await(started);
+            if (phase !== "routing") {
+              yield* Deferred.succeed(release, undefined);
+              const show = yield* Fiber.join(first);
+              if (phase === "shown") yield* show;
+            }
+
+            const sw = panel.switcher;
+            yield* sw.toggle;
+            const view = yield* sw.view;
+            const clicked = indexed(view.sections)
+              .flatMap((section) => section.rows)
+              .find(({ row }) => row.name === "D");
+            if (!clicked) return assert.fail("expected D in the original menu");
+            assert.strictEqual(clicked.index, 3);
+            const moves = movesTo(view.cursor, clicked.index);
+            for (let step = 0; step <= moves.length; step++) {
+              if (step === at) {
+                const before = yield* sw.view;
+                yield* panel.catalog.read(Effect.succeed([work, next, third, replacement]));
+                // No intermediate switcher read can be assumed between two catalog updates.
+                if (restore) yield* panel.catalog.read(Effect.succeed(original));
+                if (at === moves.length && change !== "access")
+                  assert.deepStrictEqual(yield* sw.view, before);
+              }
+              const by = moves[step];
+              if (by !== undefined) yield* sw.move(by);
+            }
+            const selected = yield* sw.choose;
+            if (phase === "routing") yield* Deferred.succeed(release, undefined);
+            if (phase !== "shown") yield* Effect.flatten(Fiber.join(first));
+            if (change !== "equivalent") {
+              assert.isTrue(Option.isNone(selected));
+              assert.isTrue(Option.isNone(yield* sw.choose));
+              assert.strictEqual(panel.answers.length, 0);
+              assert.deepStrictEqual(panel.routes, [{ environmentId: work.id, access: "own" }]);
+              assert.strictEqual(panel.shown(), origin + "/");
+              yield* sw.close;
+              assert.deepStrictEqual(yield* panel.choose("D"), Option.some(fourth.id));
+            } else {
+              assert.deepStrictEqual(selected, Option.some(fourth.id));
+            }
+            yield* Effect.flatten(panel.prepare);
+            const finalHost = restore ? fourth.baseHost : replacement.baseHost;
+            assert.strictEqual(panel.shown(), `https://launchpad.${finalHost}/`);
+            assert.strictEqual(panel.routes.length, 2);
+            assert.deepStrictEqual(panel.routes[1], {
+              environmentId: fourth.id,
+              access: change === "access" ? "service" : "own",
+            });
+          }),
+      );
+    }
+  }
+
   it.effect("a stale mouse click cannot replace a visible panel or reopen a removed one", () =>
     Effect.gen(function* () {
       const panel = yield* panelTest;
@@ -318,10 +435,7 @@ describe("the panel follows its advertised target across catalog reads", () => {
         yield* panel.switcher.type("C");
         assert.deepStrictEqual(yield* panel.switcher.choose, Option.some(third.id));
         yield* Effect.flatten(panel.prepare);
-        assert.deepStrictEqual(panel.pages, [
-          origin + "/",
-          "https://launchpad.third.example.lazurio.io/",
-        ]);
+        assert.deepStrictEqual(panel.pages, [origin + "/", "https://launchpad.c.one.lazurio.io/"]);
       }),
   );
 
@@ -336,7 +450,7 @@ describe("the panel follows its advertised target across catalog reads", () => {
       yield* old;
       assert.isUndefined(panel.shown());
       yield* replacement;
-      assert.deepStrictEqual(panel.pages, ["https://launchpad.other.example.lazurio.io/"]);
+      assert.deepStrictEqual(panel.pages, ["https://launchpad.b.one.lazurio.io/"]);
     }),
   );
 

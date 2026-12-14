@@ -933,21 +933,7 @@ const program = Effect.gen(function* () {
   const switcherEnvironments = (): ReadonlyArray<EnvironmentSwitcher.SwitcherEnvironment> =>
     Option.match(chatCatalog, {
       onNone: () => [],
-      onSome: (session) => {
-        const catalog = session.current();
-        return catalog.listAvailable().flatMap((choice) =>
-          Option.toArray(
-            Option.map(catalog.kindOf(choice.environmentId), (kind) => ({
-              ...choice,
-              kind,
-              access: Option.getOrElse(
-                catalog.accessOfEnvironment(choice.environmentId),
-                () => "service" as const,
-              ),
-            })),
-          ),
-        );
-      },
+      onSome: (session) => session.switcherEnvironments(),
     });
   // The 0248 frame around the Environment shown: the switcher's choice, else the catalog's first.
   const shownFrame = (switcher: EnvironmentSwitcher.EnvironmentSwitcher) =>

@@ -13,6 +13,8 @@ import type { EnvironmentKind } from "./NativeChatCatalog.ts";
 
 export interface SwitcherEnvironment {
   readonly environmentId: string;
+  // Host-only, stable while the advertised origin and access remain unchanged.
+  readonly panelKey?: symbol | undefined;
   readonly name: string;
   readonly organization?: string;
   readonly kind: EnvironmentKind;
@@ -34,7 +36,12 @@ export interface SwitcherState {
   readonly dialog: Dialog;
   // A click can span several moves and one confirmation. All must refer to the same rows.
   readonly selection?:
-    | { readonly ids: ReadonlyArray<string>; readonly canChoose: boolean }
+    | {
+        readonly targets: ReadonlyArray<
+          Pick<SwitcherEnvironment, "environmentId" | "access" | "panelKey">
+        >;
+        readonly canChoose: boolean;
+      }
     | undefined;
 }
 
@@ -191,8 +198,19 @@ export const withCatalog = (
   const rows = rowsOf(environments, kept);
   const last = Math.max(0, rows.length - 1);
   const dialog = { ...kept.dialog, cursor: Math.min(kept.dialog.cursor, last) };
-  const ids = kept.selection?.ids;
-  if (ids && (ids.length !== rows.length || rows.some((row, i) => row.environmentId !== ids[i]))) {
+  const targets = kept.selection?.targets;
+  if (
+    targets &&
+    (targets.length !== rows.length ||
+      rows.some((row, i) => {
+        const target = targets[i];
+        return (
+          row.environmentId !== target?.environmentId ||
+          row.access !== target.access ||
+          row.panelKey !== target.panelKey
+        );
+      }))
+  ) {
     // Once invalidated, further moves in this click cannot establish a new target.
     return { ...kept, dialog, selection: undefined };
   }
@@ -288,7 +306,14 @@ export const make = Effect.fn("EnvironmentSwitcher.make")(function* (
     ...next,
     selection:
       next.dialog._tag === "Open"
-        ? { ids: rowsOf(catalog, next).map((row) => row.environmentId), canChoose }
+        ? {
+            targets: rowsOf(catalog, next).map(({ environmentId, access, panelKey }) => ({
+              environmentId,
+              access,
+              panelKey,
+            })),
+            canChoose,
+          }
         : undefined,
   });
   // A refresh observed between commands must still count if the old order later returns.

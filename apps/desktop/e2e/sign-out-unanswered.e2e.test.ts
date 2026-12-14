@@ -268,6 +268,9 @@ describe("Lazurio App GEN4's sign-out while Lazurio Auth does not answer", () =>
       "quit ending the sign-in's IPC",
       "quit ending the network directory",
       "quit ending the sign-in's changes",
+      "quit ending the updates' changes",
+      "quit ending the tailnet status subscription",
+      "quit ending the updates",
       "quit ending the permissions' refresh",
       "quit ending the Device panel",
       "quit ending the helpers",
@@ -290,7 +293,7 @@ describe("Lazurio App GEN4's sign-out while Lazurio Auth does not answer", () =>
     await printed("auth: signed out", from);
     assert.isFalse(NodeFS.existsSync(sessionFile()));
     assert.isTrue(NodeFS.existsSync(revocationsFile()));
-    assert.lengthOf(revocations, 0);
+    assert.strictEqual(revocations.length, 0);
     // The sign-out's own attempt finds no answer within its limit: "not revoked", and the token
     // stays sealed for a later attempt.
     step = "waiting for the sign-out's own revocation to give up";
@@ -301,18 +304,18 @@ describe("Lazurio App GEN4's sign-out while Lazurio Auth does not answer", () =>
     step = "quitting while the revocation waits";
     await close();
     assert.isTrue(NodeFS.existsSync(revocationsFile()));
-    assert.lengthOf(revocations, 0);
+    assert.strictEqual(revocations.length, 0);
     // The next start is signed out; Auth still does not answer, then does.
     step = "starting signed out";
     await launch();
     assert.isFalse(NodeFS.existsSync(sessionFile()));
     assert.isFalse(output.join("").includes("auth: signed in"));
-    assert.lengthOf(revocations, 0);
+    assert.strictEqual(revocations.length, 0);
     discoveryGate.resolve();
     discoveryGate = undefined;
     step = "waiting for the earlier sign-out's revocation";
     await printed("auth: an earlier sign-out revoked at Lazurio Auth");
-    assert.lengthOf(revocations, 1);
+    assert.strictEqual(revocations.length, 1);
     assert.isTrue(revocations[0] === "refresh-1");
     assert.isFalse(NodeFS.existsSync(revocationsFile()));
     assert.isFalse(output.join("").includes("refresh-1"));

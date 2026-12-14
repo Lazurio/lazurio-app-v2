@@ -1548,7 +1548,7 @@ const program = Effect.fn("main.program")(function* (
     Effect.sync(() => tailnets.subscribe(broadcastStatus)),
     (stop) => Effect.sync(stop),
   );
-  yield* releasing("the menus' update");
+  yield* releasing("the tailnet status subscription");
   // The menus offer the ready update by its version (AppMenu.readyVersion): they follow its changes.
   const updateListeners = new Set<() => void>();
   let menuReadyVersion: string | null = null;

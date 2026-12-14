@@ -2,13 +2,14 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 // The app-specific v1 wire format. This diagnostic projection deliberately returns no
-// addresses, app links, grants or catalog inputs. V1 does not attest an Environment kind.
+// addresses, app links, grants or catalog inputs. Only Auth projects the optional kind.
 const Id = Schema.String.check(
   Schema.isPattern(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u),
 );
 const Label = Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9-]{0,62}$/u));
 const View = Schema.Struct({
   id: Id,
+  kind: Schema.optionalKey(Schema.Literals(["personal", "work", "team"])),
   baseHost: Schema.String.check(Schema.isPattern(/^(?:[a-z0-9][a-z0-9-]{0,62}\.){2}lazurio\.io$/u)),
   apps: Schema.Array(Label).check(
     Schema.isMinLength(1),
@@ -73,12 +74,12 @@ export const classifyDirectory = (status: number, body: unknown) => {
 
   const rows = entries.map((entry, index) => {
     if (entry.record !== "valid") return entry.record;
-    const { id, apps, state } = entry.environment;
+    const { id, apps, state, kind } = entry.environment;
     if (duplicates.has(id)) return "duplicate";
     if (index >= environments.length) return "display-only";
     if (state !== "active") return "inactive";
     if (!apps.includes("t3code")) return "no-chat";
-    return "missing-kind";
+    return kind === undefined ? "missing-kind" : "chat-with-kind";
   });
   return { status: "read", rows } as const;
 };

@@ -31,6 +31,109 @@ describe("App Environment directory v1", () => {
     assert.deepStrictEqual(read([], [legacy]), { status: "read", rows: ["display-only"] });
   });
 
+  it.each(["personal", "work", "team"])(
+    "reports only a diagnostic for an assigned active Chat row with kind %s",
+    (kind) => {
+      const current = { ...assigned, environment: { ...view, kind } };
+      assert.deepStrictEqual(read([current]), { status: "read", rows: ["chat-with-kind"] });
+      assert.deepStrictEqual(read([current], [legacy]), {
+        status: "read",
+        rows: ["chat-with-kind", "display-only"],
+      });
+    },
+  );
+
+  it("keeps old and new rows in order and never promotes a legacy personal gateway", () => {
+    const native = { ...assigned, environment: { ...personal, kind: "personal" } };
+    const gateway = { ...legacy, environment: native.environment };
+    assert.deepStrictEqual(read([assigned], [gateway]), {
+      status: "read",
+      rows: ["missing-kind", "display-only"],
+    });
+    assert.deepStrictEqual(
+      read([
+        assigned,
+        { organizationId, record: "invalid" },
+        native,
+        { organizationId, record: "absent" },
+      ]),
+      { status: "read", rows: ["missing-kind", "invalid", "chat-with-kind", "absent"] },
+    );
+    const current = {
+      ...assigned,
+      environment: { ...view, kind: "work", apps: ["launchpad", "t3code"] },
+    };
+    assert.deepStrictEqual(read([current], [gateway]), {
+      status: "read",
+      rows: ["chat-with-kind", "display-only"],
+    });
+    assert.deepStrictEqual(read([], [gateway]), { status: "read", rows: ["display-only"] });
+    assert.deepStrictEqual(read([]), { status: "read", rows: [] });
+  });
+
+  it("checks duplicate IDs, state and Chat before reporting a supplied kind", () => {
+    const current = { ...view, kind: "team" };
+    const row = { ...assigned, environment: current };
+    assert.deepStrictEqual(read([row], [{ record: "invalid", environment: { id } }]), {
+      status: "read",
+      rows: ["duplicate", "invalid"],
+    });
+    assert.deepStrictEqual(read([row, assigned]), {
+      status: "read",
+      rows: ["duplicate", "duplicate"],
+    });
+    assert.deepStrictEqual(
+      read(
+        [{ ...assigned, environment: personal }],
+        [{ ...legacy, environment: { ...personal, kind: "personal" } }],
+      ),
+      { status: "read", rows: ["duplicate", "duplicate"] },
+    );
+    for (const state of ["prepared", "retired"]) {
+      assert.deepStrictEqual(read([{ ...row, environment: { ...current, state } }]), {
+        status: "read",
+        rows: ["inactive"],
+      });
+    }
+    assert.deepStrictEqual(read([{ ...row, environment: { ...current, apps: ["launchpad"] } }]), {
+      status: "read",
+      rows: ["no-chat"],
+    });
+  });
+
+  it("rejects unprojected kinds and extra fields in both lists", () => {
+    for (const kind of ["automated", "services", "unknown", "WORK", "", null, 1, undefined]) {
+      assert.deepStrictEqual(read([{ ...assigned, environment: { ...view, kind } }]), {
+        status: "malformed",
+      });
+      assert.deepStrictEqual(read([], [{ ...legacy, environment: { ...personal, kind } }]), {
+        status: "malformed",
+      });
+    }
+    const current = { ...assigned, environment: { ...view, kind: "work" } };
+    for (const body of [
+      { ...empty, extra: true },
+      { ...empty, environments: [{ ...assigned, kind: "work" }] },
+      {
+        ...empty,
+        environments: [
+          current,
+          { organizationId, record: "invalid", environment: { id, kind: "work" } },
+        ],
+      },
+      {
+        ...empty,
+        environments: [{ ...current, environment: { ...current.environment, organizationId } }],
+      },
+      {
+        ...empty,
+        personal: [{ ...legacy, environment: { ...personal, kind: "personal", extra: true } }],
+      },
+    ]) {
+      assert.deepStrictEqual(classifyDirectory(200, body), { status: "malformed" });
+    }
+  });
+
   it("offers neither Apps nor Chat from a t3code-only response without a kind", () => {
     // Neither the wrapper nor its four-field view is the catalog's trusted input.
     for (const input of [
@@ -121,7 +224,7 @@ describe("App Environment directory v1", () => {
     }
     for (const patch of [
       { id: "bad" },
-      { kind: "work" },
+      { kind: "work", extra: true },
       { access: "service" },
       { state: "unknown" },
       { baseHost: "bad.example.lazurio.io/path" },
@@ -147,6 +250,10 @@ describe("App Environment directory v1", () => {
     ] as const) {
       assert.deepStrictEqual(classifyDirectory(status, { error }), { status: expected });
       assert.deepStrictEqual(classifyDirectory(status, empty), { status: expected });
+      const current = { ...assigned, environment: { ...view, kind: "work" } };
+      assert.deepStrictEqual(classifyDirectory(status, { ...empty, environments: [current] }), {
+        status: expected,
+      });
     }
   });
 });

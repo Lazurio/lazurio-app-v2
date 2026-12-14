@@ -307,6 +307,127 @@ describe("ChatAccountLifecycle teardown order and verified-owner gating (K1.1)",
       ),
   );
 
+  const out: ChatAccountSnapshot = {
+    status: "signed-out",
+    account: Option.none(),
+    sessionId: Option.none(),
+  };
+  const signedInA = verifiedSnapshot(ACCOUNT_A, "sess-a");
+  const unverifiedA: ChatAccountSnapshot = {
+    status: "unverified",
+    account: Option.none(),
+    sessionId: signedInA.sessionId,
+  };
+
+  const makeLiveChat = Effect.gen(function* () {
+    let live = signedInA;
+    const events: Array<string> = [];
+    const catalog = yield* ChatCatalogSession.make(Effect.sync(() => live.sessionId));
+    catalog.onChange(() => events.push("catalog"));
+    const lifecycle = yield* ChatAccountLifecycle.make({
+      currentAccount: Effect.sync(() => live),
+      initialSnapshot: live,
+      initialWanted: true,
+      testEnvironments: [ENV_RECORD],
+      catalog,
+      openSession: (partition) =>
+        Effect.acquireRelease(Effect.succeedSome({ partition }), () =>
+          Effect.sync(() => {
+            events.push("close session");
+          }),
+        ),
+      relay: {
+        setActiveSession: (session) => {
+          events.push(session === undefined ? "disarm" : "arm");
+        },
+        closeAllPorts: () => events.push("close ports"),
+      },
+      switcher: Option.some({
+        reset: Effect.sync(() => {
+          events.push("reset selection");
+        }),
+      }),
+      windowControls: () =>
+        Option.some({
+          openChat: (partition) => events.push(`open ${partition}`),
+          clearChatAccount: () => events.push("clear view"),
+        }),
+    });
+    yield* lifecycle.reconcile(live);
+    assert.deepStrictEqual(
+      yield* lifecycle.activePartition,
+      Option.some(chatPartitionFor(ACCOUNT_A)),
+    );
+    const setLive = (snapshot: ChatAccountSnapshot) => {
+      live = snapshot;
+    };
+    return { lifecycle, events, catalog, setLive };
+  });
+
+  it.effect.each([signedInA, out, unverifiedA])(
+    "keeps B connected when a late $status event arrives after A signs out",
+    (late) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const { lifecycle, events, catalog, setLive } = yield* makeLiveChat;
+          yield* lifecycle.signOut;
+          setLive(out);
+          yield* lifecycle.reconcile(out);
+          const signedInB = verifiedSnapshot(ACCOUNT_B, "sess-b");
+          setLive(signedInB);
+          yield* lifecycle.reconcile(signedInB);
+          const partitionB = chatPartitionFor(ACCOUNT_B);
+          assert.deepStrictEqual(yield* lifecycle.activePartition, Option.some(partitionB));
+          const catalogB = catalog.current();
+          events.length = 0;
+
+          yield* lifecycle.reconcile(late);
+          const beforeRequest = events.slice();
+          const accessible = yield* lifecycle.requestChat(true);
+          assert.deepStrictEqual(
+            { beforeRequest, accessible },
+            { beforeRequest: [], accessible: true },
+          );
+          assert.deepStrictEqual(events, [`open ${partitionB}`]);
+          assert.strictEqual(catalog.current(), catalogB);
+          assert.deepStrictEqual(yield* lifecycle.activePartition, Option.some(partitionB));
+
+          // A real sign-out of B must still disconnect B, even before Auth clears.
+          events.length = 0;
+          yield* lifecycle.signOut;
+          assert.deepStrictEqual(events, [
+            "disarm",
+            "close ports",
+            "clear view",
+            "close session",
+            "catalog",
+            "reset selection",
+          ]);
+          setLive(out);
+          yield* lifecycle.reconcile(out);
+          assert.isFalse(yield* lifecycle.requestChat(true));
+          assert.isTrue(Option.isNone(yield* lifecycle.activePartition));
+        }),
+      ),
+  );
+
+  it.effect.each([unverifiedA, out])(
+    "closes A on live $status even if the notification still says verified A",
+    (lost) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const { lifecycle, events, setLive } = yield* makeLiveChat;
+          events.length = 0;
+          setLive(lost);
+          yield* lifecycle.reconcile(signedInA);
+          assert.include(events, "clear view");
+          assert.include(events, "close ports");
+          assert.isTrue(Option.isNone(yield* lifecycle.activePartition));
+          assert.isFalse(yield* lifecycle.requestChat(true));
+        }),
+      ),
+  );
+
   it.effect(
     "closes a delayed openSession(A) without ever calling setActiveSession(A) or openChat(A) when Auth moves to B, signed-out, a newer session of A, or explicit signOut waits on the lock",
     () =>

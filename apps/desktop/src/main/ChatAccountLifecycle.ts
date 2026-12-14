@@ -158,7 +158,7 @@ export const make = Effect.fn("ChatAccountLifecycle.make")(function* (
   const ensureActiveLocked = Effect.fn("ChatAccountLifecycle.ensureActive")(function* (
     account: VerifiedAccount,
     sessionId: string,
-    focus: boolean,
+    intent: "reconcile" | "show" | "focus",
   ) {
     const startedSignOutEpoch = signOutEpoch;
     if (!(yield* isStillAuthoritative(account, sessionId, startedSignOutEpoch))) {
@@ -175,11 +175,13 @@ export const make = Effect.fn("ChatAccountLifecycle.make")(function* (
     }
     const partition = partitionOption.value;
 
-    if (
-      active !== undefined &&
-      (active.partition !== partition || active.sessionId !== sessionId)
-    ) {
-      yield* teardownLocked("account-changed", "sync");
+    if (active !== undefined) {
+      if (active.partition !== partition || active.sessionId !== sessionId) {
+        yield* teardownLocked("account-changed", "sync");
+      } else if (intent === "reconcile") {
+        // A delayed notification must leave the current document and its connections alone.
+        return true;
+      }
     }
 
     if (!wanted) {
@@ -227,7 +229,7 @@ export const make = Effect.fn("ChatAccountLifecycle.make")(function* (
 
     const controls = options.windowControls();
     if (Option.isSome(controls)) {
-      controls.value.openChat(active.partition, focus);
+      controls.value.openChat(active.partition, intent === "focus");
     }
     return true;
   });
@@ -243,9 +245,12 @@ export const make = Effect.fn("ChatAccountLifecycle.make")(function* (
   );
 
   return {
-    reconcile: (snapshot) =>
+    reconcile: (_notification) =>
       lock.withPermits(1)(
         Effect.gen(function* () {
+          // The stream only signals a change. By the time we own the lock, Auth may have
+          // switched accounts or revoked access. Use its live state for teardown as well as open.
+          const snapshot = yield* options.currentAccount;
           if (pendingSignOuts > 0 || isRevoked(snapshot.sessionId)) {
             currentSnapshot = SIGNED_OUT_SNAPSHOT;
             if (active !== undefined) {
@@ -264,7 +269,7 @@ export const make = Effect.fn("ChatAccountLifecycle.make")(function* (
             yield* teardownLocked(reason, "sync");
             return;
           }
-          yield* ensureActiveLocked(snapshot.account.value, snapshot.sessionId.value, false);
+          yield* ensureActiveLocked(snapshot.account.value, snapshot.sessionId.value, "reconcile");
         }),
       ),
     signOut: Effect.uninterruptibleMask((restore) =>
@@ -311,7 +316,7 @@ export const make = Effect.fn("ChatAccountLifecycle.make")(function* (
           return yield* ensureActiveLocked(
             currentSnapshot.account.value,
             currentSnapshot.sessionId.value,
-            focus,
+            focus ? "focus" : "show",
           );
         }),
       ),
@@ -330,7 +335,7 @@ export const make = Effect.fn("ChatAccountLifecycle.make")(function* (
         yield* ensureActiveLocked(
           currentSnapshot.account.value,
           currentSnapshot.sessionId.value,
-          false,
+          "show",
         );
       }),
     ),

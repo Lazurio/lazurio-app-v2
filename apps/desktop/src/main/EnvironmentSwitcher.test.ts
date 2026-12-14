@@ -374,14 +374,37 @@ describe("confirming the row targeted by the last switcher gesture", () => {
       const panel = yield* switcher.panelEnvironment;
       assert.deepStrictEqual([choice, panel], [Option.none(), Option.none()]);
       assert.deepStrictEqual((yield* switcher.state).recent, []);
-      // A redraw and another Enter alone do not target the replacement.
-      assert.isTrue((yield* switcher.view).open);
+      // A repeated Enter or a late move and confirmation cannot revive this gesture.
+      assert.isFalse((yield* switcher.view).open);
       assert.isTrue(Option.isNone(yield* switcher.choose));
       yield* switcher.move(-1);
+      assert.isTrue(Option.isNone(yield* switcher.choose));
+      yield* switcher.toggle;
+      yield* switcher.move(1);
       const fresh = yield* switcher.view;
       const name = fresh.sections.flatMap((section) => section.rows)[fresh.cursor]?.name;
       assert.deepStrictEqual(yield* switcher.choose, Option.some(name));
       assert.deepStrictEqual(yield* switcher.panelEnvironment, Option.some(name));
+    }),
+  );
+
+  it.effect("closes on a stale highlighted click and accepts a fresh click after reopening", () =>
+    Effect.gen(function* () {
+      let rows = demo("AB");
+      const switcher = yield* Switcher.make(() => rows);
+      yield* switcher.toggle;
+      yield* switcher.move(1);
+      const before = yield* switcher.view;
+      rows = rows.map((row) => (row.name === "B" ? { ...row, targetKey: Symbol() } : row));
+      assert.deepStrictEqual(movesTo(before.cursor, 1), []);
+      assert.isTrue(Option.isNone(yield* switcher.choose));
+      assert.isFalse((yield* switcher.view).open);
+      assert.isTrue(Option.isNone(yield* switcher.choose));
+      yield* switcher.toggle;
+      yield* switcher.move(1);
+      assert.deepStrictEqual(movesTo((yield* switcher.view).cursor, 1), []);
+      assert.deepStrictEqual(yield* switcher.choose, Option.some("B"));
+      assert.isTrue(Option.isNone(yield* switcher.choose));
     }),
   );
 

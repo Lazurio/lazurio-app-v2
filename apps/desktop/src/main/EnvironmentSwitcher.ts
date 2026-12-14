@@ -13,8 +13,8 @@ import type { EnvironmentKind } from "./NativeChatCatalog.ts";
 
 export interface SwitcherEnvironment {
   readonly environmentId: string;
-  // Host-only, stable while the advertised origin and access remain unchanged.
-  readonly panelKey?: symbol | undefined;
+  // Host-only, stable while the Chat origin, optional Apps origin and access stay unchanged.
+  readonly targetKey?: symbol | undefined;
   readonly name: string;
   readonly organization?: string;
   readonly kind: EnvironmentKind;
@@ -36,12 +36,7 @@ export interface SwitcherState {
   readonly dialog: Dialog;
   // A click can span several moves and one confirmation. All must refer to the same rows.
   readonly selection?:
-    | {
-        readonly targets: ReadonlyArray<
-          Pick<SwitcherEnvironment, "environmentId" | "access" | "panelKey">
-        >;
-        readonly canChoose: boolean;
-      }
+    | ReadonlyArray<Pick<SwitcherEnvironment, "environmentId" | "access" | "targetKey">>
     | undefined;
 }
 
@@ -198,7 +193,7 @@ export const withCatalog = (
   const rows = rowsOf(environments, kept);
   const last = Math.max(0, rows.length - 1);
   const dialog = { ...kept.dialog, cursor: Math.min(kept.dialog.cursor, last) };
-  const targets = kept.selection?.targets;
+  const targets = kept.selection;
   if (
     targets &&
     (targets.length !== rows.length ||
@@ -207,7 +202,7 @@ export const withCatalog = (
         return (
           row.environmentId !== target?.environmentId ||
           row.access !== target.access ||
-          row.panelKey !== target.panelKey
+          row.targetKey !== target.targetKey
         );
       }))
   ) {
@@ -301,19 +296,15 @@ export const make = Effect.fn("EnvironmentSwitcher.make")(function* (
   const captureRows = (
     catalog: ReadonlyArray<SwitcherEnvironment>,
     next: SwitcherState,
-    canChoose = true,
   ): SwitcherState => ({
     ...next,
     selection:
       next.dialog._tag === "Open"
-        ? {
-            targets: rowsOf(catalog, next).map(({ environmentId, access, panelKey }) => ({
-              environmentId,
-              access,
-              panelKey,
-            })),
-            canChoose,
-          }
+        ? rowsOf(catalog, next).map(({ environmentId, access, targetKey }) => ({
+            environmentId,
+            access,
+            targetKey,
+          }))
         : undefined,
   });
   // A refresh observed between commands must still count if the old order later returns.
@@ -331,19 +322,14 @@ export const make = Effect.fn("EnvironmentSwitcher.make")(function* (
     reset: Ref.set(state, initial).pipe(Effect.andThen(changed)),
     type: (query) =>
       step((catalog, now) => [undefined, captureRows(catalog, typed(now, query))] as const),
-    move: (by) =>
-      step((catalog, now) => {
-        const next = moved(catalog, now, by);
-        if (now.selection?.canChoose === false)
-          return [undefined, captureRows(catalog, next)] as const;
-        return [undefined, next] as const;
-      }),
+    move: (by) => step((catalog, now) => [undefined, moved(catalog, now, by)] as const),
     choose: step((catalog, now) => {
       const refused = { environmentId: Option.none<string>(), different: false };
       if (now.dialog._tag === "Closed") return [refused, now] as const;
-      if (!now.selection?.canChoose) {
-        // Consume the stale confirmation. Keep the panel and require a new gesture.
-        return [refused, captureRows(catalog, { ...now, defaultUsed: true }, false)] as const;
+      if (!now.selection) {
+        // A click on the highlighted row and a repeated Enter both send only Choose.
+        // Close the stale dialog so neither can confirm a replacement.
+        return [refused, { ...closed(now), defaultUsed: true }] as const;
       }
       const { state: next, environmentId } = chosen(catalog, now);
       const different = Option.getOrNull(now.current) !== Option.getOrNull(environmentId);

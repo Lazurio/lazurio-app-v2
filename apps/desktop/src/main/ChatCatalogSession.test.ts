@@ -298,11 +298,69 @@ describe("the panel follows its advertised target across catalog reads", () => {
       assert.strictEqual(panel.shown(), origin + "/");
       assert.strictEqual(panel.answers.length, 0);
       assert.isTrue(Option.isSome(panel.catalog.resolveTarget(fourth.id)));
-      yield* panel.switcher.type("D");
-      assert.deepStrictEqual(yield* panel.switcher.choose, Option.some(fourth.id));
+      assert.isFalse((yield* panel.switcher.view).open);
+      assert.deepStrictEqual(yield* panel.choose("D"), Option.some(fourth.id));
       yield* Effect.flatten(panel.prepare);
       assert.isUndefined(panel.shown());
       assert.deepStrictEqual(panel.routes, [{ environmentId: work.id, access: "own" }]);
+    }),
+  );
+
+  const chatOnly = { ...fourth, apps: ["t3code"] };
+  const movedChat = { ...chatOnly, baseHost: "one-d.one.lazurio.io" };
+  it.effect.each([
+    { change: "host", rows: [work, movedChat] },
+    { change: "temporary host", rows: [work, movedChat], restore: true },
+    { change: "temporary access", rows: [work, { ...chatOnly, access: "service" }], restore: true },
+    { change: "temporary removal", rows: [work], restore: true },
+    { change: "temporary Apps", rows: [work, fourth], restore: true },
+  ])("rejects a stale Chat-only choice after $change", ({ rows, restore }) =>
+    Effect.gen(function* () {
+      const panel = yield* panelTest;
+      const original = [work, chatOnly];
+      yield* panel.catalog.read(Effect.succeed(original));
+      panel.openings.toggle();
+      yield* Effect.flatten(panel.prepare);
+      const sw = panel.switcher;
+      yield* sw.toggle;
+      yield* sw.move(1);
+      const before = yield* sw.view;
+      yield* panel.catalog.read(Effect.succeed(rows));
+      if (restore) yield* panel.catalog.read(Effect.succeed(original));
+      assert.deepStrictEqual(yield* sw.view, before);
+      assert.isTrue(Option.isNone(yield* sw.choose));
+      assert.isFalse((yield* sw.view).open);
+      assert.isTrue(Option.isNone(yield* sw.choose));
+      assert.strictEqual(panel.shown(), origin + "/");
+      assert.strictEqual(panel.answers.length, 0);
+      assert.deepStrictEqual(yield* panel.choose("D"), Option.some(fourth.id));
+      yield* Effect.flatten(panel.prepare);
+      assert.isUndefined(panel.shown());
+      assert.strictEqual(panel.routes.length, 1);
+      assert.isTrue(Option.isNone(panel.catalog.current().launchpadOf(fourth.id)));
+      assert.strictEqual(
+        Option.getOrThrow(panel.catalog.resolveTarget(fourth.id)).chatOrigin,
+        "https://t3code." + (restore ? chatOnly : movedChat).baseHost,
+      );
+    }),
+  );
+
+  it.effect("losing A during a stale Chat-only choice closes A without opening a replacement", () =>
+    Effect.gen(function* () {
+      const panel = yield* panelTest;
+      yield* panel.catalog.read(Effect.succeed([work, chatOnly]));
+      panel.openings.toggle();
+      yield* Effect.flatten(panel.prepare);
+      yield* panel.switcher.toggle;
+      yield* panel.switcher.move(1);
+      yield* panel.catalog.read(Effect.succeed([{ ...work, apps: ["t3code"] }, movedChat]));
+      assert.isUndefined(panel.shown());
+      assert.isTrue(Option.isNone(yield* panel.switcher.choose));
+      yield* panel.catalog.read(Effect.succeed([work, chatOnly]));
+      assert.isTrue(Option.isNone(yield* panel.switcher.choose));
+      assert.isUndefined(panel.shown());
+      assert.strictEqual(panel.answers.length, 0);
+      assert.strictEqual(panel.routes.length, 1);
     }),
   );
 
@@ -432,8 +490,8 @@ describe("the panel follows its advertised target across catalog reads", () => {
         if (phase === "pending") yield* original;
         assert.strictEqual(panel.shown(), origin + "/");
         assert.deepStrictEqual(panel.pages, [origin + "/"]);
-        yield* panel.switcher.type("C");
-        assert.deepStrictEqual(yield* panel.switcher.choose, Option.some(third.id));
+        assert.isFalse((yield* panel.switcher.view).open);
+        assert.deepStrictEqual(yield* panel.choose("C"), Option.some(third.id));
         yield* Effect.flatten(panel.prepare);
         assert.deepStrictEqual(panel.pages, [origin + "/", "https://launchpad.c.one.lazurio.io/"]);
       }),
@@ -486,6 +544,20 @@ describe("the panel follows its advertised target across catalog reads", () => {
       yield* Deferred.fail(held, "offline");
       assert.strictEqual(yield* Fiber.join(old), "offline");
       assert.strictEqual(panel.shown(), origin + "/");
+    }),
+  );
+
+  it.effect("a choice started during a directory failure cannot open Apps on recovery", () =>
+    Effect.gen(function* () {
+      const panel = yield* panelTest;
+      yield* Effect.flip(panel.catalog.read(Effect.fail("offline")));
+      yield* panel.switcher.toggle;
+      yield* panel.switcher.move(1);
+      yield* panel.catalog.read(Effect.succeed([work, next]));
+      assert.isTrue(Option.isNone(yield* panel.switcher.choose));
+      assert.isTrue(Option.isNone(yield* panel.page()));
+      assert.strictEqual(panel.routes.length, 0);
+      assert.deepStrictEqual(yield* panel.choose("B"), Option.some(next.id));
     }),
   );
 

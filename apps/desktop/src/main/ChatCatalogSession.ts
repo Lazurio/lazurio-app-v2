@@ -20,17 +20,28 @@ export const make = Effect.fn("ChatCatalogSession.make")(function* (
   let current = makeCatalog(initialFixtures);
   // Keep a host-only identity for each uninterrupted advertisement. Check every
   // replacement, even when two reads complete before the switcher sees either one.
-  type Target = { environmentId: string; origin: string; access: EnvironmentAccess; key: symbol };
+  type Target = {
+    environmentId: string;
+    chatOrigin: string;
+    panelOrigin: string | undefined;
+    access: EnvironmentAccess;
+    key: symbol;
+  };
   let panelAvailable = true;
   const targets = new Map<string, Target>();
   const targetFor = (environmentId: string) => {
-    if (!panelAvailable) return undefined;
     const known = targets.get(environmentId);
     if (known) return known;
-    const origin = current.launchpadOf(environmentId);
+    const chat = current.resolveTarget(environmentId);
     const access = current.accessOfEnvironment(environmentId);
-    if (Option.isNone(origin) || Option.isNone(access)) return undefined;
-    const target = { environmentId, origin: origin.value, access: access.value, key: Symbol() };
+    if (Option.isNone(chat) || Option.isNone(access)) return undefined;
+    const target = {
+      environmentId,
+      chatOrigin: chat.value.chatOrigin,
+      panelOrigin: Option.getOrUndefined(current.launchpadOf(environmentId)),
+      access: access.value,
+      key: Symbol(),
+    };
     targets.set(environmentId, target);
     return target;
   };
@@ -42,11 +53,17 @@ export const make = Effect.fn("ChatCatalogSession.make")(function* (
   };
   const bindPanel = (environmentId: string) => {
     const target = targetFor(environmentId);
-    if (!target) return Option.none();
+    // A row identity alone never authorizes an Apps opening.
+    if (!panelAvailable || target?.panelOrigin === undefined) return Option.none();
     // Two openings for the same target are still distinct requests.
     const request = { ...target };
     panel = request;
-    return Option.some({ ...request, valid: () => panel === request });
+    return Option.some({
+      environmentId,
+      origin: target.panelOrigin,
+      access: target.access,
+      valid: () => panel === request,
+    });
   };
   const switcherEnvironments = (): ReadonlyArray<SwitcherEnvironment> =>
     current.listAvailable().flatMap((choice) =>
@@ -58,7 +75,7 @@ export const make = Effect.fn("ChatCatalogSession.make")(function* (
             current.accessOfEnvironment(choice.environmentId),
             () => "service" as const,
           ),
-          panelKey: targetFor(choice.environmentId)?.key,
+          targetKey: targetFor(choice.environmentId)?.key,
         })),
       ),
     );
@@ -69,10 +86,13 @@ export const make = Effect.fn("ChatCatalogSession.make")(function* (
   };
   const replace = (views: ReadonlyArray<unknown>) => {
     current = makeCatalog(views);
+    // Choices made while the directory was unavailable cannot carry over to recovery.
+    if (!panelAvailable) targets.clear();
     panelAvailable = true;
     for (const [id, target] of targets) {
       if (
-        !Option.contains(current.launchpadOf(id), target.origin) ||
+        Option.getOrUndefined(current.resolveTarget(id))?.chatOrigin !== target.chatOrigin ||
+        Option.getOrUndefined(current.launchpadOf(id)) !== target.panelOrigin ||
         !Option.contains(current.accessOfEnvironment(id), target.access)
       ) {
         targets.delete(id);

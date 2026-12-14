@@ -19,7 +19,9 @@ import { messages } from "../ui/messages.ts";
 import type { AuthState } from "./AuthClient.ts";
 import { makeCatalog } from "./NativeChatCatalog.ts";
 import {
+  CHAT_ACTIVE_ENVIRONMENT_CHANNEL,
   CHAT_ENVIRONMENTS_CHANNEL,
+  CHAT_OPEN_ENVIRONMENT_CHANNEL,
   CHAT_OPEN_EXTERNAL_CHANNEL,
   CHAT_SOCKET_OPEN_CHANNEL,
   classifyProxyHttpRoute,
@@ -123,6 +125,7 @@ const makeFakePort = () => {
 const makeFakeRelayIpc = () => {
   const handlers = new Map<string, (event: ChatIpcEvent, argument: unknown) => Promise<unknown>>();
   const portHandlers = new Map<string, (event: ChatRelayIpcEvent, argument: unknown) => void>();
+  const messageHandlers = new Map<string, (event: ChatIpcEvent, argument: unknown) => void>();
   const ipc: ChatRelayIpcHost = {
     handle: (channel, listener) => {
       handlers.set(channel, listener);
@@ -136,8 +139,14 @@ const makeFakeRelayIpc = () => {
         portHandlers.delete(channel);
       };
     },
+    onMessage: (channel, listener) => {
+      messageHandlers.set(channel, listener);
+      return () => {
+        messageHandlers.delete(channel);
+      };
+    },
   };
-  return { ipc, handlers, portHandlers };
+  return { ipc, handlers, portHandlers, messageHandlers };
 };
 
 describe("NativeChatRelay route policy and forbidden path guards", () => {
@@ -383,12 +392,17 @@ describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252
           generation: 3,
         };
 
-        const { ipc, handlers, portHandlers } = makeFakeRelayIpc();
+        const { ipc, handlers, portHandlers, messageHandlers } = makeFakeRelayIpc();
 
+        let listsNone = false;
         yield* Effect.scoped(
           Effect.gen(function* () {
             const relay = yield* serveNativeChatRelay({
-              catalog,
+              // The catalog can empty (sign-out) and list the same id again (account switch).
+              catalog: {
+                ...catalog,
+                listAvailable: () => (listsNone ? [] : catalog.listAvailable()),
+              },
               session: {
                 connect: () => Effect.die(new Error("connect not needed while grant is active")),
                 getActiveGrant: (envId) =>
@@ -534,12 +548,13 @@ describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252
             );
             assert.strictEqual(voiceTranscribe.status, 200);
 
-            // 6. IPC channels enforce authorizeChatSender and expose exactly 3 channels.
+            // 6. IPC channels enforce authorizeChatSender and expose exactly 5 channels.
             assert.deepStrictEqual([...handlers.keys()].toSorted(), [
               CHAT_ENVIRONMENTS_CHANNEL,
               CHAT_OPEN_EXTERNAL_CHANNEL,
             ]);
             assert.deepStrictEqual([...portHandlers.keys()], [CHAT_SOCKET_OPEN_CHANNEL]);
+            assert.deepStrictEqual([...messageHandlers.keys()], [CHAT_ACTIVE_ENVIRONMENT_CHANNEL]);
 
             const localMain = makeMainFrame("lazurio-app://shell/index.html");
             const authorizedEvent: ChatIpcEvent = {
@@ -552,10 +567,14 @@ describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252
             };
 
             const sentToView: Array<unknown> = [];
+            const sentChannels: Array<string> = [];
             relay.registerChatView({
               id: 55,
               isDestroyed: () => false,
-              send: (_channel, payload) => sentToView.push(payload),
+              send: (channel, payload) => {
+                sentChannels.push(channel);
+                sentToView.push(payload);
+              },
             });
 
             const envHandler = handlers.get(CHAT_ENVIRONMENTS_CHANNEL);
@@ -592,6 +611,40 @@ describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252
             );
             assert.deepStrictEqual(externalOpened, ["https://example.com"]);
 
+            // 6b. Chat's open thread's Environment: kept only from a registered Chat view and only
+            // for a listed id; the app's open request reaches the view only for a listed id.
+            const activeHandler = messageHandlers.get(CHAT_ACTIVE_ENVIRONMENT_CHANNEL);
+            if (activeHandler === undefined) throw new Error("missing activeHandler");
+            let activeChanges = 0;
+            const stopActive = relay.onActiveEnvironmentChange(() => {
+              activeChanges += 1;
+            });
+            activeHandler(unauthorizedEvent, { environmentId: ENV_ID });
+            assert.isNull(relay.activeEnvironment());
+            activeHandler(authorizedEvent, { environmentId: "not-listed" });
+            assert.isNull(relay.activeEnvironment());
+            activeHandler(authorizedEvent, { environmentId: 42 });
+            assert.isNull(relay.activeEnvironment());
+            activeHandler(authorizedEvent, { environmentId: ENV_ID });
+            assert.strictEqual(relay.activeEnvironment(), ENV_ID);
+            activeHandler(authorizedEvent, { environmentId: ENV_ID });
+            assert.strictEqual(activeChanges, 1);
+            activeHandler(authorizedEvent, { environmentId: null });
+            assert.isNull(relay.activeEnvironment());
+            assert.strictEqual(activeChanges, 2);
+            const openedBefore = sentToView.length;
+            relay.openEnvironment("not-listed");
+            assert.strictEqual(sentToView.length, openedBefore);
+            relay.openEnvironment(ENV_ID);
+            assert.deepStrictEqual(sentToView.slice(openedBefore), [
+              { kind: "prepare", requestId: 1, environmentId: ENV_ID },
+            ]);
+            assert.deepStrictEqual(sentChannels.slice(openedBefore), [
+              CHAT_OPEN_ENVIRONMENT_CHANNEL,
+            ]);
+            activeHandler(authorizedEvent, { environmentId: ENV_ID });
+            stopActive();
+
             // 7. Binary /ws/voice MessagePort relay issues `media` ticket, forwards PCM, and tears down on 0252 invalidation.
             const socketHandler = portHandlers.get(CHAT_SOCKET_OPEN_CHANNEL);
             if (socketHandler === undefined) throw new Error("missing socketHandler");
@@ -621,6 +674,68 @@ describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252
             yield* Effect.promise(() => fakePort.closedPromise);
             assert.isTrue(fakePort.isClosed());
             assert.strictEqual(relay.activeSocketCount(ENV_ID), 0);
+
+            // A sign-out or an account switch: the new Chat view may come before the old one
+            // goes. The old view's report ends with it, its late report changes nothing, and an
+            // open request reaches only the view registered now.
+            const newSent: Array<unknown> = [];
+            relay.registerChatView({
+              id: 56,
+              isDestroyed: () => false,
+              send: (_channel, payload) => newSent.push(payload),
+            });
+            assert.strictEqual(relay.activeEnvironment(), ENV_ID);
+            relay.unregisterChatView(55);
+            assert.isNull(relay.activeEnvironment());
+            const sentBeforeSwitch = sentToView.length;
+            activeHandler(authorizedEvent, { environmentId: ENV_ID });
+            assert.isNull(relay.activeEnvironment());
+            relay.openEnvironment(ENV_ID);
+            assert.strictEqual(sentToView.length, sentBeforeSwitch);
+            // The new view gets the request once it has its list (its first report).
+            assert.deepStrictEqual(newSent, []);
+            const newMain = makeMainFrame("lazurio-app://shell/index.html");
+            activeHandler(
+              {
+                sender: { id: 56, isDestroyed: () => false, mainFrame: newMain },
+                senderFrame: newMain,
+              },
+              { environmentId: null },
+            );
+            assert.deepStrictEqual(newSent, [
+              { kind: "prepare", requestId: 2, environmentId: ENV_ID },
+            ]);
+            activeHandler(
+              {
+                sender: { id: 56, isDestroyed: () => false, mainFrame: newMain },
+                senderFrame: newMain,
+              },
+              { environmentId: ENV_ID },
+            );
+            assert.strictEqual(relay.activeEnvironment(), ENV_ID);
+            // The catalog empties and lists the same id again: the earlier report does not
+            // come back; only a new report from Chat sets it.
+            listsNone = true;
+            relay.notifyEnvironmentsChanged();
+            assert.isNull(relay.activeEnvironment());
+            listsNone = false;
+            relay.notifyEnvironmentsChanged();
+            assert.isNull(relay.activeEnvironment());
+            activeHandler(
+              {
+                sender: { id: 56, isDestroyed: () => false, mainFrame: newMain },
+                senderFrame: newMain,
+              },
+              { environmentId: ENV_ID },
+            );
+            assert.strictEqual(relay.activeEnvironment(), ENV_ID);
+            // A sign-out ends the report at once, before any view goes.
+            for (const listener of invalidationListeners) {
+              listener({ environmentId: ENV_ID, reason: "signed-out" });
+            }
+            assert.isNull(relay.activeEnvironment());
+            relay.unregisterChatView(56);
+            assert.isNull(relay.activeEnvironment());
           }),
         );
       }),
@@ -1247,5 +1362,296 @@ describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252
         Effect.scoped,
         Effect.provide(Layer.mergeAll(NodeFileSystem.layer, EffectNodePath.layer)),
       ),
+  );
+});
+
+// The switcher's choice reaches Chat only once Chat has its list, and the top bar learns whether
+// Chat opened it (Lazurio/lazurio-app-v2#63): Chat ignores an open request before its list arrives
+// and always reports once when it does.
+describe("NativeChatRelay opens the switcher's choice in Chat by numbered orders (§4)", () => {
+  const ENV_B = "00000000-0000-4000-8000-0000000e0002";
+  const TIMEOUT = 20_000;
+  const FAILED_SHOWN = 8_000;
+
+  // Timers that run only when the test moves the clock.
+  const makeTimers = () => {
+    let now = 0;
+    let nextId = 1;
+    const timers = new Map<number, { readonly at: number; readonly run: () => void }>();
+    return {
+      setTimer: (run: () => void, ms: number) => {
+        const id = nextId;
+        nextId += 1;
+        timers.set(id, { at: now + ms, run });
+        return id;
+      },
+      clearTimer: (timer: unknown) => {
+        timers.delete(timer as number);
+      },
+      advance: (ms: number) => {
+        const until = now + ms;
+        for (;;) {
+          const due = [...timers.entries()]
+            .filter(([, timer]) => timer.at <= until)
+            .toSorted((a, b) => a[1].at - b[1].at)[0];
+          if (due === undefined) break;
+          timers.delete(due[0]);
+          now = due[1].at;
+          due[1].run();
+        }
+        now = until;
+      },
+      pending: () => timers.size,
+      now: () => now,
+    };
+  };
+
+  const withRelay = (
+    test: (setup: {
+      readonly relay: Effect.Success<ReturnType<typeof serveNativeChatRelay>>;
+      readonly timers: ReturnType<typeof makeTimers>;
+      readonly addView: (id: number) => Array<unknown>;
+      readonly report: (viewId: number, environmentId: string | null) => void;
+      readonly answer: (viewId: number, answer: unknown) => void;
+      readonly unregister: (viewId: number) => void;
+      readonly panel: Array<string>;
+      readonly signOut: () => void;
+      readonly unlist: (environmentId: string) => void;
+      readonly states: Array<string>;
+    }) => void,
+  ) =>
+    Effect.gen(function* () {
+      const catalog = makeCatalog(
+        [ENV_ID, ENV_B].map((id, index) => ({
+          id,
+          kind: "work",
+          baseHost: `env-0${index + 1}.example.lazurio.io`,
+          apps: ["launchpad", "t3code"],
+          state: "active",
+        })),
+        () => ({ name: "Pracovní stanice" }),
+      );
+      const unlisted = new Set<string>();
+      const invalidationListeners = new Set<(event: CredentialInvalidationEvent) => void>();
+      const { ipc, messageHandlers } = makeFakeRelayIpc();
+      const timers = makeTimers();
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const relay = yield* serveNativeChatRelay({
+            catalog: {
+              ...catalog,
+              listAvailable: () =>
+                catalog.listAvailable().filter((entry) => !unlisted.has(entry.environmentId)),
+            },
+            session: {
+              connect: () => Effect.die(new Error("not needed")),
+              getActiveGrant: () => Effect.succeedNone,
+              reportUpstreamRefusal: () => Effect.void,
+              onCredentialsInvalidated: (listener) => {
+                invalidationListeners.add(listener);
+                return () => {
+                  invalidationListeners.delete(listener);
+                };
+              },
+            },
+            transport: {
+              requestAuthenticatedHttp: () => Effect.die(new Error("not needed")),
+              issueWebSocketTicketFor: () => Effect.die(new Error("not needed")),
+              connectWebSocketPath: () => Effect.die(new Error("not needed")),
+            },
+            openExternal: async () => false,
+            ipc,
+            openTimeoutMs: TIMEOUT,
+            failedShownMs: FAILED_SHOWN,
+            now: timers.now,
+            setTimer: timers.setTimer,
+            clearTimer: timers.clearTimer,
+          });
+          const activeHandler = messageHandlers.get(CHAT_ACTIVE_ENVIRONMENT_CHANNEL);
+          if (activeHandler === undefined) throw new Error("missing activeHandler");
+          // Every state the top bar would learn, in order.
+          const states: Array<string> = [];
+          relay.onOpenStateChange(() => {
+            const state = relay.openState();
+            states.push(state === null ? "none" : `${state.phase} ${state.environmentId}`);
+          });
+          const panel: Array<string> = [];
+          relay.onOpened((environmentId) => panel.push(environmentId));
+          const fromView = (viewId: number, payload: unknown) => {
+            const frame = makeMainFrame("lazurio-app://shell/index.html");
+            activeHandler(
+              {
+                sender: { id: viewId, isDestroyed: () => false, mainFrame: frame },
+                senderFrame: frame,
+              },
+              payload,
+            );
+          };
+          test({
+            relay,
+            timers,
+            addView: (id) => {
+              const opened: Array<unknown> = [];
+              relay.registerChatView({
+                id,
+                isDestroyed: () => false,
+                send: (channel, payload) => {
+                  if (channel === CHAT_OPEN_ENVIRONMENT_CHANNEL) opened.push(payload);
+                },
+              });
+              return opened;
+            },
+            report: (viewId, environmentId) => fromView(viewId, { environmentId }),
+            answer: fromView,
+            unregister: (viewId) => relay.unregisterChatView(viewId),
+            panel,
+            signOut: () => {
+              for (const listener of invalidationListeners) {
+                listener({ environmentId: ENV_ID, reason: "signed-out" });
+              }
+            },
+            unlist: (environmentId) => {
+              unlisted.add(environmentId);
+              relay.notifyEnvironmentsChanged();
+            },
+            states,
+          });
+        }),
+      );
+      // The relay's scope closed: no timer of it is left.
+      assert.strictEqual(timers.pending(), 0);
+    });
+
+  const prepare = (requestId: number, environmentId: string) => ({
+    kind: "prepare",
+    requestId,
+    environmentId,
+  });
+
+  it.effect("waits for a Chat view's first report, then prepares, commits and follows opened", () =>
+    withRelay(({ relay, addView, report, answer, panel, states }) => {
+      relay.openEnvironment("not-listed");
+      assert.isNull(relay.openState());
+      // The choice comes before any Chat view: nobody to send it to, but it is kept.
+      relay.openEnvironment(ENV_B);
+      assert.deepStrictEqual(relay.openState(), { phase: "opening", environmentId: ENV_B });
+      const first = addView(31);
+      const other = addView(32);
+      assert.deepStrictEqual(first, []);
+      // Its list arrives and Chat reports once: the order goes, once, only to that view.
+      report(31, null);
+      assert.deepStrictEqual(first, [prepare(1, ENV_B)]);
+      assert.deepStrictEqual(other, []);
+      // Only Chat's answer counts, not its report of the chosen id.
+      report(31, ENV_B);
+      assert.deepStrictEqual(panel, []);
+      answer(31, { kind: "ready", requestId: 1 });
+      assert.deepStrictEqual(first, [prepare(1, ENV_B), { kind: "commit", requestId: 1 }]);
+      assert.deepStrictEqual(relay.openState(), { phase: "finishing", environmentId: ENV_B });
+      answer(31, { kind: "opened", requestId: 1 });
+      assert.deepStrictEqual(panel, [ENV_B]);
+      assert.isNull(relay.openState());
+      assert.deepStrictEqual(states, [`opening ${ENV_B}`, `finishing ${ENV_B}`, "none"]);
+    }),
+  );
+
+  it.effect("takes only well-formed answers of the view the order went to", () =>
+    withRelay(({ relay, addView, report, answer, panel }) => {
+      const view = addView(41);
+      report(41, null);
+      relay.openEnvironment(ENV_B);
+      answer(41, { kind: "ready", requestId: 0 });
+      answer(41, { kind: "ready", requestId: 1.5 });
+      answer(41, { kind: "done", requestId: 1 });
+      answer(41, { kind: "ready" });
+      answer(42, { kind: "ready", requestId: 1 });
+      assert.deepStrictEqual(view, [prepare(1, ENV_B)]);
+      answer(41, { kind: "opened", requestId: 1 });
+      assert.deepStrictEqual(panel, []);
+    }),
+  );
+
+  it.effect("cancels at the deadline, says so a while, and a later view gets nothing", () =>
+    withRelay(({ relay, addView, report, timers, states }) => {
+      const opened = addView(51);
+      report(51, null);
+      relay.openEnvironment(ENV_B);
+      timers.advance(TIMEOUT - 1);
+      assert.deepStrictEqual(relay.openState(), { phase: "opening", environmentId: ENV_B });
+      timers.advance(1);
+      assert.deepStrictEqual(relay.openState(), { phase: "failed", environmentId: ENV_B });
+      assert.deepStrictEqual(opened, [prepare(1, ENV_B), { kind: "cancel", requestId: 1 }]);
+      const late = addView(52);
+      report(52, null);
+      assert.deepStrictEqual(late, []);
+      timers.advance(FAILED_SHOWN);
+      assert.isNull(relay.openState());
+      assert.deepStrictEqual(states, [`opening ${ENV_B}`, `failed ${ENV_B}`, "none"]);
+    }),
+  );
+
+  it.effect("prepares a choice after a commit only once Chat confirmed the cancel", () =>
+    withRelay(({ relay, addView, report, answer, panel }) => {
+      const view = addView(61);
+      report(61, null);
+      relay.openEnvironment(ENV_B);
+      answer(61, { kind: "ready", requestId: 1 });
+      relay.openEnvironment(ENV_ID);
+      assert.deepStrictEqual(view.slice(2), [{ kind: "cancel", requestId: 1 }]);
+      // Opened by the earlier order while a newer choice waits: the panel stays.
+      answer(61, { kind: "opened", requestId: 1 });
+      answer(61, { kind: "cancelled", requestId: 1 });
+      assert.deepStrictEqual(view.slice(3), [prepare(2, ENV_ID)]);
+      answer(61, { kind: "ready", requestId: 2 });
+      answer(61, { kind: "opened", requestId: 2 });
+      assert.deepStrictEqual(panel, [ENV_ID]);
+    }),
+  );
+
+  it.effect("asks Chat even for the Environment it already works in", () =>
+    withRelay(({ relay, addView, report }) => {
+      const view = addView(81);
+      report(81, ENV_ID);
+      relay.openEnvironment(ENV_ID);
+      assert.deepStrictEqual(view, [prepare(1, ENV_ID)]);
+    }),
+  );
+
+  it.effect("ends the choice on sign-out, with its document and when it leaves the catalog", () =>
+    withRelay(({ relay, addView, report, answer, timers, signOut, unlist, unregister, panel }) => {
+      const view = addView(71);
+      report(71, null);
+      relay.openEnvironment(ENV_ID);
+      signOut();
+      assert.isNull(relay.openState());
+      timers.advance(TIMEOUT * 2);
+      assert.isNull(relay.openState());
+      // A new document after sign-out; the old request's answer takes nothing.
+      const next = addView(72);
+      report(72, null);
+      relay.openEnvironment(ENV_B);
+      answer(71, { kind: "ready", requestId: 1 });
+      answer(72, { kind: "ready", requestId: 1 });
+      assert.deepStrictEqual(next, [prepare(2, ENV_B)]);
+      // The view goes: the request ends quietly.
+      unregister(72);
+      assert.isNull(relay.openState());
+      // The chosen Environment leaves the catalog before the commit: Chat stops.
+      const third = addView(73);
+      report(73, null);
+      relay.openEnvironment(ENV_B);
+      unlist(ENV_B);
+      assert.deepStrictEqual(third, [prepare(3, ENV_B), { kind: "cancel", requestId: 3 }]);
+      assert.isNull(relay.openState());
+      assert.deepStrictEqual(view, [prepare(1, ENV_ID)]);
+      assert.deepStrictEqual(panel, []);
+    }),
+  );
+
+  it.effect("ends a pending choice and its timer when the relay closes", () =>
+    withRelay(({ relay, timers }) => {
+      relay.openEnvironment(ENV_ID);
+      assert.strictEqual(timers.pending(), 1);
+    }),
   );
 });

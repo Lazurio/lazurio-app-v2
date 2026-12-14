@@ -215,6 +215,13 @@ export interface TabsText {
     // The saved file's sentence is a button that shows the file in its folder.
     readonly show: string;
   };
+  // The switcher's choice while Chat opens it, finishes it, and when it did not
+  // (main/ChatOpenRequests.ts): {environment} is the Environment as the frame's label names it.
+  readonly chatOpen: {
+    readonly opening: string;
+    readonly finishing: string;
+    readonly failed: string;
+  };
   // The strip without a page (no tab): its place says so, and the label stays.
   readonly noPage: string;
   // A tab whose page asked for the microphone, which the app refused: its icon, and the bubble's
@@ -515,7 +522,7 @@ interface SwitcherText {
   readonly title: string;
   // "{keys}" stands for the shortcut, as the system writes it.
   readonly shortcut: string;
-  // What the choice changes: the right panel and the window's frame, never Chat (v2#48).
+  // What the frame shows and what a choice does: asks Chat for a new thread there, the right panel's.
   readonly scope: string;
   readonly search: string;
   readonly close: string;
@@ -539,13 +546,14 @@ const cs: Text = {
   frame: { shared: "Sdílené", serviced: "Cizí Prostředí" },
   switcher: {
     none: "Prostředí",
-    open: "Prostředí pravého panelu",
-    title: "Prostředí pravého panelu",
+    open: "Prostředí",
+    title: "Prostředí",
     shortcut: "Zkratka: {keys}",
-    scope: "Volba změní pravý panel a rámeček okna. Chat dál ukazuje vlákna všech Prostředí.",
+    scope:
+      "Rámeček okna ukazuje Prostředí vlákna, ve kterém pracujete. Volba jiného Prostředí požádá Chat o nové vlákno v něm a ukáže ho v pravém panelu, když je otevřený.",
     search: "Hledat Prostředí",
     close: "Zavřít",
-    current: "V panelu",
+    current: "Aktuální",
     empty: "Hledání neodpovídá žádné Prostředí.",
     recent: "Naposledy",
     home: "Domů (vaše Prostředí)",
@@ -963,6 +971,11 @@ const cs: Text = {
       failed: "Nepodařilo se stáhnout: {name}",
       show: "Zobrazit ve složce",
     },
+    chatOpen: {
+      opening: "Otevírám v Chatu Prostředí {environment}…",
+      finishing: "Dokončuji otevření Prostředí {environment}…",
+      failed: "Chat Prostředí {environment} neotevřel. Zkuste volbu znovu.",
+    },
     noPage: "Žádná otevřená stránka",
     microphone: {
       icon: "Mikrofon nepovolen",
@@ -1041,14 +1054,14 @@ const en: Text = {
   frame: { shared: "Shared", serviced: "Someone else's Environment" },
   switcher: {
     none: "Environment",
-    open: "Right panel's Environment",
-    title: "Right panel's Environment",
+    open: "Environment",
+    title: "Environment",
     shortcut: "Shortcut: {keys}",
     scope:
-      "The choice changes the right panel and the window's frame. Chat keeps showing every Environment's threads.",
+      "The window's frame shows the Environment of the thread you work in. Choosing another one asks Chat for a new thread there and shows it in the right panel when that is open.",
     search: "Search Environments",
     close: "Close",
-    current: "In the panel",
+    current: "Current",
     empty: "No Environment matches the search.",
     recent: "Recent",
     home: "Home (your Environments)",
@@ -1465,6 +1478,11 @@ const en: Text = {
       saved: "Downloaded to {folder}: {name}",
       failed: "Could not download: {name}",
       show: "Show in folder",
+    },
+    chatOpen: {
+      opening: "Opening {environment} in Chat…",
+      finishing: "Finishing opening {environment}…",
+      failed: "Chat did not open {environment}. Try choosing it again.",
     },
     noPage: "No page open",
     microphone: {

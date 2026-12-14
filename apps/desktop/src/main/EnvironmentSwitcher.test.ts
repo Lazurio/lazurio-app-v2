@@ -112,6 +112,21 @@ describe("the Environment switcher's model", () => {
     });
   });
 
+  it("picks for Native Chat: the dialog closes, the row is recent, the current one stays", () => {
+    const before: Switcher.SwitcherState = { ...Switcher.initial, current: Option.some("a") };
+    const state = Switcher.moved(ALL, Switcher.toggled(before), 1);
+    const choice = Switcher.picked(ALL, state);
+    assert.deepStrictEqual(choice.environmentId, Switcher.chosen(ALL, state).environmentId);
+    assert.deepStrictEqual(choice.state.current, Option.some("a"));
+    assert.deepStrictEqual(choice.state.dialog, Switcher.closed(state).dialog);
+    assert.deepStrictEqual(choice.state.recent, Switcher.chosen(ALL, state).state.recent);
+  });
+
+  it("selects only a listed Environment once Chat opened it", () => {
+    assert.deepStrictEqual(Switcher.selected(ALL, Switcher.initial, "b").current, Option.some("b"));
+    assert.deepStrictEqual(Switcher.selected(ALL, Switcher.initial, "gone"), Switcher.initial);
+  });
+
   it("keeps five recent ones at most", () => {
     let state = Switcher.initial;
     for (const id of ["a", "b", "c", "d", "e", "f"]) {
@@ -179,6 +194,38 @@ describe("the Environment switcher's model", () => {
       [SERVICED.name],
     );
     assert.strictEqual(Switcher.switcherViewOf([], Switcher.initial).current, null);
+  });
+
+  it("shows the Environment of the thread open in Chat while it is listed, else the panel's", () => {
+    const chosenWork: Switcher.SwitcherState = { ...Switcher.initial, current: Option.some("b") };
+    // Chat's open thread wins over the panel's choice: that is where the person's work goes.
+    assert.strictEqual(
+      Switcher.shownOf(ALL, chosenWork, Option.some(TEAM.environmentId)).pipe(
+        Option.map((each) => each.name),
+        Option.getOrNull,
+      ),
+      TEAM.name,
+    );
+    const view = Switcher.switcherViewOf(ALL, chosenWork, Option.some(TEAM.environmentId));
+    assert.strictEqual(view.current?.name, TEAM.name);
+    // An id the catalog does not list, or none, falls back to the panel's Environment.
+    for (const chat of [Option.some("not-listed"), Option.none<string>()]) {
+      assert.strictEqual(
+        Switcher.shownOf(ALL, chosenWork, chat).pipe(
+          Option.map((each) => each.name),
+          Option.getOrNull,
+        ),
+        WORK.name,
+      );
+    }
+    // The right panel keeps the person's choice, whatever Chat shows.
+    assert.strictEqual(
+      Switcher.panelOf(ALL, chosenWork).pipe(
+        Option.map((each) => each.name),
+        Option.getOrNull,
+      ),
+      WORK.name,
+    );
   });
 
   it("marks only an Environment the person services, by its access, whatever its kind", () => {

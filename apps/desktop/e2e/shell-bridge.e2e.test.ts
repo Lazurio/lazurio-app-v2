@@ -15,6 +15,7 @@ import { _electron, type ElectronApplication } from "playwright-core";
 import { selfSigned } from "./certificate.ts";
 import { columnPage } from "./local-page.ts";
 import { removeUserData, temporaryUserData } from "./user-data.ts";
+import { answerOpenOrders } from "./chat-answers.ts";
 
 const A = "launchpad.env-a.e2e.lazurio.io";
 const B = "launchpad.env-b.e2e.lazurio.io";
@@ -155,6 +156,7 @@ describe("the shell's bridge", () => {
       switcher: "object",
       panel: false,
     });
+    await answerOpenOrders(app);
     // The app's own column is a local page too, but no top bar of the unified window.
     await columnPage(app);
     assert.strictEqual(await askFromColumn(app), "refused");

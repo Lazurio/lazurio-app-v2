@@ -313,7 +313,7 @@ const collectTsFiles = (
 
 describe("Option 1 no-local-backend and feature-flagged boundary contract", () => {
   it.effect(
-    "keeps preload.ts untouched, restricts chat-preload.ts to v2 lazurioDesktopHost with exactly 3 channels, gates main.ts behind an off-by-default flag, and forbids local-backend code",
+    "keeps preload.ts untouched, restricts chat-preload.ts to v2 lazurioDesktopHost with exactly 5 channels, gates main.ts behind an off-by-default flag, and forbids local-backend code",
     () =>
       Effect.gen(function* () {
         const fileSystem = yield* FileSystem.FileSystem;
@@ -334,8 +334,8 @@ describe("Option 1 no-local-backend and feature-flagged boundary contract", () =
           assert.notInclude(preloadSource, forbidden);
         }
 
-        // Isolated chat-preload.ts exposes ONLY window.lazurioDesktopHost (v2) with exactly the 3
-        // allowlisted IPC channels (`chat-environments`, `chat-socket-open`, `chat-open-external`).
+        // Isolated chat-preload.ts exposes ONLY window.lazurioDesktopHost (v2) with exactly the 5
+        // allowlisted IPC channels (environments, socket, external link, active and open Environment).
         const chatPreloadSource = yield* fileSystem.readFileString(
           path.join(srcRoot, "preload/chat-preload.ts"),
         );
@@ -347,7 +347,9 @@ describe("Option 1 no-local-backend and feature-flagged boundary contract", () =
           (match) => match[1] ?? "",
         );
         assert.deepStrictEqual(declaredChannels.toSorted(), [
+          "lazurio:chat-active-environment",
           "lazurio:chat-environments",
+          "lazurio:chat-open-environment",
           "lazurio:chat-open-external",
           "lazurio:chat-socket-open",
         ]);

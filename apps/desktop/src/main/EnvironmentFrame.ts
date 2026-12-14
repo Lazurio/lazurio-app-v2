@@ -15,12 +15,15 @@ export interface EnvironmentFrame {
 export const FRAME_WIDTH = 3;
 export const FRAME_COLOR = { blue: "#3e63dd", red: "#e5484d" } as const;
 
+// The Environment as the frame's label names it: its name, its Organization after it.
+export const labelOf = (environment: Pick<SwitcherEnvironment, "name" | "organization">): string =>
+  environment.organization === undefined
+    ? environment.name
+    : `${environment.name} · ${environment.organization}`;
+
 export const frameOf = (environment: SwitcherEnvironment | undefined): EnvironmentFrame | null => {
   if (environment === undefined) return null;
-  const label =
-    environment.organization === undefined
-      ? environment.name
-      : `${environment.name} · ${environment.organization}`;
+  const label = labelOf(environment);
   if (environment.access === "service") return { tone: "red", environment: label };
   if (environment.kind === "team") return { tone: "blue", environment: label };
   return null;

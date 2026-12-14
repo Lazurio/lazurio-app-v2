@@ -1,6 +1,6 @@
 // End-to-end: proves Native Chat is completely inert when LAZURIO_APP_NATIVE_CHAT is off
 // (default), and when enabled serves the pinned Lazurio/t3code Chat UI bundle strictly inside
-// isolated persist:lazurio-chat with narrow 3-channel window.lazurioDesktopHost (Varianta C+),
+// isolated persist:lazurio-chat with narrow 5-channel window.lazurioDesktopHost (Varianta C+),
 // pinned 4-hash script CSP (no script unsafe-inline, connect-src 'self' lazurio-app:), Local
 // environment OFF, fail-closed connection catalog, zero external requests, and zero IndexedDB.
 // @effect-diagnostics-next-line nodeBuiltinImport:off - The test checks userData and chat-bundle.lock.
@@ -76,11 +76,17 @@ describe("Native Chat feature flag and isolated real Chat UI bundle (E2E)", () =
       return {
         hasChatPartitionContents,
         chatHandlers: handlers.filter((channel) => channel.startsWith("lazurio:chat-")),
+        // Plain `ipcMain.on` listeners too (the Chat's active-Environment report, socket ports).
+        chatListeners: ipcMain
+          .eventNames()
+          .map(String)
+          .filter((channel) => channel.startsWith("lazurio:chat-")),
         chatMenuLabels: menuLabels.filter((label) => /chat/iu.test(label)),
       };
     });
     assert.isFalse(mainCheck.hasChatPartitionContents);
     assert.deepStrictEqual(mainCheck.chatHandlers, []);
+    assert.deepStrictEqual(mainCheck.chatListeners, []);
     assert.deepStrictEqual(mainCheck.chatMenuLabels, []);
 
     const chatPartitionDir = NodePath.join(userData, "Partitions", "lazurio-chat");
@@ -89,7 +95,7 @@ describe("Native Chat feature flag and isolated real Chat UI bundle (E2E)", () =
     await app.close();
   });
 
-  it("loads the pinned Lazurio Chat bundle strictly inside persist:lazurio-chat with 3-channel host, pinned script-hash CSP, Local environment OFF, and zero external egress", async () => {
+  it("loads the pinned Lazurio Chat bundle strictly inside persist:lazurio-chat with 5-channel host, pinned script-hash CSP, Local environment OFF, and zero external egress", async () => {
     const lockPath = NodePath.resolve(import.meta.dirname, "..", "chat-bundle.lock");
     const lock = JSON.parse(NodeFS.readFileSync(lockPath, "utf8")) as {
       readonly bridgeContract: string;
@@ -409,7 +415,7 @@ describe("Native Chat feature flag and isolated real Chat UI bundle (E2E)", () =
     assert.isFalse(verification.nonChatInChatPartition);
     assert.isTrue(verification.hasChatMenuItem);
 
-    // Preload boundary (Varianta C+: narrow 3-channel lazurioDesktopHost, no lazurio / lazurioChat).
+    // Preload boundary (Varianta C+: narrow 5-channel lazurioDesktopHost, no lazurio / lazurioChat).
     assert.isFalse(verification.bootState.hasLazurio);
     assert.isFalse(verification.bootState.hasLazurioChat);
     assert.isTrue(verification.bootState.hasDesktopHost);

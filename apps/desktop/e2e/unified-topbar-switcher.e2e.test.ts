@@ -11,6 +11,7 @@ import * as Effect from "effect/Effect";
 import { _electron, type ElectronApplication } from "playwright-core";
 
 import { removeUserData, temporaryUserData } from "./user-data.ts";
+import { answerOpenOrders } from "./chat-answers.ts";
 
 let app: ElectronApplication | undefined;
 let userData: string | undefined;
@@ -146,6 +147,7 @@ describe("the unified window's Environment switcher", () => {
           const running = await launch();
           app = running;
           await inBarWhen(running, `document.querySelector(".unified-switch") !== null`, "true");
+          await answerOpenOrders(running);
           // Chat's page holds the keys, as when a person types there.
           for (;;) {
             const pressed = await running.evaluate(({ session, webContents }) => {
@@ -174,7 +176,8 @@ describe("the unified window's Environment switcher", () => {
           assert.strictEqual(rows.length, 2);
           assert.isTrue(await keysInBar(running));
           const second = rows[1] ?? "";
-          // Down and Enter choose the second row: the dialog closes and the button names it.
+          // Down and Enter choose the second row: the dialog closes, and the button names it once
+          // Chat opened it (v2-boundary §4).
           await press(running, "bar", "Down");
           await inBarWhen(
             running,
@@ -183,7 +186,11 @@ describe("the unified window's Environment switcher", () => {
           );
           await press(running, "bar", "Return");
           assert.strictEqual(
-            await inBarWhen(running, `!(${DIALOG_OPEN}) && (${NAME}) !== ""`, NAME),
+            await inBarWhen(
+              running,
+              `!(${DIALOG_OPEN}) && (${NAME}) === ${JSON.stringify(second)}`,
+              NAME,
+            ),
             second,
           );
           while (!(await chatFocused(running))) {

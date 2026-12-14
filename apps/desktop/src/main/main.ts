@@ -148,6 +148,7 @@ const testHooks = Effect.gen(function* () {
       authIssuer: Option.none<string>(),
       revocationWithin: Option.none<number>(),
       navigationStallAfter: Option.none<number>(),
+      chatOpenTimeout: Option.none<number>(),
       openBrowser: openInSystemBrowser,
       helperStarted: (_name: string, _pid: number) => {},
       fixtures: false,
@@ -214,6 +215,10 @@ const testHooks = Effect.gen(function* () {
   );
   // A test that stalls a remote server uses a shorter wait before the slow-navigation cover shows.
   const navigationStallAfter = yield* Config.option(Config.Number("LAZURIO_APP_E2E_STALL_MS"));
+  // A test of a switcher choice Chat cannot open waits less than 20 s for the failure note.
+  const chatOpenTimeout = yield* Config.option(
+    Config.Number("LAZURIO_APP_E2E_CHAT_OPEN_TIMEOUT_MS"),
+  );
   const observer: Hardening.NavigationObserver = {
     openExternally: (url) => {
       process.stdout.write(`lazurio-app-e2e system-browser ${url}\n`);
@@ -322,6 +327,7 @@ const testHooks = Effect.gen(function* () {
     authIssuer,
     revocationWithin,
     navigationStallAfter,
+    chatOpenTimeout,
     openBrowser,
     helperStarted,
     nativeChatEnvironments,
@@ -926,6 +932,8 @@ const program = Effect.gen(function* () {
   yield* Hardening.guardAllWebContents(hooks.observer);
   // Native Chat's catalog, once Native Chat starts below.
   let chatCatalog = Option.none<ChatCatalogSession.ChatCatalogSession>();
+  // Native Chat's relay: the Environment of Chat's open thread, and the switcher's open requests.
+  let chatRelay = Option.none<NativeChatRelay.NativeChatRelay>();
   // The jump to an Environment (EnvironmentShortcut.ts), with Native Chat: it picks Chat's
   // Environment from its catalog, and the unified window's top bar draws it (ShellBridge.ts).
   let environmentSwitcher = Option.none<EnvironmentSwitcher.EnvironmentSwitcher>();
@@ -949,15 +957,20 @@ const program = Effect.gen(function* () {
         );
       },
     });
-  // The 0248 frame around the Environment shown: the switcher's choice, else the catalog's first.
+  // The listed Environment of the thread open in Chat, as Chat tells it (NativeChatRelay).
+  const chatActive = (): Option.Option<string> =>
+    Option.flatMap(chatRelay, (relay) => Option.fromNullOr(relay.activeEnvironment()));
+  // The 0248 frame around the Environment shown: Chat's open thread's, else the right panel's.
   const shownFrame = (switcher: EnvironmentSwitcher.EnvironmentSwitcher) =>
     Effect.map(switcher.state, (state) =>
       EnvironmentFrame.frameOf(
-        Option.getOrUndefined(EnvironmentSwitcher.shownOf(switcherEnvironments(), state)),
+        Option.getOrUndefined(
+          EnvironmentSwitcher.shownOf(switcherEnvironments(), state, chatActive()),
+        ),
       ),
     );
   if (nativeChatEnabled) {
-    const switcher = yield* EnvironmentSwitcher.make(switcherEnvironments);
+    const switcher = yield* EnvironmentSwitcher.make(switcherEnvironments, chatActive);
     environmentSwitcher = Option.some(switcher);
     const run = Effect.runForkWith(yield* Effect.context<never>());
     yield* EnvironmentShortcut.catchSwitcherShortcut(
@@ -1698,6 +1711,10 @@ const program = Effect.gen(function* () {
       transport: chatTransport,
       clockSkewMessage: nativeChatText.clockSkew,
       retryLabel: nativeChatText.retry,
+      ...Option.match(hooks.chatOpenTimeout, {
+        onNone: () => ({}),
+        onSome: (millis) => ({ openTimeoutMs: millis }),
+      }),
       openExternal: (url) =>
         Electron.shell.openExternal(url).then(
           () => true,
@@ -1708,6 +1725,7 @@ const program = Effect.gen(function* () {
       Effect.sync(() => catalog.onChange(relay.notifyEnvironmentsChanged)),
       (stop) => Effect.sync(stop),
     );
+    chatRelay = Option.some(relay);
     yield* LocalScheme.serveChatBundle(path.join(appPath, "dist-chat"), {
       session: chatSession,
       inlineScriptHashes: chatBundleLock.inlineScriptHashes,
@@ -1738,7 +1756,25 @@ const program = Effect.gen(function* () {
   // The unified main window's top bar bridge: always active (round 7.3); switcher and 0248 frame
   // populate only when Native Chat is enabled and mounted.
   const shellBridge = yield* ShellBridge.serve({
-    ...(Option.isSome(environmentSwitcher) ? { switcher: environmentSwitcher.value } : {}),
+    // With Native Chat a choice in the switcher goes to Chat first; the right panel follows once
+    // Chat opened it (relay.onOpened below, v2-boundary §4).
+    ...(Option.isSome(environmentSwitcher)
+      ? {
+          switcher: Option.match(chatRelay, {
+            onNone: () => environmentSwitcher.value,
+            onSome: (relay) => ({
+              ...environmentSwitcher.value,
+              choose: environmentSwitcher.value.pick.pipe(
+                Effect.tap((picked) =>
+                  Effect.sync(() =>
+                    Option.map(picked, (environmentId) => relay.openEnvironment(environmentId)),
+                  ),
+                ),
+              ),
+            }),
+          }),
+        }
+      : {}),
     frame: Option.match(environmentSwitcher, {
       onNone: () => Effect.succeed(null),
       onSome: (switcher) =>
@@ -1767,6 +1803,22 @@ const program = Effect.gen(function* () {
         onNone: () => undefined,
         onSome: (controls) => controls.download(),
       }),
+    // The switcher's choice Chat is opening or did not open, named as the frame names it.
+    ...Option.match(chatRelay, {
+      onNone: () => ({}),
+      onSome: (relay) => ({
+        chatOpen: () => {
+          const open = relay.openState();
+          if (open === null) return undefined;
+          const environment = switcherEnvironments().find(
+            (each) => each.environmentId === open.environmentId,
+          );
+          return environment === undefined
+            ? undefined
+            : { phase: open.phase, environment: EnvironmentFrame.labelOf(environment) };
+        },
+      }),
+    }),
     onBack: () => {
       if (Option.isSome(windowControls)) windowControls.value.goBack();
     },
@@ -1780,6 +1832,14 @@ const program = Effect.gen(function* () {
       if (Option.isSome(windowControls)) windowControls.value.showDownload();
     },
   });
+  // The top bar says while Chat opens the switcher's choice, and when it did not.
+  if (Option.isSome(chatRelay)) {
+    const relay = chatRelay.value;
+    yield* Effect.acquireRelease(
+      Effect.sync(() => relay.onOpenStateChange(shellBridge.changed)),
+      (stop) => Effect.sync(stop),
+    );
+  }
   // The window's 0248 frame and the right panel follow the Environment shown when Native Chat is on.
   if (Option.isSome(environmentSwitcher) && Option.isSome(chatCatalog)) {
     const switcher = environmentSwitcher.value;
@@ -1805,6 +1865,28 @@ const program = Effect.gen(function* () {
       Effect.sync(() => switcher.onChange(follow)),
       (stop) => Effect.sync(stop),
     );
+    // Chat's open thread moved to another Environment: the frame and the bar follow it. Chat
+    // opened the switcher's latest choice: the right panel follows it.
+    if (Option.isSome(chatRelay)) {
+      const relay = chatRelay.value;
+      yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          relay.onOpened((environmentId) => {
+            Effect.runForkWith(panelServices)(switcher.select(environmentId));
+          }),
+        ),
+        (stop) => Effect.sync(stop),
+      );
+      yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          // The bar subscribes to the switcher (ShellBridge), so this redraws it and the frame.
+          relay.onActiveEnvironmentChange(() => {
+            Effect.runForkWith(panelServices)(switcher.refreshed);
+          }),
+        ),
+        (stop) => Effect.sync(stop),
+      );
+    }
     yield* Effect.acquireRelease(
       Effect.sync(() =>
         catalog.onChange(() => {

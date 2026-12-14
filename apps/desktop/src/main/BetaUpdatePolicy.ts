@@ -13,6 +13,7 @@ const Zip = Schema.Struct({
   sha512: Schema.String.check(Schema.isPattern(/^[A-Za-z0-9+/]{85}[AQgw]==$/u)),
   size: Schema.Number.check(Schema.isInt(), Schema.isGreaterThan(0)),
 });
+export type BetaZip = typeof Zip.Type;
 const decode = Schema.decodeUnknownOption(
   Schema.Struct({
     host: Schema.Struct({
@@ -73,9 +74,13 @@ const validBase = (value: string, arch: "arm64" | "x64"): boolean => {
 // The host supplies the approved source and target architecture independently of UpdateInfo.
 // A transport must supply the actual manifest URL and redirect history. This checks only
 // metadata consistency, never entitlement, downloaded bytes or the native signature.
-export const acceptsBetaUpdate = (host: unknown, response: unknown, info: unknown): boolean => {
+export const selectBetaZip = (
+  host: unknown,
+  response: unknown,
+  info: unknown,
+): Option.Option<BetaZip> => {
   const decoded = decode({ host, response, info });
-  if (Option.isNone(decoded)) return false;
+  if (Option.isNone(decoded)) return Option.none();
   const {
     host: { source, arch, running },
     response: manifest,
@@ -88,7 +93,7 @@ export const acceptsBetaUpdate = (host: unknown, response: unknown, info: unknow
     ["latest", "stable", "nightly"].includes(channel) ||
     manifest.url !== `${url}${channel}-mac.yml`
   ) {
-    return false;
+    return Option.none();
   }
 
   const {
@@ -104,11 +109,14 @@ export const acceptsBetaUpdate = (host: unknown, response: unknown, info: unknow
     !canonicalNumbers(version) ||
     !canonicalInstant(offer.releaseDate)
   ) {
-    return false;
+    return Option.none();
   }
 
-  return (
+  const matches =
     file.url === `Lazurio-App-Beta-${version}-${arch}-mac.zip` &&
-    ((path === undefined && sha512 === undefined) || (path === file.url && sha512 === file.sha512))
-  );
+    ((path === undefined && sha512 === undefined) || (path === file.url && sha512 === file.sha512));
+  return matches ? Option.some(file) : Option.none();
 };
+
+export const acceptsBetaUpdate = (host: unknown, response: unknown, info: unknown): boolean =>
+  Option.isSome(selectBetaZip(host, response, info));

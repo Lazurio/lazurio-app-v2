@@ -116,6 +116,8 @@ export interface UpdatesOptions {
   readonly channelHasRelease?: (channel: UpdateChannel) => Effect.Effect<Option.Option<boolean>>;
   // Locks the build against switching update channels: ignores updates.json overrides and refuses setChannel.
   readonly channelLocked?: boolean;
+  // Keeps self-updates completely inactive with zero updater calls even when signed (e.g. K1 Beta).
+  readonly disabled?: boolean;
 }
 
 export interface Updates {
@@ -223,6 +225,7 @@ export const make = Effect.fn("Updates.make")(function* (options: UpdatesOptions
   const off: Option.Option<UpdatesOffReason> = options.packaged
     ? options.unsupported
     : Option.some("unpackaged");
+  const inactive = Option.isSome(off) || options.disabled === true;
   // The update a quit could not install. A start that already runs it, or a newer build, forgets it.
   const notInstalledPath = options.notInstalledPath;
   let memory =
@@ -245,7 +248,8 @@ export const make = Effect.fn("Updates.make")(function* (options: UpdatesOptions
     channel: settings.channel,
     ...(options.installAtStart === undefined ? {} : { installsAtStart: true as const }),
     state: Option.match(off, {
-      onNone: (): UpdateState => ({ phase: "idle" }),
+      onNone: (): UpdateState =>
+        options.disabled === true ? { phase: "no-release" } : { phase: "idle" },
       onSome: (reason): UpdateState => ({ phase: "off", reason }),
     }),
     ...Option.match(memory, {
@@ -305,6 +309,7 @@ export const make = Effect.fn("Updates.make")(function* (options: UpdatesOptions
     });
 
   const check = Effect.suspend(() => {
+    if (inactive) return Effect.void;
     const phase = latest.state.phase;
     // A ready update stays ready while the app looks for a newer one, which replaces it; a failed
     // look leaves it as it is.
@@ -563,7 +568,7 @@ export const make = Effect.fn("Updates.make")(function* (options: UpdatesOptions
     if (changed) yield* check;
   });
 
-  if (Option.isNone(off)) {
+  if (!inactive) {
     const services = yield* Effect.context<never>();
     const run = (effect: Effect.Effect<void>) => {
       Effect.runForkWith(services)(effect);

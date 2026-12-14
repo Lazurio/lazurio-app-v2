@@ -4,8 +4,11 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Result from "effect/Result";
+import * as Schema from "effect/Schema";
+import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import {
   BETA_ICON_PATH,
@@ -13,9 +16,11 @@ import {
   verifyBetaIcon,
 } from "../../scripts/require-beta-icon.ts";
 import {
+  applyStartupIdentity,
   InvalidAppIdentityError,
   MACOS_BETA_IDENTITY,
   resolveAppIdentity,
+  selfUpdateBoundary,
   STANDARD_IDENTITY,
 } from "./AppIdentity.ts";
 
@@ -40,6 +45,8 @@ interface ResolvedBuilderConfig {
   };
   readonly dmg?: { readonly artifactName?: string };
 }
+
+type FileTransformer = (file: string) => Promise<string | Buffer | null> | string | Buffer | null;
 
 interface AppBuilderLib {
   readonly getConfig: (
@@ -68,6 +75,12 @@ interface AppBuilderLib {
     name: string,
     rootSearchDir: string,
   ) => Promise<unknown>;
+  readonly createTransformer: (
+    srcDir: string,
+    configuration: ResolvedBuilderConfig,
+    extraMetadata: Record<string, unknown> | undefined,
+    extraTransformer: null,
+  ) => FileTransformer;
 }
 
 const loadAppBuilderLib = (): AppBuilderLib => {
@@ -85,13 +98,26 @@ const loadAppBuilderLib = (): AppBuilderLib => {
     AppBuilderLib,
     "resolveFunction"
   >;
+  const transformerMod = ebRequire("app-builder-lib/out/fileTransformer") as Pick<
+    AppBuilderLib,
+    "createTransformer"
+  >;
   return {
     getConfig: configMod.getConfig,
     validateConfiguration: configMod.validateConfiguration,
     getFileMatchers: matcherMod.getFileMatchers,
     resolveFunction: resolveMod.resolveFunction,
+    createTransformer: transformerMod.createTransformer,
   };
 };
+
+const decodeJsonObject = Schema.decodeUnknownSync(
+  Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
+);
+
+const encodeJsonObject = Schema.encodeSync(
+  Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
+);
 
 describe("AppIdentity", () => {
   it("keeps standard identity defaults untouched and separates every macOS Beta slot from Alpha", () => {
@@ -138,131 +164,366 @@ describe("AppIdentity", () => {
     );
   });
 
-  it.effect("resolves standard builds unchanged across platforms without reading env or CLI", () =>
-    Effect.gen(function* () {
-      const standardPkg = JSON.stringify({ name: "lazurio-app", version: "1.0.0" });
-      for (const platform of ["darwin", "win32", "linux"]) {
-        assert.deepStrictEqual(
-          yield* resolveAppIdentity({ packageJson: standardPkg, platform, packaged: true }),
-          STANDARD_IDENTITY,
-          platform,
-        );
-      }
+  it("resolves standard builds unchanged across platforms without reading env or CLI", () => {
+    const standardPkg = encodeJsonObject({
+      name: "lazurio-app",
+      productName: "Lazurio App",
+      version: "1.0.0",
+    });
+    for (const platform of ["darwin", "win32", "linux"]) {
       assert.deepStrictEqual(
-        yield* resolveAppIdentity({
-          packageJson: JSON.stringify({ name: "@lazurio/app-desktop", version: "0.0.0" }),
-          platform: "darwin",
-          packaged: false,
+        resolveAppIdentity({ packageJson: standardPkg, platform, packaged: true }),
+        Result.succeed(STANDARD_IDENTITY),
+        platform,
+      );
+    }
+    assert.deepStrictEqual(
+      resolveAppIdentity({
+        packageJson: encodeJsonObject({
+          name: "@lazurio/app-desktop",
+          productName: "Lazurio App",
+          version: "0.0.0",
         }),
-        STANDARD_IDENTITY,
-      );
-      assert.deepStrictEqual(
-        yield* resolveAppIdentity({
-          packageJson: JSON.stringify({ name: "lazurio-app", lazurioIdentity: "standard" }),
-          platform: "darwin",
-          packaged: true,
+        platform: "darwin",
+        packaged: false,
+      }),
+      Result.succeed(STANDARD_IDENTITY),
+    );
+    assert.deepStrictEqual(
+      resolveAppIdentity({
+        packageJson: encodeJsonObject({
+          name: "lazurio-app",
+          productName: "Lazurio App",
+          lazurioIdentity: "standard",
         }),
-        STANDARD_IDENTITY,
-      );
-    }),
-  );
+        platform: "darwin",
+        packaged: true,
+      }),
+      Result.succeed(STANDARD_IDENTITY),
+    );
+  });
 
-  it.effect("resolves macOS Beta only on darwin with matching packaged metadata", () =>
-    Effect.gen(function* () {
-      const betaPkg = JSON.stringify({
-        name: "lazurio-app-beta",
-        version: "1.0.0",
-        lazurioIdentity: "macos-beta",
-      });
-      assert.deepStrictEqual(
-        yield* resolveAppIdentity({ packageJson: betaPkg, platform: "darwin", packaged: true }),
-        MACOS_BETA_IDENTITY,
-      );
-    }),
-  );
+  it("resolves macOS Beta only on darwin with matching packaged name and productName", () => {
+    const betaPkg = encodeJsonObject({
+      name: "lazurio-app-beta",
+      productName: "Lazurio App Beta",
+      version: "1.0.0",
+      lazurioIdentity: "macos-beta",
+    });
+    assert.deepStrictEqual(
+      resolveAppIdentity({ packageJson: betaPkg, platform: "darwin", packaged: true }),
+      Result.succeed(MACOS_BETA_IDENTITY),
+    );
+  });
 
-  it.effect("fails closed instead of falling back to the shared Alpha data folder", () =>
-    Effect.gen(function* () {
-      const betaPkg = JSON.stringify({
-        name: "lazurio-app-beta",
-        lazurioIdentity: "macos-beta",
-      });
-      const invalidCases: ReadonlyArray<{
-        readonly label: string;
-        readonly packageJson: string;
-        readonly platform: string;
-        readonly packaged: boolean;
-      }> = [
-        { label: "beta on windows", packageJson: betaPkg, platform: "win32", packaged: true },
-        { label: "beta on linux", packageJson: betaPkg, platform: "linux", packaged: true },
-        {
-          label: "beta with standard package name",
-          packageJson: JSON.stringify({ name: "lazurio-app", lazurioIdentity: "macos-beta" }),
-          platform: "darwin",
-          packaged: true,
-        },
-        {
-          label: "beta without package name",
-          packageJson: JSON.stringify({ lazurioIdentity: "macos-beta" }),
-          platform: "darwin",
-          packaged: true,
-        },
-        {
-          label: "standard with mismatched package name",
-          packageJson: JSON.stringify({ name: "lazurio-app-beta", lazurioIdentity: "standard" }),
-          platform: "darwin",
-          packaged: true,
-        },
-        {
-          label: "unknown identity value",
-          packageJson: JSON.stringify({ name: "lazurio-app-beta", lazurioIdentity: "beta" }),
-          platform: "darwin",
-          packaged: true,
-        },
-        {
-          label: "non-string identity value",
-          packageJson: JSON.stringify({ name: "lazurio-app-beta", lazurioIdentity: true }),
-          platform: "darwin",
-          packaged: true,
-        },
-        {
-          label: "beta when unpackaged",
-          packageJson: betaPkg,
-          platform: "darwin",
-          packaged: false,
-        },
-        {
-          label: "beta package name without identity field",
-          packageJson: JSON.stringify({ name: "lazurio-app-beta" }),
-          platform: "darwin",
-          packaged: true,
-        },
-        {
-          label: "corrupt packaged package.json",
-          packageJson: "{not-json",
-          platform: "darwin",
-          packaged: true,
-        },
-      ];
+  it("fails closed on mismatched productName, wrong platform, missing fields, or corrupt JSON", () => {
+    const betaPkg = encodeJsonObject({
+      name: "lazurio-app-beta",
+      productName: "Lazurio App Beta",
+      lazurioIdentity: "macos-beta",
+    });
+    const invalidCases: ReadonlyArray<{
+      readonly label: string;
+      readonly packageJson: string;
+      readonly platform: string;
+      readonly packaged: boolean;
+    }> = [
+      { label: "beta on windows", packageJson: betaPkg, platform: "win32", packaged: true },
+      { label: "beta on linux", packageJson: betaPkg, platform: "linux", packaged: true },
+      {
+        label: "beta with Alpha productName",
+        packageJson: encodeJsonObject({
+          name: "lazurio-app-beta",
+          productName: "Lazurio App",
+          lazurioIdentity: "macos-beta",
+        }),
+        platform: "darwin",
+        packaged: true,
+      },
+      {
+        label: "beta without productName",
+        packageJson: encodeJsonObject({
+          name: "lazurio-app-beta",
+          lazurioIdentity: "macos-beta",
+        }),
+        platform: "darwin",
+        packaged: true,
+      },
+      {
+        label: "beta with standard package name",
+        packageJson: encodeJsonObject({
+          name: "lazurio-app",
+          productName: "Lazurio App Beta",
+          lazurioIdentity: "macos-beta",
+        }),
+        platform: "darwin",
+        packaged: true,
+      },
+      {
+        label: "standard with Beta productName",
+        packageJson: encodeJsonObject({
+          name: "lazurio-app",
+          productName: "Lazurio App Beta",
+        }),
+        platform: "darwin",
+        packaged: true,
+      },
+      {
+        label: "standard without productName",
+        packageJson: encodeJsonObject({ name: "lazurio-app" }),
+        platform: "darwin",
+        packaged: true,
+      },
+      {
+        label: "standard with mismatched package name",
+        packageJson: encodeJsonObject({
+          name: "lazurio-app-beta",
+          productName: "Lazurio App",
+          lazurioIdentity: "standard",
+        }),
+        platform: "darwin",
+        packaged: true,
+      },
+      {
+        label: "unknown identity value",
+        packageJson: encodeJsonObject({
+          name: "lazurio-app-beta",
+          productName: "Lazurio App Beta",
+          lazurioIdentity: "beta",
+        }),
+        platform: "darwin",
+        packaged: true,
+      },
+      {
+        label: "non-string identity value",
+        packageJson: encodeJsonObject({
+          name: "lazurio-app-beta",
+          productName: "Lazurio App Beta",
+          lazurioIdentity: true,
+        }),
+        platform: "darwin",
+        packaged: true,
+      },
+      {
+        label: "beta when unpackaged",
+        packageJson: betaPkg,
+        platform: "darwin",
+        packaged: false,
+      },
+      {
+        label: "beta package name without identity field",
+        packageJson: encodeJsonObject({
+          name: "lazurio-app-beta",
+          productName: "Lazurio App Beta",
+        }),
+        platform: "darwin",
+        packaged: true,
+      },
+      {
+        label: "corrupt packaged package.json",
+        packageJson: "{not-json",
+        platform: "darwin",
+        packaged: true,
+      },
+    ];
 
-      for (const testCase of invalidCases) {
-        const outcome = yield* Effect.result(resolveAppIdentity(testCase));
-        assert.isTrue(Result.isFailure(outcome), testCase.label);
-        if (Result.isFailure(outcome)) {
-          assert.instanceOf(outcome.failure, InvalidAppIdentityError, testCase.label);
-        }
+    for (const testCase of invalidCases) {
+      const outcome = resolveAppIdentity(testCase);
+      assert.isTrue(Result.isFailure(outcome), testCase.label);
+      if (Result.isFailure(outcome)) {
+        assert.instanceOf(outcome.failure, InvalidAppIdentityError, testCase.label);
       }
-    }),
-  );
+    }
+  });
+
+  it("sets userData and sessionData synchronously on startup or exits without touching paths", () => {
+    const betaPaths: Array<readonly [string, string]> = [];
+    const betaExits: Array<number> = [];
+    const betaErrors: Array<string> = [];
+    const betaResult = applyStartupIdentity({
+      appPath: "/Applications/Lazurio App Beta.app/Contents/Resources/app.asar",
+      appDataPath: "/Users/example/Library/Application Support",
+      packaged: true,
+      platform: "darwin",
+      readPackageJson: () =>
+        encodeJsonObject({
+          name: "lazurio-app-beta",
+          productName: "Lazurio App Beta",
+          lazurioIdentity: "macos-beta",
+        }),
+      joinPath: (...segments) => segments.join("/"),
+      setPath: (name, value) => betaPaths.push([name, value]),
+      writeError: (message) => betaErrors.push(message),
+      exit: (code) => betaExits.push(code),
+    });
+    assert.isTrue(Option.isSome(betaResult));
+    if (Option.isSome(betaResult)) {
+      assert.deepStrictEqual(betaResult.value.identity, MACOS_BETA_IDENTITY);
+    }
+    assert.deepStrictEqual(betaPaths, [
+      ["userData", "/Users/example/Library/Application Support/Lazurio App Beta"],
+      ["sessionData", "/Users/example/Library/Application Support/Lazurio App Beta"],
+    ]);
+    assert.deepStrictEqual(betaExits, []);
+    assert.deepStrictEqual(betaErrors, []);
+
+    const invalidPaths: Array<readonly [string, string]> = [];
+    const invalidExits: Array<number> = [];
+    const invalidErrors: Array<string> = [];
+    const invalidResult = applyStartupIdentity({
+      appPath: "/Applications/Lazurio App Beta.app/Contents/Resources/app.asar",
+      appDataPath: "/Users/example/Library/Application Support",
+      packaged: true,
+      platform: "darwin",
+      readPackageJson: () =>
+        encodeJsonObject({
+          name: "lazurio-app-beta",
+          productName: "Lazurio App",
+          lazurioIdentity: "macos-beta",
+        }),
+      joinPath: (...segments) => segments.join("/"),
+      setPath: (name, value) => invalidPaths.push([name, value]),
+      writeError: (message) => invalidErrors.push(message),
+      exit: (code) => invalidExits.push(code),
+    });
+    assert.isTrue(Option.isNone(invalidResult));
+    assert.deepStrictEqual(invalidPaths, []);
+    assert.deepStrictEqual(invalidExits, [1]);
+    assert.lengthOf(invalidErrors, 1);
+  });
+
+  it("keeps macOS Beta updates unconditionally inactive without mislabeling a signed bundle as unsigned", () => {
+    const unsignedBetaPkg = encodeJsonObject({
+      name: "lazurio-app-beta",
+      productName: "Lazurio App Beta",
+      lazurioIdentity: "macos-beta",
+    });
+    const signedBetaPkg = encodeJsonObject({
+      name: "lazurio-app-beta",
+      productName: "Lazurio App Beta",
+      lazurioIdentity: "macos-beta",
+      macSelfUpdate: true,
+    });
+    assert.deepStrictEqual(
+      selfUpdateBoundary({
+        identity: MACOS_BETA_IDENTITY,
+        platform: "darwin",
+        packageJson: unsignedBetaPkg,
+        appImage: Option.none(),
+      }),
+      {
+        unsupported: Option.some("macos-unsigned"),
+        disabled: true,
+        channelLocked: true,
+        allowPublicFeed: false,
+      },
+    );
+    assert.deepStrictEqual(
+      selfUpdateBoundary({
+        identity: MACOS_BETA_IDENTITY,
+        platform: "darwin",
+        packageJson: signedBetaPkg,
+        appImage: Option.none(),
+      }),
+      {
+        unsupported: Option.none(),
+        disabled: true,
+        channelLocked: true,
+        allowPublicFeed: false,
+      },
+    );
+
+    // Standard platform defaults remain untouched.
+    const unsignedStandard = encodeJsonObject({
+      name: "lazurio-app",
+      productName: "Lazurio App",
+    });
+    const signedStandard = encodeJsonObject({
+      name: "lazurio-app",
+      productName: "Lazurio App",
+      macSelfUpdate: true,
+    });
+    assert.deepStrictEqual(
+      selfUpdateBoundary({
+        identity: STANDARD_IDENTITY,
+        platform: "darwin",
+        packageJson: unsignedStandard,
+        appImage: Option.none(),
+      }),
+      {
+        unsupported: Option.some("macos-unsigned"),
+        disabled: false,
+        channelLocked: false,
+        allowPublicFeed: true,
+      },
+    );
+    assert.deepStrictEqual(
+      selfUpdateBoundary({
+        identity: STANDARD_IDENTITY,
+        platform: "darwin",
+        packageJson: signedStandard,
+        appImage: Option.none(),
+      }),
+      {
+        unsupported: Option.none(),
+        disabled: false,
+        channelLocked: false,
+        allowPublicFeed: true,
+      },
+    );
+    assert.deepStrictEqual(
+      selfUpdateBoundary({
+        identity: STANDARD_IDENTITY,
+        platform: "win32",
+        packageJson: unsignedStandard,
+        appImage: Option.none(),
+      }),
+      {
+        unsupported: Option.none(),
+        disabled: false,
+        channelLocked: false,
+        allowPublicFeed: true,
+      },
+    );
+    assert.deepStrictEqual(
+      selfUpdateBoundary({
+        identity: STANDARD_IDENTITY,
+        platform: "linux",
+        packageJson: unsignedStandard,
+        appImage: Option.none(),
+      }),
+      {
+        unsupported: Option.some("linux-not-appimage"),
+        disabled: false,
+        channelLocked: false,
+        allowPublicFeed: true,
+      },
+    );
+    assert.deepStrictEqual(
+      selfUpdateBoundary({
+        identity: STANDARD_IDENTITY,
+        platform: "linux",
+        packageJson: unsignedStandard,
+        appImage: Option.some("/opt/Lazurio.AppImage"),
+      }),
+      {
+        unsupported: Option.none(),
+        disabled: false,
+        channelLocked: false,
+        allowPublicFeed: true,
+      },
+    );
+  });
 
   it.effect(
-    "validates effective electron-builder.beta.yml without public publish, duplicate cs.lproj, or shared cache",
+    "validates effective electron-builder configs and real package.json transforms for standard and Beta",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
         const root = yield* desktopRoot;
         const builder = loadAppBuilderLib();
+        const packageJsonPath = path.join(root, "package.json");
 
         const base = yield* Effect.promise(() =>
           builder.getConfig(root, "electron-builder.yml", null),
@@ -272,6 +533,56 @@ describe("AppIdentity", () => {
         );
         yield* Effect.promise(() => builder.validateConfiguration(base, new Map()));
         yield* Effect.promise(() => builder.validateConfiguration(beta, new Map()));
+
+        // Real electron-builder package.json transform for standard and Beta.
+        const baseTransformedRaw = yield* Effect.promise(async () =>
+          builder.createTransformer(root, base, base.extraMetadata, null)(packageJsonPath),
+        );
+        const betaTransformedRaw = yield* Effect.promise(async () =>
+          builder.createTransformer(root, beta, beta.extraMetadata, null)(packageJsonPath),
+        );
+        assert.isString(baseTransformedRaw);
+        assert.isString(betaTransformedRaw);
+        const baseTransformed = String(baseTransformedRaw);
+        const betaTransformed = String(betaTransformedRaw);
+
+        const basePkg = decodeJsonObject(baseTransformed);
+        assert.strictEqual(basePkg["name"], STANDARD_IDENTITY.packageName);
+        assert.strictEqual(basePkg["productName"], STANDARD_IDENTITY.productName);
+        assert.isUndefined(basePkg["lazurioIdentity"]);
+        assert.deepStrictEqual(
+          resolveAppIdentity({ packageJson: baseTransformed, platform: "darwin", packaged: true }),
+          Result.succeed(STANDARD_IDENTITY),
+        );
+
+        const betaPkg = decodeJsonObject(betaTransformed);
+        assert.strictEqual(betaPkg["name"], MACOS_BETA_IDENTITY.packageName);
+        assert.strictEqual(betaPkg["productName"], MACOS_BETA_IDENTITY.productName);
+        assert.strictEqual(betaPkg["lazurioIdentity"], "macos-beta");
+        assert.deepStrictEqual(
+          resolveAppIdentity({ packageJson: betaTransformed, platform: "darwin", packaged: true }),
+          Result.succeed(MACOS_BETA_IDENTITY),
+        );
+        assert.isTrue(
+          Result.isFailure(
+            resolveAppIdentity({ packageJson: betaTransformed, platform: "win32", packaged: true }),
+          ),
+        );
+
+        // Regress the missing-productName bug: Beta transformed with Alpha's productName must fail closed.
+        const brokenBetaTransformed = encodeJsonObject({
+          ...betaPkg,
+          productName: STANDARD_IDENTITY.productName,
+        });
+        assert.isTrue(
+          Result.isFailure(
+            resolveAppIdentity({
+              packageJson: brokenBetaTransformed,
+              platform: "darwin",
+              packaged: true,
+            }),
+          ),
+        );
 
         // Base configuration stays completely untouched.
         assert.strictEqual(base.appId, STANDARD_IDENTITY.appId);
@@ -288,6 +599,7 @@ describe("AppIdentity", () => {
         assert.strictEqual(beta.productName, MACOS_BETA_IDENTITY.productName);
         assert.deepStrictEqual(beta.extraMetadata, {
           name: MACOS_BETA_IDENTITY.packageName,
+          productName: MACOS_BETA_IDENTITY.productName,
           lazurioIdentity: "macos-beta",
         });
         assert.strictEqual(
@@ -344,32 +656,46 @@ describe("AppIdentity", () => {
         assert.include(czechStrings, '"NSMicrophoneUsageDescription" = "Lazurio App (Beta)');
         assert.include(czechStrings, '"NSAppleEventsUsageDescription" = "Lazurio App (Beta)');
 
-        // main.ts resolves identity before setPath("userData") and before requestSingleInstanceLock().
+        // main.ts resolves identity synchronously at top level before NodeRuntime.runMain, lock, and ready.
         const mainSource = yield* fs.readFileString(path.join(root, "src", "main", "main.ts"));
-        const programStart = mainSource.indexOf("const program =");
-        assert.isAbove(programStart, -1);
-        const programSource = mainSource.slice(programStart);
-        const resolveIndex = programSource.indexOf("AppIdentity.resolveAppIdentity");
-        const setUserDataIndex = programSource.indexOf('Electron.app.setPath("userData"');
-        const singleInstanceIndex = programSource.indexOf(
-          "Electron.app.requestSingleInstanceLock()",
+        const sandboxIndex = mainSource.indexOf("Electron.app.enableSandbox();");
+        const startupIndex = mainSource.indexOf("AppIdentity.applyStartupIdentity(");
+        const lockIndex = mainSource.indexOf("Electron.app.requestSingleInstanceLock()");
+        const readyIndex = mainSource.indexOf("Electron.app.whenReady()");
+        const runMainIndex = mainSource.indexOf("NodeRuntime.runMain(");
+        assert.isAbove(sandboxIndex, -1);
+        assert.isAbove(startupIndex, sandboxIndex);
+        assert.isAbove(lockIndex, startupIndex);
+        assert.isAbove(readyIndex, lockIndex);
+        assert.isAbove(runMainIndex, startupIndex);
+        assert.notInclude(
+          mainSource,
+          'readFileString(path.join(Electron.app.getAppPath(), "package.json"))',
         );
-        assert.isAbove(resolveIndex, -1);
-        assert.isAbove(setUserDataIndex, resolveIndex);
-        assert.isAbove(singleInstanceIndex, setUserDataIndex);
       }).pipe(Effect.provide(NodeServices.layer)),
   );
 
   it.effect(
-    "requires a distinct local Beta icon before real packaging without committing one",
+    "ignores build/beta/icon.png in git and enforces a distinct local icon before real packaging",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
         const root = yield* desktopRoot;
+        const repoRoot = path.resolve(root, "..", "..");
 
-        // No private Beta icon asset is committed in the repository, so real packaging fails closed.
+        // Private Beta icon is absent from the repo and ignored by git so it cannot be committed by mistake.
         assert.isFalse(yield* fs.exists(path.join(root, "build", "beta", "icon.png")));
+        const checkIgnore = yield* spawner.spawn(
+          ChildProcess.make("git", ["check-ignore", "-q", "apps/desktop/build/beta/icon.png"], {
+            cwd: repoRoot,
+            stdout: "ignore",
+            stderr: "ignore",
+          }),
+        );
+        assert.strictEqual(Number(yield* checkIgnore.exitCode), 0);
+
         const repoOutcome = yield* Effect.result(verifyBetaIcon(root));
         assert.isTrue(Result.isFailure(repoOutcome));
         if (Result.isFailure(repoOutcome)) {
@@ -385,7 +711,7 @@ describe("AppIdentity", () => {
         // Missing Beta icon fails.
         assert.isTrue(Result.isFailure(yield* Effect.result(verifyBetaIcon(tempDir))));
 
-        // Non-PNG fails.
+        // File without PNG signature fails.
         yield* fs.writeFileString(path.join(tempDir, "build", "beta", "icon.png"), "not-a-png");
         assert.isTrue(Result.isFailure(yield* Effect.result(verifyBetaIcon(tempDir))));
 
@@ -393,7 +719,7 @@ describe("AppIdentity", () => {
         yield* fs.writeFile(path.join(tempDir, "build", "beta", "icon.png"), alphaPng);
         assert.isTrue(Result.isFailure(yield* Effect.result(verifyBetaIcon(tempDir))));
 
-        // Distinct valid PNG succeeds.
+        // Distinct file with PNG signature succeeds.
         yield* fs.writeFile(path.join(tempDir, "build", "beta", "icon.png"), betaPng);
         assert.isTrue(Result.isSuccess(yield* Effect.result(verifyBetaIcon(tempDir))));
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),

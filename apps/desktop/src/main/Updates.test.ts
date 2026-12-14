@@ -1160,7 +1160,7 @@ describe("Updates when looks while ready queue behind an install", () => {
 
 describe("Updates with a locked Beta channel", () => {
   it.effect(
-    "stays off with zero outbound calls, ignores updates.json, and refuses channel switches",
+    "stays off for unsigned Beta with zero outbound calls, ignores updates.json, and refuses channel switches",
     () =>
       Effect.gen(function* () {
         const updater = fakeUpdater();
@@ -1176,6 +1176,7 @@ describe("Updates with a locked Beta channel", () => {
           appVersion: "1.0.0",
           packaged: true,
           unsupported: Option.some("macos-unsigned"),
+          disabled: true,
           settingsPath,
           notInstalledPath: path.join(directory, "update-not-installed.json"),
           stopHelpers: Effect.void,
@@ -1188,19 +1189,63 @@ describe("Updates with a locked Beta channel", () => {
             }),
         }).pipe(Effect.provideService(ElectronUpdater, updater.service));
 
-        // Saved nightly override is ignored and channel switches are refused without touching disk or network.
         assert.strictEqual(updates.current().channel, "latest");
         yield* updates.check;
         const switchToNightly = yield* Effect.result(updates.setChannel("nightly"));
         const switchToLatest = yield* Effect.result(updates.setChannel("latest"));
         assert.isTrue(Result.isFailure(switchToNightly));
         assert.isTrue(Result.isFailure(switchToLatest));
+        assert.isFalse(yield* updates.install);
+        assert.isFalse(yield* updates.installOnQuit);
         assert.strictEqual(feedChecks, 0);
         assert.deepStrictEqual(updater.calls, []);
         assert.deepStrictEqual(updates.current().state, {
           phase: "off",
           reason: "macos-unsigned",
         });
+        assert.strictEqual(yield* fileSystem.readFileString(settingsPath), savedBefore);
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "keeps signed Beta inactive without claiming macos-unsigned, makes zero outbound calls, and installs nothing",
+    () =>
+      Effect.gen(function* () {
+        const updater = fakeUpdater();
+        let feedChecks = 0;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const directory = yield* fileSystem.makeTempDirectoryScoped();
+        const settingsPath = path.join(directory, "updates.json");
+        const savedBefore = JSON.stringify({ channel: "nightly" });
+        yield* fileSystem.writeFileString(settingsPath, savedBefore);
+
+        const updates = yield* make({
+          appVersion: "1.0.0",
+          packaged: true,
+          unsupported: Option.none(),
+          disabled: true,
+          settingsPath,
+          notInstalledPath: path.join(directory, "update-not-installed.json"),
+          stopHelpers: Effect.void,
+          restartHelpers: Effect.void,
+          channelLocked: true,
+          channelHasRelease: () =>
+            Effect.sync(() => {
+              feedChecks += 1;
+              return Option.some(true);
+            }),
+        }).pipe(Effect.provideService(ElectronUpdater, updater.service));
+
+        assert.strictEqual(updates.current().channel, "latest");
+        assert.deepStrictEqual(updates.current().state, { phase: "no-release" });
+        yield* updates.check;
+        assert.isTrue(Result.isFailure(yield* Effect.result(updates.setChannel("nightly"))));
+        assert.isTrue(Result.isFailure(yield* Effect.result(updates.setChannel("latest"))));
+        assert.isFalse(yield* updates.install);
+        assert.isFalse(yield* updates.installOnQuit);
+        assert.strictEqual(feedChecks, 0);
+        assert.deepStrictEqual(updater.calls, []);
         assert.strictEqual(yield* fileSystem.readFileString(settingsPath), savedBefore);
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );

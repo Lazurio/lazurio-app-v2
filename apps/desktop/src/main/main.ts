@@ -1,6 +1,8 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off - End-to-end tests only: the start's gate is a file that appears.
+// @effect-diagnostics-next-line nodeBuiltinImport:off - Synchronous startup identity and E2E start gate.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
+// @effect-diagnostics-next-line nodeBuiltinImport:off - Synchronous startup profile paths before Electron ready.
+import * as NodePath from "node:path";
 
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -34,7 +36,6 @@ import {
   type DeviceSwitchProblem,
   type DeviceStatus,
   type PageOutcome,
-  type UpdatesOffReason,
 } from "../shared/bridge.ts";
 import type { NetworksProblem } from "../shared/networkBar.ts";
 import { networkHelpOf } from "../ui/networkSentences.ts";
@@ -43,7 +44,6 @@ import { localeOf, messages } from "../ui/messages.ts";
 
 import * as AppIdentity from "./AppIdentity.ts";
 import * as AuthClient from "./AuthClient.ts";
-import * as BetaUpdateGuard from "./BetaUpdateGuard.ts";
 import * as BrowserOpen from "./BrowserOpen.ts";
 import { DeviceActivity } from "./DeviceActivity.ts";
 import * as DeviceEnvironments from "./DeviceEnvironments.ts";
@@ -68,7 +68,6 @@ import * as StartInstall from "./StartInstall.ts";
 import * as LocalScheme from "./LocalScheme.ts";
 import * as LogFile from "./LogFile.ts";
 import * as MacPermissions from "./MacPermissions.ts";
-import * as MacSelfUpdate from "./MacSelfUpdate.ts";
 import * as ChatCatalogSession from "./ChatCatalogSession.ts";
 import * as NativeChatCatalog from "./NativeChatCatalog.ts";
 import * as NativeChatRelay from "./NativeChatRelay.ts";
@@ -104,6 +103,29 @@ import * as MacLoginItem from "./MacLoginItem.ts";
 
 LocalScheme.registerPrivilegesSync();
 Electron.app.enableSandbox();
+
+const readAppPackageJsonSync = (appPath: string): string => {
+  try {
+    return NodeFS.readFileSync(NodePath.join(appPath, "package.json"), "utf8");
+  } catch {
+    return "";
+  }
+};
+
+// Resolve packaged app identity synchronously before Electron's ready event or any lock.
+const startup = AppIdentity.applyStartupIdentity({
+  appPath: Electron.app.getAppPath(),
+  appDataPath: Electron.app.getPath("appData"),
+  packaged: Electron.app.isPackaged,
+  platform: HostProcess.Platform.defaultValue(),
+  readPackageJson: readAppPackageJsonSync,
+  joinPath: NodePath.join,
+  setPath: (name, value) => Electron.app.setPath(name, value),
+  writeError: (message) => {
+    process.stderr.write(message);
+  },
+  exit: (code) => Electron.app.exit(code),
+});
 
 const decodeChatBundleLock = Schema.decodeUnknownEffect(
   Schema.fromJsonString(
@@ -177,7 +199,10 @@ const testHooks = Effect.gen(function* () {
   }
   // A launch may keep its data apart from the development profile, before the app is ready.
   const userData = yield* Config.option(Config.String("LAZURIO_APP_E2E_USER_DATA"));
-  if (Option.isSome(userData)) Electron.app.setPath("userData", userData.value);
+  if (Option.isSome(userData)) {
+    Electron.app.setPath("userData", userData.value);
+    Electron.app.setPath("sessionData", userData.value);
+  }
   const remoteUrl = yield* Config.option(Config.String("LAZURIO_APP_E2E_REMOTE_URL"));
   const nativeChatEnvironmentsRaw = yield* Config.option(
     Config.String("LAZURIO_APP_E2E_NATIVE_CHAT_ENVIRONMENTS"),
@@ -631,38 +656,25 @@ const electronPermissions: MacPermissions.PermissionSystem = {
 };
 
 // Why this system cannot update the app by itself (docs/adr/0005, point 7). Squirrel.Mac installs
-// only an app signed with a Developer ID: a Mac build updates itself only when the release signed
-// it and marked it so (MacSelfUpdate). On Linux, which GEN4 does not ship, only an AppImage updates
-// itself; its runtime sets APPIMAGE, and electron-updater reads it the same way.
-const selfUpdateUnsupported = Effect.fn("main.selfUpdateUnsupported")(function* (
+// only an app signed with a Developer ID; macOS Beta updates stay unconditionally inactive in K1
+// without an approved private source. On Linux, only an AppImage updates itself via APPIMAGE.
+const selfUpdateBoundaryFor = Effect.fn("main.selfUpdateBoundaryFor")(function* (
   identity: AppIdentity.AppIdentity,
   packageJson: string,
 ) {
   const platform = yield* HostProcess.Platform;
-  if (platform === "darwin") {
-    if (identity.variant === "macos-beta") {
-      const path = yield* Path.Path;
-      const appUpdateYml = yield* (yield* FileSystem.FileSystem)
-        .readFileString(path.join(process.resourcesPath, "app-update.yml"))
-        .pipe(Effect.option);
-      const reason = BetaUpdateGuard.betaUpdateRefusal({
-        packageJson,
-        appUpdateYml,
-      });
-      yield* Effect.logInfo("updates: macOS Beta self-update disabled", { reason });
-      return Option.some<UpdatesOffReason>("macos-unsigned");
-    }
-    return MacSelfUpdate.allowedBy(packageJson)
-      ? Option.none<UpdatesOffReason>()
-      : Option.some<UpdatesOffReason>("macos-unsigned");
+  const appImage =
+    platform === "linux" ? yield* Config.option(Config.String("APPIMAGE")) : Option.none<string>();
+  const boundary = AppIdentity.selfUpdateBoundary({
+    identity,
+    platform,
+    packageJson,
+    appImage,
+  });
+  if (boundary.disabled && Option.isNone(boundary.unsupported)) {
+    yield* Effect.logInfo("updates: macOS Beta self-update inactive (no approved private source)");
   }
-  if (platform === "linux") {
-    const appImage = yield* Config.option(Config.String("APPIMAGE"));
-    return Option.isSome(appImage)
-      ? Option.none<UpdatesOffReason>()
-      : Option.some<UpdatesOffReason>("linux-not-appimage");
-  }
-  return Option.none<UpdatesOffReason>();
+  return boundary;
 });
 
 // The Device helper's data directory inside userData (docs/adr/0006, point 1): never next to its
@@ -675,19 +687,13 @@ const deviceDirectory = Effect.gen(function* () {
   return directory;
 });
 
-const program = Effect.gen(function* () {
+const program = Effect.fn("main.program")(function* (
+  identity: AppIdentity.AppIdentity,
+  appPackageJson: string,
+) {
   const path = yield* Path.Path;
   const fileSystem = yield* FileSystem.FileSystem;
   const platform = yield* HostProcess.Platform;
-  const appPackageJson = yield* fileSystem
-    .readFileString(path.join(Electron.app.getAppPath(), "package.json"))
-    .pipe(Effect.orElseSucceed(() => ""));
-  const identity = yield* AppIdentity.resolveAppIdentity({
-    packageJson: appPackageJson,
-    platform,
-    packaged: Electron.app.isPackaged,
-  });
-  Electron.app.setPath("userData", path.join(Electron.app.getPath("appData"), identity.dataFolder));
   const rawHooks = yield* testHooks;
   const hooks = rawHooks.fixtures
     ? rawHooks
@@ -1334,10 +1340,11 @@ const program = Effect.gen(function* () {
     }),
     (forUpdate) => Effect.sync(() => Electron.autoUpdater.off("before-quit-for-update", forUpdate)),
   );
+  const updateBoundary = yield* selfUpdateBoundaryFor(identity, appPackageJson);
   // The update feed's GitHub repository, from the packaged app's own app-update.yml; none in
   // development, macOS Beta, or a trial build's local feed, so Beta never queries public GitHub.
   const feedRepository =
-    Electron.app.isPackaged && identity.variant === "standard"
+    Electron.app.isPackaged && updateBoundary.allowPublicFeed
       ? yield* fileSystem.readFileString(path.join(process.resourcesPath, "app-update.yml")).pipe(
           Effect.map(ReleaseFeed.repositoryOfUpdateConfig),
           Effect.orElseSucceed(() => Option.none()),
@@ -1378,11 +1385,12 @@ const program = Effect.gen(function* () {
   const updates = yield* Updates.make({
     appVersion: Electron.app.getVersion(),
     packaged: Electron.app.isPackaged,
-    unsupported: yield* selfUpdateUnsupported(identity, appPackageJson),
+    unsupported: updateBoundary.unsupported,
     settingsPath: updateSettingsPath,
     notInstalledPath,
     quietMarkerPath,
-    ...(identity.variant === "macos-beta" ? { channelLocked: true } : {}),
+    ...(updateBoundary.channelLocked ? { channelLocked: true } : {}),
+    ...(updateBoundary.disabled ? { disabled: true } : {}),
     ...(Option.isSome(quietRestart) &&
     !QuietInstall.applied(quietRestart.value, Electron.app.getVersion())
       ? { quietNotApplied: quietRestart.value.to }
@@ -2208,10 +2216,12 @@ const program = Effect.gen(function* () {
   hooks.quitStep("finalizers start");
 });
 
-NodeRuntime.runMain(
-  program.pipe(
-    Effect.scoped,
-    Effect.provide(NodeServices.layer),
-    Effect.ensuring(Effect.sync(() => Electron.app.quit())),
-  ),
-);
+if (Option.isSome(startup)) {
+  NodeRuntime.runMain(
+    program(startup.value.identity, startup.value.packageJson).pipe(
+      Effect.scoped,
+      Effect.provide(NodeServices.layer),
+      Effect.ensuring(Effect.sync(() => Electron.app.quit())),
+    ),
+  );
+}

@@ -11,6 +11,7 @@ directories:
 beforePack: ./scripts/require-beta-icon.ts
 extraMetadata:
   name: lazurio-app-beta
+  productName: Lazurio App Beta
   lazurioIdentity: macos-beta
 mac:
   icon: build/beta/icon.png

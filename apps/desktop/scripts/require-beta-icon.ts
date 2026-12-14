@@ -21,7 +21,7 @@ export class BetaIconRequirementError extends Schema.TaggedError<BetaIconRequire
   }
 }
 
-const isPng = (bytes: Uint8Array): boolean =>
+const hasPngSignature = (bytes: Uint8Array): boolean =>
   bytes.length >= PNG_SIGNATURE.length &&
   PNG_SIGNATURE.every((byte, index) => bytes[index] === byte);
 
@@ -47,8 +47,10 @@ export const verifyBetaIcon = Effect.fn("requireBetaIcon.verifyBetaIcon")(functi
         () => new BetaIconRequirementError({ reason: "file missing before packaging" }),
       ),
     );
-  if (!isPng(betaBytes)) {
-    return yield* new BetaIconRequirementError({ reason: "file is not a valid PNG" });
+  if (!hasPngSignature(betaBytes)) {
+    return yield* new BetaIconRequirementError({
+      reason: "file does not start with a PNG signature",
+    });
   }
   const alphaBytes = yield* fs
     .readFile(alphaIconPath)

@@ -703,10 +703,12 @@ const program = Effect.fn("main.program")(function* (
         openBrowser: openInSystemBrowserFor(identity.displayName),
         notice: systemNoticeFor(identity.displayName),
       };
-  // A quit's step as each part of the program ends, in the reverse order of its start (#26): it
-  // runs right before that part's own end, so the last one a hanging quit wrote names the part.
+  // Test only. In reverse acquisition order each marker starts a cleanup interval. A group can
+  // own several finalizers, so the last marker alone does not identify a particular call.
   const releasing = (part: string) =>
-    Effect.addFinalizer(() => Effect.sync(() => hooks.quitStep(`ending ${part}`)));
+    hooks.fixtures
+      ? Effect.addFinalizer(() => Effect.sync(() => hooks.quitStep(`ending ${part}`)))
+      : Effect.void;
   // Released last of the program's scope: a quit's step once every other finalizer ran.
   yield* Effect.addFinalizer(() => Effect.sync(() => hooks.quitStep("finalizers ended")));
   // Electron quits by itself when the last window closes with no listener. Parts end last-started
@@ -1147,7 +1149,6 @@ const program = Effect.fn("main.program")(function* (
         }),
       )
     : Option.none<PanelSessions.PanelSessions>();
-  yield* releasing("the panel sessions");
   // Agent Desktop (docs/adr/0006): the Device helper of the helpers list, if this build has it.
   // Its service reads the helper outside the helpers' scope, so the helper's last message after
   // Shutdown reaches the updater; without the helper the computer is always idle.
@@ -1163,6 +1164,7 @@ const program = Effect.fn("main.program")(function* (
           }),
         )
       : Option.none<DeviceService.DeviceService>();
+  yield* releasing("the Device service");
   // macOS's permissions for its engine: on a Mac a switch goes on only with both, and the window
   // leads through them, offered at the first start (MacPermissions).
   const permissions = yield* MacPermissions.make({
@@ -1176,14 +1178,12 @@ const program = Effect.fn("main.program")(function* (
     ),
     offer: PERMISSION_GUIDE_AT_FIRST_START,
   });
-  yield* releasing("the Mac permissions");
   // Its switches (contract v3): the Environments the person added, the app's own sign-in with
   // Lazurio Auth and a hand-over for each channel. A switch the person left on goes on again at the
   // start (docs/adr/0006, consent until revoked).
   const deviceEnvironments = yield* DeviceEnvironments.open(
     path.join(Electron.app.getPath("userData"), "agent-desktop-environments.json"),
   );
-  yield* releasing("the Device Environments");
   const switchNotice = (origin: string, problem: DeviceSwitchProblem | "permissions") => {
     const { name } = namedEnvironment(origin, deviceEnvironments.names(origin));
     const words = messages[localeOf(Electron.app.getLocale())].device;
@@ -1324,6 +1324,7 @@ const program = Effect.fn("main.program")(function* (
       focused: () => Effect.runForkWith(panelServices)(permissions.refresh),
     }),
   );
+  yield* releasing("the Device panel");
   // While the window shows the permissions, they are read again every 2 seconds, so the block goes
   // once both are allowed; the switch stays off until the person turns it on.
   yield* Effect.suspend(() =>
@@ -1667,6 +1668,7 @@ const program = Effect.fn("main.program")(function* (
         ),
       ),
     });
+    yield* releasing("the network directory");
   }
   // Only the app's local windows may start the sign-in for the person's networks.
   yield* SignInIpc.serve(
@@ -1810,6 +1812,7 @@ const program = Effect.fn("main.program")(function* (
           Effect.logWarning("The right panel's page could not be had"),
         ),
     });
+    yield* releasing("Native Chat");
   }
   // The unified main window's top bar bridge: always active (round 7.3); switcher and 0248 frame
   // populate only when Native Chat is enabled and mounted.
@@ -1856,6 +1859,7 @@ const program = Effect.fn("main.program")(function* (
       if (Option.isSome(windowControls)) windowControls.value.showDownload();
     },
   });
+  yield* releasing("the shell bridge");
   // The window's 0248 frame and the right panel follow the Environment shown when Native Chat is on.
   if (Option.isSome(environmentSwitcher) && Option.isSome(chatCatalog)) {
     const switcher = environmentSwitcher.value;
@@ -1890,8 +1894,8 @@ const program = Effect.fn("main.program")(function* (
       ),
       (stop) => Effect.sync(stop),
     );
+    yield* releasing("the Chat selection listeners");
   }
-  yield* releasing("Native Chat");
   // The app ends only when it quits: Quit in the tray, Cmd+Q on a Mac, a session that ends, or
   // opening the window failing. Closing the window hides it (Lifecycle.closeStep), so the app and
   // Agent Desktop run on.
@@ -1901,6 +1905,7 @@ const program = Effect.fn("main.program")(function* (
     hooks.programEnds(how);
     restartGate.quit();
     Deferred.doneUnsafe(quitRequested, Effect.void);
+    if (hooks.fixtures && how === "window-all-closed") hooks.quitStep("window-all-closed handled");
   };
   const endByLastWindow = endProgram("window-all-closed");
   yield* Effect.acquireRelease(
@@ -1970,6 +1975,7 @@ const program = Effect.fn("main.program")(function* (
         Electron.app.off("before-quit", beforeQuit);
       }),
   );
+  yield* releasing("the before-quit listener");
   // A quit held while the app started goes its own way now.
   if (quitWasHeld) Electron.app.quit();
   // The icon in the notification area keeps the app reachable while its window is hidden; a Mac
@@ -2016,6 +2022,7 @@ const program = Effect.fn("main.program")(function* (
       iconShown: hooks.trayIcon,
     });
   }
+  yield* releasing("the tray or menu bar");
   // The window's menu in the app's language instead of Electron's English default (AppMenu.ts).
   refreshMenu = () => {
     menuReadyVersion = AppMenu.readyVersion(updates.current().state);
@@ -2120,6 +2127,7 @@ const program = Effect.fn("main.program")(function* (
         Option.isSome(windowControls) ? windowControls.value.firstPage() : Promise.resolve(),
       ),
   });
+  yield* releasing("the window IPC");
   // An agent holds the computer, or may (the helper was lost and nothing confirmed that its work
   // ended): the window stays in view, with the strip's label and Stop (docs/adr/0006).
   agentWorksNow = () => deviceControls.current().agent !== null;
@@ -2136,6 +2144,7 @@ const program = Effect.fn("main.program")(function* (
           : hooks.notice(text.networkFound).pipe(Effect.andThen(restartOnce(argsWithoutHidden()))),
       ),
     });
+    yield* releasing("the network setting watch");
   }
   let agentBefore: DeviceStatus["agent"] = null;
   // The strip's label with Stop says that an agent works; the status column never opens for it. A helper lost
@@ -2158,6 +2167,7 @@ const program = Effect.fn("main.program")(function* (
     ),
     (stop) => Effect.sync(stop),
   );
+  yield* releasing("the window subscription");
   // The helper may have been lost, or an agent may work, before this subscription.
   showWhileAgentWorks();
   // And every second, as the system does not report every way a window hides (a Mac reports no
@@ -2166,6 +2176,7 @@ const program = Effect.fn("main.program")(function* (
     Effect.repeat(Schedule.spaced("1 second")),
     Effect.forkScoped,
   );
+  yield* releasing("the window visibility check");
   const hiddenNotice = yield* Lifecycle.noticeOnce(
     path.join(Electron.app.getPath("userData"), "tray.json"),
     hooks.notice(text.tray.hiddenNotice),
@@ -2173,6 +2184,7 @@ const program = Effect.fn("main.program")(function* (
   const downloadsFolder = Option.getOrUndefined(hooks.downloads);
   yield* Effect.raceFirst(
     UnifiedWindow.open({
+      ...(hooks.fixtures ? { quitStep: hooks.quitStep } : {}),
       preloadPath: path.join(appPath, "dist-electron", "preload.cjs"),
       title: identity.displayName,
       status,

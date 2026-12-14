@@ -41,7 +41,9 @@ import { networkHelpOf } from "../ui/networkSentences.ts";
 import { statusText } from "../shared/statusText.ts";
 import { localeOf, messages } from "../ui/messages.ts";
 
+import * as AppIdentity from "./AppIdentity.ts";
 import * as AuthClient from "./AuthClient.ts";
+import * as BetaUpdateGuard from "./BetaUpdateGuard.ts";
 import * as BrowserOpen from "./BrowserOpen.ts";
 import { DeviceActivity } from "./DeviceActivity.ts";
 import * as DeviceEnvironments from "./DeviceEnvironments.ts";
@@ -115,18 +117,21 @@ const decodeChatBundleLock = Schema.decodeUnknownEffect(
 
 // The app's sign-in opens in the system's browser (AuthClient, RFC 8252).
 // The app's sign-in keeps waiting when the browser does not open; the person copies the address.
-const openInSystemBrowser = BrowserOpen.openOrOffer(
-  (address) => Electron.shell.openExternal(address),
-  Hardening.browserFailed,
-);
+const openInSystemBrowserFor = (title: string) =>
+  BrowserOpen.openOrOffer(
+    (address) => Electron.shell.openExternal(address),
+    (url) => Hardening.browserFailed(url, title),
+  );
+const openInSystemBrowser = openInSystemBrowserFor(APP_NAME);
 
 // The notice of the first hidden window, as the system shows it.
-const systemNotice = (body: string) =>
+const systemNoticeFor = (title: string) => (body: string) =>
   Effect.sync(() => {
     if (Electron.Notification.isSupported()) {
-      new Electron.Notification({ title: APP_NAME, body }).show();
+      new Electron.Notification({ title, body }).show();
     }
   });
+const systemNotice = systemNoticeFor(APP_NAME);
 
 // End-to-end tests only, and never in a packaged app: a remote page to load, and an observer
 // that records instead of opening the system's browser.
@@ -402,12 +407,18 @@ const personalDirectory = Effect.fn("main.personalDirectory")(function* () {
 // The tailnets a packaged app joins (ADR 0008): on Windows and a Mac IT's policy or the person's
 // setting, else the person's directory from Lazurio Auth after a sign-in (task 644), else the
 // built-in directory. Development may set them as JSON in LAZURIO_APP_DEV_TAILNETS.
-const packagedDirectory = Effect.gen(function* () {
+const packagedDirectory = Effect.fn("main.packagedDirectory")(function* (
+  macUserDefaultsDomain: string,
+) {
   const platform = yield* HostProcess.Platform;
   const personal = personalDirectory();
   // On a Mac, the managed preference and the person's defaults (TailnetPolicy.readMac).
   if (platform === "darwin") {
-    const chosen = yield* TailnetPolicy.directoryOr(readMacSetting, personal, NodeOS.hostname());
+    const chosen = yield* TailnetPolicy.directoryOr(
+      readMacSetting(macUserDefaultsDomain),
+      personal,
+      NodeOS.hostname(),
+    );
     return { directoryText: Option.none<string>(), ...chosen };
   }
   if (platform !== "win32") return yield* personal;
@@ -427,21 +438,30 @@ const readWindowsSetting = (source: TailnetPolicy.PolicySource) =>
   );
 
 // The policy or the person's setting on a Mac, read by the system's own programs.
-const readMacSetting = (source: TailnetPolicy.PolicySource) =>
-  TailnetPolicy.readMac(TailnetPolicy.macSystem, NodeOS.userInfo().username, source);
+const readMacSetting = (macUserDefaultsDomain: string) => (source: TailnetPolicy.PolicySource) =>
+  TailnetPolicy.readMac(
+    TailnetPolicy.macSystem,
+    NodeOS.userInfo().username,
+    source,
+    macUserDefaultsDomain,
+  );
 
 // The setting as SettingWatch reads it again on this system.
-const settingNowOn = Effect.fn("settingNowOn")(function* (platform: string) {
+const settingNowOn = Effect.fn("settingNowOn")(function* (
+  platform: string,
+  macUserDefaultsDomain: string,
+) {
   return platform === "darwin"
-    ? yield* TailnetPolicy.settingNow(readMacSetting, NodeOS.hostname())
+    ? yield* TailnetPolicy.settingNow(readMacSetting(macUserDefaultsDomain), NodeOS.hostname())
     : yield* TailnetPolicy.settingNow(readWindowsSetting, NodeOS.hostname());
 });
 
 // The tailnets to join, and whether the Organization's network is missing: a stable build with
 // neither IT's policy nor the person's setting, which joins nothing and says so.
-const tailnetsToJoin = Effect.gen(function* () {
+const tailnetsToJoin = Effect.fn("main.tailnetsToJoin")(function* (macUserDefaultsDomain: string) {
   if (Electron.app.isPackaged) {
-    const { source, text, directory, directoryText } = yield* packagedDirectory;
+    const { source, text, directory, directoryText } =
+      yield* packagedDirectory(macUserDefaultsDomain);
     for (const refused of directory.refused) {
       yield* Effect.logWarning("tailnet refused", { source, ...refused });
     }
@@ -614,13 +634,24 @@ const electronPermissions: MacPermissions.PermissionSystem = {
 // only an app signed with a Developer ID: a Mac build updates itself only when the release signed
 // it and marked it so (MacSelfUpdate). On Linux, which GEN4 does not ship, only an AppImage updates
 // itself; its runtime sets APPIMAGE, and electron-updater reads it the same way.
-const selfUpdateUnsupported = Effect.gen(function* () {
+const selfUpdateUnsupported = Effect.fn("main.selfUpdateUnsupported")(function* (
+  identity: AppIdentity.AppIdentity,
+  packageJson: string,
+) {
   const platform = yield* HostProcess.Platform;
   if (platform === "darwin") {
-    const path = yield* Path.Path;
-    const packageJson = yield* (yield* FileSystem.FileSystem)
-      .readFileString(path.join(Electron.app.getAppPath(), "package.json"))
-      .pipe(Effect.orElseSucceed(() => ""));
+    if (identity.variant === "macos-beta") {
+      const path = yield* Path.Path;
+      const appUpdateYml = yield* (yield* FileSystem.FileSystem)
+        .readFileString(path.join(process.resourcesPath, "app-update.yml"))
+        .pipe(Effect.option);
+      const reason = BetaUpdateGuard.betaUpdateRefusal({
+        packageJson,
+        appUpdateYml,
+      });
+      yield* Effect.logInfo("updates: macOS Beta self-update disabled", { reason });
+      return Option.some<UpdatesOffReason>("macos-unsigned");
+    }
     return MacSelfUpdate.allowedBy(packageJson)
       ? Option.none<UpdatesOffReason>()
       : Option.some<UpdatesOffReason>("macos-unsigned");
@@ -644,14 +675,28 @@ const deviceDirectory = Effect.gen(function* () {
   return directory;
 });
 
-// The data folder keeps its name whatever the product's name or the generation: an update, and
-// GEN5 after it, opens the same sign-in, tailnet nodes and settings (docs/adr/0005, point 1).
-const DATA_FOLDER = "Lazurio App";
-
 const program = Effect.gen(function* () {
   const path = yield* Path.Path;
-  Electron.app.setPath("userData", path.join(Electron.app.getPath("appData"), DATA_FOLDER));
-  const hooks = yield* testHooks;
+  const fileSystem = yield* FileSystem.FileSystem;
+  const platform = yield* HostProcess.Platform;
+  const appPackageJson = yield* fileSystem
+    .readFileString(path.join(Electron.app.getAppPath(), "package.json"))
+    .pipe(Effect.orElseSucceed(() => ""));
+  const identity = yield* AppIdentity.resolveAppIdentity({
+    packageJson: appPackageJson,
+    platform,
+    packaged: Electron.app.isPackaged,
+  });
+  Electron.app.setPath("userData", path.join(Electron.app.getPath("appData"), identity.dataFolder));
+  const rawHooks = yield* testHooks;
+  const hooks = rawHooks.fixtures
+    ? rawHooks
+    : {
+        ...rawHooks,
+        observer: Hardening.makeElectronObserver(identity.displayName),
+        openBrowser: openInSystemBrowserFor(identity.displayName),
+        notice: systemNoticeFor(identity.displayName),
+      };
   // Released last of the program's scope: a quit's step once every other finalizer ran.
   yield* Effect.addFinalizer(() => Effect.sync(() => hooks.quitStep("finalizers ended")));
   // Electron quits by itself when the last window closes with no listener. Parts end last-started
@@ -674,7 +719,6 @@ const program = Effect.gen(function* () {
   // The log also in a file a person can send (LogFile.ts), once this start holds the data folder.
   const log = LogFile.rotatingLog(path.join(Electron.app.getPath("userData"), LogFile.LOG_FOLDER));
   LogFile.teeProcessOutput(log);
-  const platform = yield* HostProcess.Platform;
   const logFileShown = LogFile.displayPath(log.file, {
     home: Electron.app.getPath("home"),
     appData: Electron.app.getPath("appData"),
@@ -913,6 +957,7 @@ const program = Effect.gen(function* () {
         home,
         bundle.value,
         hooks.notice(messages[localeOf(Electron.app.getLocale())].device.loginItemFailed),
+        identity.macLoginItemLabel,
       );
     }
   }
@@ -986,7 +1031,6 @@ const program = Effect.gen(function* () {
       hooks.helperStarted(helper.status.name, helper.connection.value.pid);
     }
   }
-  const fileSystem = yield* FileSystem.FileSystem;
   const keystore = keystoreOn(yield* HostProcess.Platform, !Electron.app.isPackaged);
   yield* KeystoreCheck.run({
     keystore,
@@ -1047,7 +1091,7 @@ const program = Effect.gen(function* () {
   const networkPaths = { directory: yield* savedDirectoryPath(), stateRoot };
   const networksWaitForSignIn = accountHoldsNetworks && (yield* auth.state) === "signedOut";
   if (networksWaitForSignIn) yield* SignedOutNetworks.clear(networkPaths);
-  const joining = yield* tailnetsToJoin;
+  const joining = yield* tailnetsToJoin(identity.macUserDefaultsDomain);
   // Without the Organization's network, a page of it says what is missing in the page's place
   // (UnifiedWindow, kind "network"); the status column, a surface for support, stays hidden.
   const tailnetHelper = helpers.find((helper) => helper.status.name === "lazurio-tailnet");
@@ -1291,13 +1335,14 @@ const program = Effect.gen(function* () {
     (forUpdate) => Effect.sync(() => Electron.autoUpdater.off("before-quit-for-update", forUpdate)),
   );
   // The update feed's GitHub repository, from the packaged app's own app-update.yml; none in
-  // development or with a trial build's local feed, whose failures then stay failures.
-  const feedRepository = Electron.app.isPackaged
-    ? yield* fileSystem.readFileString(path.join(process.resourcesPath, "app-update.yml")).pipe(
-        Effect.map(ReleaseFeed.repositoryOfUpdateConfig),
-        Effect.orElseSucceed(() => Option.none()),
-      )
-    : Option.none();
+  // development, macOS Beta, or a trial build's local feed, so Beta never queries public GitHub.
+  const feedRepository =
+    Electron.app.isPackaged && identity.variant === "standard"
+      ? yield* fileSystem.readFileString(path.join(process.resourcesPath, "app-update.yml")).pipe(
+          Effect.map(ReleaseFeed.repositoryOfUpdateConfig),
+          Effect.orElseSucceed(() => Option.none()),
+        )
+      : Option.none();
   // GitHub's answer without following a redirect (ReleaseFeed.Answer); Electron's net.fetch with
   // redirect "manual" fails instead of answering, so this asks with net.request.
   const githubGet = (url: string) =>
@@ -1333,10 +1378,11 @@ const program = Effect.gen(function* () {
   const updates = yield* Updates.make({
     appVersion: Electron.app.getVersion(),
     packaged: Electron.app.isPackaged,
-    unsupported: yield* selfUpdateUnsupported,
+    unsupported: yield* selfUpdateUnsupported(identity, appPackageJson),
     settingsPath: updateSettingsPath,
     notInstalledPath,
     quietMarkerPath,
+    ...(identity.variant === "macos-beta" ? { channelLocked: true } : {}),
     ...(Option.isSome(quietRestart) &&
     !QuietInstall.applied(quietRestart.value, Electron.app.getVersion())
       ? { quietNotApplied: quietRestart.value.to }
@@ -1944,7 +1990,7 @@ const program = Effect.gen(function* () {
       Electron.Menu.buildFromTemplate(
         AppMenu.menuTemplate({
           text: text.menu,
-          appName: APP_NAME,
+          appName: identity.displayName,
           platform,
           statusShown,
           ...(Option.isSome(windowControls)
@@ -1974,7 +2020,7 @@ const program = Effect.gen(function* () {
               void Electron.dialog.showMessageBox({
                 type: "info",
                 title: text.menu.about,
-                message: APP_NAME,
+                message: identity.displayName,
                 detail: AppMenu.aboutDetail(text.menu, Electron.app.getVersion(), platform),
               });
             },
@@ -1992,7 +2038,7 @@ const program = Effect.gen(function* () {
     statusText: () =>
       Effect.map(DateTime.now, (now) =>
         statusText({
-          appName: APP_NAME,
+          appName: identity.displayName,
           platform,
           logFile: logFileShown,
           status: status(),
@@ -2025,7 +2071,7 @@ const program = Effect.gen(function* () {
     networkHelp: Effect.promise(async () => {
       const options = {
         type: "info" as const,
-        title: APP_NAME,
+        title: identity.displayName,
         ...networkHelpOf(status(), text),
       };
       if (Option.isSome(mainWindow) && !mainWindow.value.isDestroyed()) {
@@ -2049,7 +2095,7 @@ const program = Effect.gen(function* () {
   if (Option.isSome(joining.setting)) {
     yield* SettingWatch.watch({
       atStart: joining.setting.value,
-      read: settingNowOn(yield* HostProcess.Platform),
+      read: settingNowOn(platform, identity.macUserDefaultsDomain),
       agentWorks: () => agentWorksNow(),
       startAgain: Effect.suspend(() =>
         restartRequested
@@ -2095,6 +2141,7 @@ const program = Effect.gen(function* () {
   yield* Effect.raceFirst(
     UnifiedWindow.open({
       preloadPath: path.join(appPath, "dist-electron", "preload.cjs"),
+      title: identity.displayName,
       status,
       remoteUrl: yield* remoteUrlOf(hooks.remoteUrl),
       ...(Option.isSome(nativeChatOptions) ? { nativeChat: nativeChatOptions.value } : {}),

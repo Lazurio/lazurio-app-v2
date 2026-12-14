@@ -1,0 +1,31 @@
+# Isolated macOS Beta packaging identity alongside Alpha (io.lazurio.app).
+# Inherits fuses, helper resources, and hardenedRuntime from electron-builder.yml, while
+# separating bundle identity, Keychain item, updater cache, icon lookup, and Czech strings.
+extends: ./electron-builder.yml
+appId: io.lazurio.app.beta
+productName: Lazurio App Beta
+directories:
+  # Isolate buildResources from Alpha's build/ so packaging never falls back to Alpha's icon.png.
+  buildResources: build/beta
+# Fail packaging unless a distinct Beta icon is provided locally (no private asset in this repo).
+beforePack: ./scripts/require-beta-icon.ts
+extraMetadata:
+  name: lazurio-app-beta
+  lazurioIdentity: macos-beta
+mac:
+  icon: build/beta/icon.png
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.inherit.plist
+  extendInfo:
+    CFBundleDisplayName: Lazurio App (Beta)
+    NSAppleEventsUsageDescription: Lazurio App (Beta) controls other apps for the agent while you allow it in Agent Desktop.
+    NSMicrophoneUsageDescription: Lazurio App (Beta) uses the microphone only while you dictate in Chat.
+  # Single object (not a list) so electron-builder replaces mac.extraResources instead of racing both files.
+  extraResources:
+    from: build/beta/cs.lproj/InfoPlist.strings
+    to: cs.lproj/InfoPlist.strings
+  artifactName: Lazurio-App-Beta-${version}-${arch}-mac.${ext}
+dmg:
+  artifactName: Lazurio-App-Beta-${version}-${arch}.${ext}
+# No public GitHub release feed: private Beta updates stay off until an approved private source is configured.
+publish: []

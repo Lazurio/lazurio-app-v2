@@ -85,6 +85,7 @@ export interface UnifiedWindowNativeChat {
 
 export interface UnifiedWindowOptions {
   readonly preloadPath: string;
+  readonly title?: string;
   // Reads the app's current status whenever a local window asks.
   readonly status: () => AppStatus;
   readonly remoteUrl: Option.Option<string>;
@@ -241,7 +242,7 @@ export const open = Effect.fn("UnifiedWindow.open")(function* (options: UnifiedW
           minWidth: MIN_WIDTH,
           minHeight: MIN_HEIGHT,
           show: false,
-          title: APP_NAME,
+          title: options.title ?? APP_NAME,
           backgroundColor:
             options.nativeChat?.startInChat === true && frame !== null
               ? FRAME_COLOR[frame]

@@ -87,13 +87,13 @@ class MacReadError extends Schema.TaggedError<MacReadError>()("MacReadError", {
 // Both programs end their answer with one line break.
 const withoutLineBreak = (output: string): string => output.replace(/\r?\n$/u, "");
 
-// The policy's text on this Mac, the one for this account first, or the person's setting; none
-// when there is none. A policy file without a readable string Tailnets is a failure, never an
-// absence, so the person's setting stays unread (as a policy of another type on Windows).
+// Reads IT's managed policy on MAC_DOMAIN (io.lazurio.app) or the user's defaults on `userDomain`.
+// A broken policy file fails closed so user defaults never bypass IT restrictions, including Beta.
 export const readMac = Effect.fn("TailnetPolicy.readMac")(function* <E, R>(
   port: MacPort<E, R>,
   account: string,
   source: PolicySource,
+  userDomain: string = MAC_DOMAIN,
 ) {
   if (source === "machine") {
     for (const file of [
@@ -117,7 +117,7 @@ export const readMac = Effect.fn("TailnetPolicy.readMac")(function* <E, R>(
     return Option.none<string>();
   }
   // `defaults read` ends with 1 when the domain or the key does not exist.
-  const answer = yield* port.run("/usr/bin/defaults", ["read", MAC_DOMAIN, MAC_KEY]);
+  const answer = yield* port.run("/usr/bin/defaults", ["read", userDomain, MAC_KEY]);
   if (answer.exitCode === 1) return Option.none<string>();
   if (answer.exitCode !== 0) {
     return yield* new MacReadError({ program: "defaults", exitCode: answer.exitCode });

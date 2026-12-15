@@ -24,38 +24,78 @@ interface Rgba {
 const byteAt = (bytes: Uint8Array, at: number): number => bytes[at] ?? 0;
 
 // An 8-bit RGBA PNG without interlacing, as build/icon.png is; anything else is refused.
-export const decodePng = (png: Uint8Array): Rgba => {
+export const decodePng = (png: Uint8Array, requiredSize?: number): Rgba => {
   if (!SIGNATURE.every((byte, at) => png[at] === byte))
     throw new IconSourceError({ reason: "not a PNG" });
   const view = new DataView(png.buffer, png.byteOffset, png.byteLength);
   let width = 0;
   let height = 0;
-  const data: Array<Uint8Array> = [];
-  for (let at = 8; at + 8 <= png.length;) {
+  const data = Buffer.alloc(png.length);
+  let used = 0;
+  let ended = false;
+  let phase: "before" | "data" | "after" = "before";
+  let palette = false;
+  for (let at = 8; at + 12 <= png.length;) {
     const length = view.getUint32(at);
+    const end = at + 8 + length;
+    if (end + 4 > png.length || NodeZlib.crc32(png.subarray(at + 4, end)) !== view.getUint32(end)) {
+      throw new IconSourceError({ reason: "invalid PNG chunk length or checksum" });
+    }
     const type = String.fromCharCode(...png.subarray(at + 4, at + 8));
-    const body = png.subarray(at + 8, at + 8 + length);
+    const body = png.subarray(at + 8, end);
+    if ((at === 8) !== (type === "IHDR")) {
+      throw new IconSourceError({ reason: "expected a single leading PNG header" });
+    }
     if (type === "IHDR") {
+      if (length !== 13) throw new IconSourceError({ reason: "invalid PNG header length" });
       width = view.getUint32(at + 8);
       height = view.getUint32(at + 12);
-      const [depth, colour, , , interlace] = body.subarray(8, 13);
-      if (depth !== 8 || colour !== 6 || interlace !== 0) {
+      if (
+        !width ||
+        !height ||
+        (requiredSize !== undefined && (width !== requiredSize || height !== requiredSize))
+      ) {
+        throw new IconSourceError({ reason: "invalid PNG dimensions" });
+      }
+      const [depth, colour, compression, filter, interlace] = body.subarray(8);
+      if (depth !== 8 || colour !== 6 || compression !== 0 || filter !== 0 || interlace !== 0) {
         throw new IconSourceError({
           reason: "the icon must be an 8-bit RGBA PNG without interlacing",
         });
       }
     } else if (type === "IDAT") {
-      data.push(body);
+      if (phase === "after") throw new IconSourceError({ reason: "nonconsecutive PNG data" });
+      phase = "data";
+      data.set(body, used);
+      used += length;
     } else if (type === "IEND") {
+      ended = length === 0 && end + 4 === png.length;
       break;
+    } else if (type === "PLTE") {
+      if (palette || phase !== "before" || !length || length > 768 || length % 3 !== 0) {
+        throw new IconSourceError({ reason: "invalid PNG palette" });
+      }
+      palette = true;
+    } else if (
+      !/^[a-z][a-zA-Z][A-Z][a-zA-Z]$/.test(type) ||
+      ["tRNS", "acTL", "fcTL", "fdAT"].includes(type)
+    ) {
+      throw new IconSourceError({ reason: "unsupported PNG chunk" });
+    } else if (phase === "data") {
+      phase = "after";
     }
-    at += 12 + length;
+    at = end + 4;
   }
-  const raw = NodeZlib.inflateSync(Buffer.concat(data));
+  if (!ended || !used) throw new IconSourceError({ reason: "incomplete PNG" });
   const stride = width * 4;
+  const expected = (stride + 1) * height;
+  const options = { maxOutputLength: expected, rejectGarbageAfterEnd: true };
+  const raw = NodeZlib.inflateSync(data.subarray(0, used), options);
+  if (raw.length !== expected) throw new IconSourceError({ reason: "incomplete PNG scanlines" });
   const pixels = new Uint8Array(stride * height);
   for (let y = 0; y < height; y += 1) {
     const filter = byteAt(raw, y * (stride + 1));
+    if (filter > 4) throw new IconSourceError({ reason: "invalid PNG scanline filter" });
     const row = raw.subarray(y * (stride + 1) + 1, (y + 1) * (stride + 1));
     for (let x = 0; x < stride; x += 1) {
       const left = x >= 4 ? byteAt(pixels, y * stride + x - 4) : 0;

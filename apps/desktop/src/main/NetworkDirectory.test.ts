@@ -16,6 +16,7 @@ import {
   type DirectoryNetwork,
   NativeChatPairingAuthError,
   NetworkDirectoryError,
+  SignedOutError,
 } from "./AuthClient.ts";
 import type { DeviceStatus } from "../shared/bridge.ts";
 import {
@@ -97,6 +98,14 @@ const fakeAuth = (
       sessionId: SubscriptionRef.get(state).pipe(
         Effect.map((now) => (now === "signedIn" ? Option.some("test-session") : Option.none())),
       ),
+      account: Effect.succeedNone,
+      chatAccount: Effect.succeed({
+        status: "signed-out" as const,
+        account: Option.none(),
+        sessionId: Option.none(),
+      }),
+      chatAccountChanges: Stream.empty,
+      verifyAccount: Effect.fail(new SignedOutError()),
       changes: SubscriptionRef.changes(state),
       signIn: SubscriptionRef.set(state, "signedIn"),
       signInElsewhere: SubscriptionRef.set(state, "signedIn"),

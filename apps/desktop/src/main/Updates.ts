@@ -22,6 +22,7 @@ import { applyChannel, ElectronUpdater } from "./ElectronUpdater.ts";
 import {
   encodeSettings,
   isOffered,
+  hasReleaseVersionShape,
   runsAtLeast,
   settingsFrom,
   type UpdateChannel,
@@ -216,16 +217,19 @@ export const make = Effect.fn("Updates.make")(function* (options: UpdatesOptions
   const updater = yield* ElectronUpdater;
   const fileSystem = yield* FileSystem.FileSystem;
   const activity = yield* DeviceActivity;
-  const settings = options.channelLocked
-    ? { channel: "latest" as const }
-    : settingsFrom(
-        yield* fileSystem.readFileString(options.settingsPath).pipe(Effect.option),
-        options.appVersion,
-      );
+  const settings = settingsFrom(
+    options.channelLocked
+      ? Option.none()
+      : yield* fileSystem.readFileString(options.settingsPath).pipe(Effect.option),
+    options.appVersion,
+  );
+  const disabled =
+    options.disabled === true ||
+    (options.channelLocked === true && !hasReleaseVersionShape(options.appVersion));
   const off: Option.Option<UpdatesOffReason> = options.packaged
     ? options.unsupported
     : Option.some("unpackaged");
-  const inactive = Option.isSome(off) || options.disabled === true;
+  const inactive = Option.isSome(off) || disabled;
   // The update a quit could not install. A start that already runs it, or a newer build, forgets it.
   const notInstalledPath = options.notInstalledPath;
   let memory =
@@ -248,8 +252,7 @@ export const make = Effect.fn("Updates.make")(function* (options: UpdatesOptions
     channel: settings.channel,
     ...(options.installAtStart === undefined ? {} : { installsAtStart: true as const }),
     state: Option.match(off, {
-      onNone: (): UpdateState =>
-        options.disabled === true ? { phase: "no-release" } : { phase: "idle" },
+      onNone: (): UpdateState => (disabled ? { phase: "no-release" } : { phase: "idle" }),
       onSome: (reason): UpdateState => ({ phase: "off", reason }),
     }),
     ...Option.match(memory, {

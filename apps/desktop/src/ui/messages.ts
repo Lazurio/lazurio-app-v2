@@ -269,6 +269,8 @@ export interface TabsText {
 }
 
 interface NativeChatText {
+  readonly signIn: string;
+  readonly signInAgain: string;
   readonly title: string;
   readonly clockSkew: string;
   readonly retry: string;
@@ -1031,6 +1033,8 @@ const cs: Text = {
   },
   nativeChat: {
     title: "Chat",
+    signIn: "Pro otevření Chatu se přihlaste účtem Lazurio.",
+    signInAgain: "Pro otevření Chatu se odhlaste z aplikace a znovu se přihlaste účtem Lazurio.",
     clockSkew:
       "Chat se nepřipojil, protože hodiny tohoto počítače jdou o víc než minutu jinak. Zapněte v nastavení systému automatické nastavení data a času a zkuste to znovu.",
     retry: "Zkusit znovu",
@@ -1534,6 +1538,8 @@ const en: Text = {
   },
   nativeChat: {
     title: "Chat",
+    signIn: "Sign in with your Lazurio account to open Chat.",
+    signInAgain: "To open Chat, sign out of the app and sign back in with your Lazurio account.",
     clockSkew:
       "Chat couldn't connect because this computer's clock is off by more than a minute. Turn on automatic date and time in your system settings, then try again.",
     retry: "Try again",

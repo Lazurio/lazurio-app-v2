@@ -1,18 +1,27 @@
+// @effect-diagnostics-next-line nodeBuiltinImport:off - Deterministic SHA-256 partition key for verified (issuer, sub).
+import * as NodeCrypto from "node:crypto";
+
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 import * as Electron from "electron";
 
+import type { VerifiedAccount } from "./AuthClient.ts";
 import { hardenSession } from "./Hardening.ts";
 import { REMOTE_PARTITION } from "./UnifiedWindow.ts";
 import { destinationOf, LOCAL_ORIGIN } from "./Navigation.ts";
 
-// Isolated Native Chat partition (`persist:lazurio-chat`, verified distinct from
-// `persist:lazurio-remote` and `defaultSession`) and sender authorization helper for the
-// `lazurio-app://shell/` main frame.
+// Per-verified-account Chat partition (`persist:lazurio-chat-account-v1-<sha256([issuer, sub])>`),
+// distinct from `persist:lazurio-remote`, `defaultSession`, and closed legacy `persist:lazurio-chat`,
+// plus strict sender + active-session authorization for `lazurio-app://shell/` main frames.
 
-export const CHAT_PARTITION = "persist:lazurio-chat";
+// Legacy shared partition from before per-account isolation: stays permanently closed and untouched
+// (never opened, assigned, copied, migrated, or deleted).
+export const LEGACY_SHARED_CHAT_PARTITION = "persist:lazurio-chat";
+export const CHAT_ACCOUNT_PARTITION_PREFIX = "persist:lazurio-chat-account-v1-";
 export const NATIVE_CHAT_FLAG_ENV = "LAZURIO_APP_NATIVE_CHAT";
+
+const CHAT_ACCOUNT_PARTITION_PATTERN = /^persist:lazurio-chat-account-v1-[0-9a-f]{64}$/u;
 
 export class NativeChatPartitionError extends Schema.TaggedError<NativeChatPartitionError>()(
   "NativeChatPartitionError",
@@ -20,6 +29,7 @@ export class NativeChatPartitionError extends Schema.TaggedError<NativeChatParti
     reason: Schema.Literals([
       "shared-with-remote",
       "shared-with-default",
+      "legacy-shared-partition",
       "invalid-partition",
       "session-unavailable",
     ]),
@@ -36,6 +46,7 @@ export class NativeChatIpcRefused extends Schema.TaggedError<NativeChatIpcRefuse
   {
     reason: Schema.Literals([
       "unregistered-sender",
+      "wrong-session",
       "destroyed-sender",
       "not-main-frame",
       "not-local-shell",
@@ -48,24 +59,67 @@ export class NativeChatIpcRefused extends Schema.TaggedError<NativeChatIpcRefuse
   }
 }
 
+export const isValidChatAccountPartition = (partition: string): boolean =>
+  CHAT_ACCOUNT_PARTITION_PATTERN.test(partition);
+
+// Deterministically derives a persistent Electron partition name from a verified `(issuer, sub)`
+// pair in the main process. Uses JSON tuple encoding on exact untrimmed values (OIDC Core §14 /
+// §12.2) so issuer/sub boundaries are unambiguous, distinct values such as `"abc"` vs `"abc "`
+// never collide, and changing only `issuer` with the same `sub` yields a distinct partition.
+export const chatPartitionFor = (account: VerifiedAccount): string => {
+  const { issuer, subject } = account;
+  if (
+    issuer.length === 0 ||
+    issuer.trim().length === 0 ||
+    subject.length === 0 ||
+    subject.trim().length === 0
+  ) {
+    throw new NativeChatPartitionError({
+      reason: "invalid-partition",
+      partition: "<empty-account>",
+    });
+  }
+  const digest = NodeCrypto.createHash("sha256")
+    .update(JSON.stringify([issuer, subject]), "utf8")
+    .digest("hex");
+  return `${CHAT_ACCOUNT_PARTITION_PREFIX}${digest}`;
+};
+
+const classifyPartitionName = (
+  partition: string,
+): NativeChatPartitionError["reason"] | undefined => {
+  if (partition === REMOTE_PARTITION) return "shared-with-remote";
+  if (partition === LEGACY_SHARED_CHAT_PARTITION) return "legacy-shared-partition";
+  if (!isValidChatAccountPartition(partition)) return "invalid-partition";
+  return undefined;
+};
+
 // Narrow WebContentsView options for the isolated Chat view: sandboxed, context-isolated, no Node,
-// no webview tag, and pinned to CHAT_PARTITION (never REMOTE_PARTITION).
+// no webview tag, and pinned strictly to a verified per-account partition (never REMOTE_PARTITION
+// or the legacy shared `persist:lazurio-chat`).
 export const chatViewOptions = (
   preloadPath: string,
-): Electron.WebContentsViewConstructorOptions => ({
-  webPreferences: {
-    preload: preloadPath,
-    partition: CHAT_PARTITION,
-    sandbox: true,
-    contextIsolation: true,
-    nodeIntegration: false,
-    webSecurity: true,
-    allowRunningInsecureContent: false,
-    webviewTag: false,
-    navigateOnDragDrop: false,
-    spellcheck: false,
-  },
-});
+  partition: string,
+): Electron.WebContentsViewConstructorOptions => {
+  const invalidReason = classifyPartitionName(partition);
+  if (invalidReason !== undefined) {
+    throw new NativeChatPartitionError({ reason: invalidReason, partition });
+  }
+  return {
+    webPreferences: {
+      preload: preloadPath,
+      partition,
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      webSecurity: true,
+      allowRunningInsecureContent: false,
+      webviewTag: false,
+      navigateOnDragDrop: false,
+      spellcheck: false,
+    },
+  };
+};
 
 export interface ChatSessionProvider {
   readonly fromPartition: (partition: string) => Electron.Session;
@@ -73,12 +127,18 @@ export interface ChatSessionProvider {
 }
 
 export interface HardenChatSessionOptions {
+  readonly partition: string;
   readonly sessions?: ChatSessionProvider;
-  readonly partition?: string;
 }
 
 const storagePathOf = (session: Electron.Session): string | null =>
   typeof session.getStoragePath === "function" ? session.getStoragePath() : null;
+
+const isLegacySharedStoragePath = (storagePath: string | null): boolean => {
+  if (storagePath === null) return false;
+  const normalized = storagePath.replaceAll("\\", "/").replace(/\/+$/u, "");
+  return normalized.endsWith("/lazurio-chat");
+};
 
 const resolveElectronSessions = (
   partition: string,
@@ -97,21 +157,17 @@ const resolveElectronSessions = (
   });
 };
 
-// Resolves `persist:lazurio-chat` authoritatively by partition, proves it is distinct (by identity
-// and storage path) from both `persist:lazurio-remote` and `defaultSession`, then hardens it.
+// Resolves a verified per-account Chat partition authoritatively, proves it is distinct (by
+// identity and storage path) from `persist:lazurio-remote`, `defaultSession`, and the closed legacy
+// shared `persist:lazurio-chat`, then hardens it.
 export const hardenChatSession = Effect.fn("NativeChatView.hardenChatSession")(function* (
-  options: HardenChatSessionOptions = {},
+  options: HardenChatSessionOptions,
 ) {
-  const partition = options.partition ?? CHAT_PARTITION;
-  if (partition === REMOTE_PARTITION) {
+  const partition = options.partition;
+  const invalidReason = classifyPartitionName(partition);
+  if (invalidReason !== undefined) {
     return yield* new NativeChatPartitionError({
-      reason: "shared-with-remote",
-      partition,
-    });
-  }
-  if (partition !== CHAT_PARTITION) {
-    return yield* new NativeChatPartitionError({
-      reason: "invalid-partition",
+      reason: invalidReason,
       partition,
     });
   }
@@ -136,6 +192,12 @@ export const hardenChatSession = Effect.fn("NativeChatView.hardenChatSession")(f
   const chatPath = storagePathOf(chatSession);
   const remotePath = storagePathOf(remoteSession);
   const defaultPath = storagePathOf(defaultSession);
+  if (isLegacySharedStoragePath(chatPath)) {
+    return yield* new NativeChatPartitionError({
+      reason: "legacy-shared-partition",
+      partition,
+    });
+  }
   if (chatPath !== null && remotePath !== null && chatPath === remotePath) {
     return yield* new NativeChatPartitionError({
       reason: "shared-with-remote",
@@ -162,6 +224,7 @@ export interface ChatIpcFrame {
 export interface ChatIpcEvent {
   readonly sender: {
     readonly id: number;
+    readonly session?: unknown;
     readonly isDestroyed?: () => boolean;
     readonly mainFrame?: ChatIpcFrame | null;
   };
@@ -175,17 +238,30 @@ export type ChatSenderCheck =
       readonly reason: Exclude<NativeChatIpcRefused["reason"], "invalid-argument">;
     };
 
-// Checks live registered Chat webContents.id, live `sender.mainFrame` identity (when available),
-// top-level main frame (`parent === null`, `top === frame`), and exact `lazurio-app://shell/` URL.
+// Checks live registered Chat webContents.id, exact membership in the active verified Chat session,
+// live `sender.mainFrame` identity (when available), top-level main frame (`parent === null`,
+// `top === frame`), and exact `lazurio-app://shell/` URL.
 export const authorizeChatSender = (
-  registeredChatWebContentsIds: ReadonlySet<number>,
+  registeredChatSessions: ReadonlyMap<number, unknown>,
   event: ChatIpcEvent,
+  activeSession: unknown,
 ): ChatSenderCheck => {
   if (event.sender.isDestroyed?.() === true) {
     return { authorized: false, reason: "destroyed-sender" };
   }
-  if (!registeredChatWebContentsIds.has(event.sender.id)) {
+  if (activeSession === undefined || activeSession === null) {
+    return { authorized: false, reason: "wrong-session" };
+  }
+  if (!registeredChatSessions.has(event.sender.id)) {
     return { authorized: false, reason: "unregistered-sender" };
+  }
+  const expectedSession = registeredChatSessions.get(event.sender.id);
+  if (
+    event.sender.session === undefined ||
+    event.sender.session !== expectedSession ||
+    event.sender.session !== activeSession
+  ) {
+    return { authorized: false, reason: "wrong-session" };
   }
   const frame = event.senderFrame;
   if (

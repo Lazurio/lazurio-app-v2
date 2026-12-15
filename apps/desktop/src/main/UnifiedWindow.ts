@@ -47,10 +47,9 @@ import {
 } from "./RemotePageWatch.ts";
 import { unifiedWindowLayout } from "./UnifiedLayout.ts";
 
-// The single main window of Lazurio App (round 7.3): optional left Status column (`local`),
-// unified 46 px top bar (`?view=unified-topbar` over `ShellBridge`), optional isolated Native Chat
-// (`persist:lazurio-chat` with `chat-preload`, behind `LAZURIO_APP_NATIVE_CHAT`), and the remote
-// page host (full-width Overview by default, or toggleable right panel beside/over Chat).
+// Single main window of Lazurio App (round 7.3): optional left Status column (`local`), unified
+// 46 px top bar (`?view=unified-topbar`), optional per-account Native Chat (`LAZURIO_APP_NATIVE_CHAT`),
+// and the remote page host (full-width Overview by default, or toggleable right panel over Chat).
 
 // The session of the Overview remote view; the tailnet gives it its PAC script (Tailnet.ts).
 export const REMOTE_PARTITION = "persist:lazurio-remote";
@@ -73,9 +72,13 @@ interface PanelPage {
 export interface UnifiedWindowNativeChat {
   readonly preloadPath: string;
   readonly relay: Pick<NativeChatRelay, "registerChatView" | "unregisterChatView">;
-  // Starts directly in Chat mode (`--show-native-chat`); otherwise mounts Chat lazily on openChat().
+  // Starts in Chat mode (`--show-native-chat`, skipping Overview); Chat itself mounts only once
+  // main verifies an account and supplies its per-account partition via `openChat(partition)`.
   readonly startInChat: boolean;
-  // Initial 0248 frame tone around the Environment shown when starting in Chat mode.
+  // Requests mounting Chat (e.g. when toggling the right panel from Overview); mounts only when
+  // main has a verified account.
+  readonly requestChat: () => void;
+  // Initial 0248 frame tone around the Environment shown when Chat mounts.
   readonly initialFrame: "blue" | "red" | null;
   // The page of the Environment the right panel opens on; none when no Environment can be opened.
   readonly panelPage: () => Promise<Option.Option<PanelPage>>;
@@ -139,6 +142,7 @@ export interface UnifiedWindowOptions {
 export interface UnifiedWindowControls {
   // Lays the views out again, after the status column or the strip's label showed or hid.
   readonly relayout: () => void;
+  readonly focusStatus: () => void;
   readonly reloadPage: () => void;
   readonly goBack: () => void;
   readonly goForward: () => void;
@@ -153,7 +157,7 @@ export interface UnifiedWindowControls {
   readonly setBubble: (senderId: number, height: number) => void;
   // Native Chat controls (no-ops when nativeChat is absent).
   readonly chatMounted: () => boolean;
-  readonly openChat: () => void;
+  readonly openChat: (partition: string, focus?: boolean) => void;
   readonly togglePanel: () => void;
   readonly setFrame: (tone: "blue" | "red" | null) => void;
   readonly environmentChanged: () => void;
@@ -228,6 +232,7 @@ export const open = Effect.fn("UnifiedWindow.open")(function* (options: UnifiedW
   const runFork = Effect.runForkWith(context);
 
   let chatView: Electron.WebContentsView | undefined;
+  let chatPartition: string | undefined;
   let chatWebContentsId: number | undefined;
   let frame: "blue" | "red" | null = options.nativeChat?.initialFrame ?? null;
   const activeFrame = (): "blue" | "red" | null => (chatView !== undefined ? frame : null);
@@ -246,10 +251,7 @@ export const open = Effect.fn("UnifiedWindow.open")(function* (options: UnifiedW
           minHeight: MIN_HEIGHT,
           show: false,
           title: options.title ?? APP_NAME,
-          backgroundColor:
-            options.nativeChat?.startInChat === true && frame !== null
-              ? FRAME_COLOR[frame]
-              : WINDOW_BACKGROUND,
+          backgroundColor: WINDOW_BACKGROUND,
         }),
     ),
     (win) =>
@@ -400,6 +402,14 @@ export const open = Effect.fn("UnifiedWindow.open")(function* (options: UnifiedW
       bubbleRoom = laid.bubbleRoom;
       notifyShell();
     }
+    // Hiding a focused sign-in column drops keyboard focus. Return it to the visible
+    // Overview or its cover, without taking it from another view.
+    const leavingSignIn =
+      !laid.localVisible &&
+      local.getVisible() &&
+      active?.source === "main" &&
+      local.webContents.isFocused() &&
+      options.status().chatSignInRequired === true;
     local.setVisible(laid.localVisible);
     local.setBounds(laid.local);
     topbar.setVisible(laid.topbarVisible);
@@ -415,6 +425,10 @@ export const open = Effect.fn("UnifiedWindow.open")(function* (options: UnifiedW
     if (laid.panelVisible !== panelVisible) {
       panelVisible = laid.panelVisible;
       if (active !== undefined) syncPageCover(active);
+    }
+    if (leavingSignIn) {
+      const shown = active.waiting?.getVisible() ? active.waiting : active.view;
+      if (shown.getVisible()) liveContents(shown)?.focus();
     }
     if (laid.statusFullWidth !== lastStatusFullWidth) {
       lastStatusFullWidth = laid.statusFullWidth;
@@ -459,10 +473,22 @@ export const open = Effect.fn("UnifiedWindow.open")(function* (options: UnifiedW
     options.historyChanged();
   };
 
-  const mountChat = (focusWindow: boolean) => {
+  const disposeChatView = () => {
+    const previous = chatView;
+    if (previous === undefined) return;
+    unregisterChat();
+    chatView = undefined;
+    chatPartition = undefined;
+    if (!window.isDestroyed() && window.contentView.children.includes(previous)) {
+      window.contentView.removeChildView(previous);
+    }
+    liveContents(previous)?.close();
+  };
+
+  const mountChat = (partition: string, focusWindow: boolean) => {
     const nativeChat = options.nativeChat;
     if (nativeChat === undefined || window.isDestroyed()) return;
-    if (chatView !== undefined) {
+    if (chatView !== undefined && chatPartition === partition) {
       if (focusWindow) {
         if (window.isMinimized()) window.restore();
         window.show();
@@ -470,8 +496,11 @@ export const open = Effect.fn("UnifiedWindow.open")(function* (options: UnifiedW
       }
       return;
     }
+    if (chatView !== undefined) {
+      disposeChatView();
+    }
     disposeOverviewPage();
-    const view = new Electron.WebContentsView(chatViewOptions(nativeChat.preloadPath));
+    const view = new Electron.WebContentsView(chatViewOptions(nativeChat.preloadPath, partition));
     view.setBackgroundColor(WINDOW_BACKGROUND);
     registerIsolatedLocalView(view.webContents);
     chatWebContentsId = view.webContents.id;
@@ -482,6 +511,7 @@ export const open = Effect.fn("UnifiedWindow.open")(function* (options: UnifiedW
     });
     catchReloadKey(view.webContents);
     chatView = view;
+    chatPartition = partition;
     window.contentView.addChildView(view, window.contentView.children.indexOf(topbar));
     window.setBackgroundColor(frameColor());
     raiseTopbar();
@@ -660,7 +690,7 @@ export const open = Effect.fn("UnifiedWindow.open")(function* (options: UnifiedW
       : makePanelOpenings({
           shown: () => Option.isSome(rightPanel),
           page: options.nativeChat.panelPage,
-          starting: () => mountChat(true),
+          starting: () => options.nativeChat?.requestChat(),
           show: (page) => {
             if (window.isDestroyed() || chatView === undefined) return;
             const panelScope = runSync(Scope.fork(managerScope, "sequential"));
@@ -741,10 +771,6 @@ export const open = Effect.fn("UnifiedWindow.open")(function* (options: UnifiedW
           failed: options.nativeChat.panelFailed,
         });
 
-  if (options.nativeChat?.startInChat === true) {
-    mountChat(false);
-  }
-
   layout();
   window.contentView.on("bounds-changed", layout);
   catchReloadKey(local.webContents);
@@ -804,6 +830,9 @@ export const open = Effect.fn("UnifiedWindow.open")(function* (options: UnifiedW
 
   options.controls({
     relayout: layout,
+    focusStatus: () => {
+      if (!window.isDestroyed() && local.getVisible()) liveContents(local)?.focus();
+    },
     reloadPage,
     goBack,
     goForward,
@@ -831,7 +860,7 @@ export const open = Effect.fn("UnifiedWindow.open")(function* (options: UnifiedW
       layout();
     },
     chatMounted: () => chatView !== undefined,
-    openChat: () => mountChat(true),
+    openChat: (partition, focus = true) => mountChat(partition, focus),
     togglePanel: () => openings?.toggle(),
     setFrame,
     environmentChanged: () => openings?.environmentChanged(),
@@ -840,14 +869,14 @@ export const open = Effect.fn("UnifiedWindow.open")(function* (options: UnifiedW
     clearChatAccount: () => {
       openings?.clear();
       setFrame(null);
-      // A new sign-in must not inherit the previous document, its history or its live ports.
-      const previous = chatView;
-      if (previous === undefined || window.isDestroyed()) return;
-      unregisterChat();
-      chatView = undefined;
-      window.contentView.removeChildView(previous);
-      liveContents(previous)?.close();
-      mountChat(false);
+      // A sign-out or account change must close the previous document and keep Chat closed
+      // until a verified account opens its own per-account partition.
+      if (chatView === undefined || window.isDestroyed()) return;
+      disposeChatView();
+      window.setBackgroundColor(WINDOW_BACKGROUND);
+      layout();
+      notifyShell();
+      options.historyChanged();
     },
   });
 
@@ -871,6 +900,7 @@ export const open = Effect.fn("UnifiedWindow.open")(function* (options: UnifiedW
     }
     const chat = chatView;
     chatView = undefined;
+    chatPartition = undefined;
     for (const view of [local, topbar, chat]) {
       liveContents(view)?.close();
     }

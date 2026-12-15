@@ -5,13 +5,23 @@
 // @effect-diagnostics-next-line nodeBuiltinImport:off - The test resolves the app's path.
 import * as NodePath from "node:path";
 
-import { afterEach, assert, describe, it } from "@effect/vitest";
+import { afterAll, afterEach, assert, beforeAll, describe, it } from "@effect/vitest";
 import { _electron, type ElectronApplication } from "playwright-core";
 
+import { startFakeAuth, type FakeAuthHarness } from "./fake-auth.ts";
 import { removeUserData, temporaryUserData } from "./user-data.ts";
 
+let auth: FakeAuthHarness;
 let app: ElectronApplication | undefined;
 let userData: string | undefined;
+
+beforeAll(async () => {
+  auth = await startFakeAuth();
+});
+
+afterAll(async () => {
+  await auth.close();
+});
 
 afterEach(async () => {
   await app?.close();
@@ -20,20 +30,21 @@ afterEach(async () => {
   userData = undefined;
 });
 
-const launch = (
+const launch = async (
   record: Readonly<Record<string, unknown>>,
   others: ReadonlyArray<Readonly<Record<string, unknown>>> = [],
 ) => {
   userData = temporaryUserData();
   const env = { ...process.env };
   delete env["ELECTRON_RUN_AS_NODE"];
-  return _electron.launch({
+  const running = await _electron.launch({
     args: [NodePath.resolve(import.meta.dirname, ".."), "--show-native-chat"],
     chromiumSandbox: process.env["LAZURIO_APP_E2E_OS_SANDBOX"] === "true",
     env: {
       ...env,
       LAZURIO_APP_E2E: "true",
       LAZURIO_APP_E2E_USER_DATA: userData,
+      LAZURIO_APP_E2E_AUTH_ISSUER: auth.issuer,
       LAZURIO_APP_NATIVE_CHAT: "true",
       LAZURIO_APP_E2E_NATIVE_CHAT_ENVIRONMENTS: JSON.stringify([
         {
@@ -46,6 +57,9 @@ const launch = (
       ]),
     },
   });
+  const partition = await auth.signIn(running);
+  await auth.waitForChatMounted(running, partition);
+  return running;
 };
 
 // The unified window once its top bar has its state: the background, the top bar's place, and the

@@ -13,6 +13,8 @@ import type { EnvironmentKind } from "./NativeChatCatalog.ts";
 
 export interface SwitcherEnvironment {
   readonly environmentId: string;
+  // Host-only, stable while the Chat origin, optional Apps origin and access stay unchanged.
+  readonly targetKey?: symbol | undefined;
   readonly name: string;
   readonly organization?: string;
   readonly kind: EnvironmentKind;
@@ -26,9 +28,16 @@ type Dialog =
 
 export interface SwitcherState {
   readonly current: Option.Option<string>;
+  // The initial default is available only until the first opening or explicit choice.
+  // After that a missing current row means there is no target.
+  readonly defaultUsed?: true;
   // The Environments chosen last, the latest first.
   readonly recent: ReadonlyArray<string>;
   readonly dialog: Dialog;
+  // A click can span several moves and one confirmation. All must refer to the same rows.
+  readonly selection?:
+    | ReadonlyArray<Pick<SwitcherEnvironment, "environmentId" | "access" | "targetKey">>
+    | undefined;
 }
 
 type SectionTitle =
@@ -176,13 +185,31 @@ export const withCatalog = (
 ): SwitcherState => {
   const known = new Set(environments.map((environment) => environment.environmentId));
   const kept: SwitcherState = {
+    ...state,
     current: Option.filter(state.current, (id) => known.has(id)),
     recent: state.recent.filter((id) => known.has(id)),
-    dialog: state.dialog,
   };
   if (kept.dialog._tag !== "Open") return kept;
-  const last = Math.max(0, rowsOf(environments, kept).length - 1);
-  return { ...kept, dialog: { ...kept.dialog, cursor: Math.min(kept.dialog.cursor, last) } };
+  const rows = rowsOf(environments, kept);
+  const last = Math.max(0, rows.length - 1);
+  const dialog = { ...kept.dialog, cursor: Math.min(kept.dialog.cursor, last) };
+  const targets = kept.selection;
+  if (
+    targets &&
+    (targets.length !== rows.length ||
+      rows.some((row, i) => {
+        const target = targets[i];
+        return (
+          row.environmentId !== target?.environmentId ||
+          row.access !== target.access ||
+          row.targetKey !== target.targetKey
+        );
+      }))
+  ) {
+    // Once invalidated, further moves in this click cannot establish a new target.
+    return { ...kept, dialog, selection: undefined };
+  }
+  return { ...kept, dialog };
 };
 
 // The Environment of the right panel and the 0248 frame: the one chosen, else the catalog's first.
@@ -192,7 +219,7 @@ export const shownOf = (
   state: SwitcherState,
 ): Option.Option<SwitcherEnvironment> =>
   Option.match(state.current, {
-    onNone: () => Option.fromUndefinedOr(environments[0]),
+    onNone: () => (state.defaultUsed ? Option.none() : Option.fromUndefinedOr(environments[0])),
     onSome: (id) => Option.fromUndefinedOr(environments.find((each) => each.environmentId === id)),
   });
 
@@ -239,6 +266,8 @@ export interface EnvironmentSwitcher {
   readonly move: (by: 1 | -1) => Effect.Effect<void>;
   // The Environment chosen under the cursor, none where no row is.
   readonly choose: Effect.Effect<Option.Option<string>>;
+  // Pin the initial default on first use. Never substitute another row for a lost choice.
+  readonly panelEnvironment: Effect.Effect<Option.Option<string>>;
   readonly state: Effect.Effect<SwitcherState>;
   readonly view: Effect.Effect<NonNullable<ShellView["switcher"]>>;
   readonly onChange: (listener: () => void) => () => void;
@@ -246,6 +275,7 @@ export interface EnvironmentSwitcher {
 
 export const make = Effect.fn("EnvironmentSwitcher.make")(function* (
   environments: () => ReadonlyArray<SwitcherEnvironment>,
+  panelChanged: () => void = () => undefined,
 ) {
   const state = yield* Ref.make(initial);
   const listeners = new Set<() => void>();
@@ -263,24 +293,66 @@ export const make = Effect.fn("EnvironmentSwitcher.make")(function* (
       const catalog = environments();
       return f(catalog, withCatalog(catalog, now));
     }).pipe(Effect.tap(() => changed));
+  const captureRows = (
+    catalog: ReadonlyArray<SwitcherEnvironment>,
+    next: SwitcherState,
+  ): SwitcherState => ({
+    ...next,
+    selection:
+      next.dialog._tag === "Open"
+        ? rowsOf(catalog, next).map(({ environmentId, access, targetKey }) => ({
+            environmentId,
+            access,
+            targetKey,
+          }))
+        : undefined,
+  });
+  // A refresh observed between commands must still count if the old order later returns.
+  const snapshot = Ref.modify(state, (now) => {
+    const catalog = environments();
+    const next = withCatalog(catalog, now);
+    return [{ catalog, next }, next] as const;
+  });
   const switcher: EnvironmentSwitcher = {
-    toggle: step((_catalog, now) => {
-      const next = toggled(now);
+    toggle: step((catalog, now) => {
+      const next = captureRows(catalog, toggled(now));
       return [next.dialog._tag, next] as const;
     }),
-    close: step((_catalog, now) => [undefined, closed(now)] as const),
+    close: step((_catalog, now) => [undefined, { ...closed(now), selection: undefined }] as const),
     reset: Ref.set(state, initial).pipe(Effect.andThen(changed)),
-    type: (query) => step((_catalog, now) => [undefined, typed(now, query)] as const),
+    type: (query) =>
+      step((catalog, now) => [undefined, captureRows(catalog, typed(now, query))] as const),
     move: (by) => step((catalog, now) => [undefined, moved(catalog, now, by)] as const),
     choose: step((catalog, now) => {
-      const choice = chosen(catalog, now);
-      return [choice.environmentId, choice.state] as const;
-    }),
-    state: Effect.map(Ref.get(state), (now) => withCatalog(environments(), now)),
-    view: Effect.map(Ref.get(state), (now) => {
+      const refused = { environmentId: Option.none<string>(), different: false };
+      if (now.dialog._tag === "Closed") return [refused, now] as const;
+      if (!now.selection) {
+        // A click on the highlighted row and a repeated Enter both send only Choose.
+        // Close the stale dialog so neither can confirm a replacement.
+        return [refused, { ...closed(now), defaultUsed: true }] as const;
+      }
+      const { state: next, environmentId } = chosen(catalog, now);
+      const different = Option.getOrNull(now.current) !== Option.getOrNull(environmentId);
+      return [
+        { environmentId, different },
+        { ...next, current: environmentId, defaultUsed: true },
+      ] as const;
+    }).pipe(
+      Effect.map(({ environmentId, different }) => {
+        if (different) panelChanged();
+        return environmentId;
+      }),
+    ),
+    panelEnvironment: Ref.modify(state, (previous) => {
       const catalog = environments();
-      return switcherViewOf(catalog, withCatalog(catalog, now));
+      const now = withCatalog(catalog, previous);
+      if (now.defaultUsed) return [now.current, now] as const;
+      const current = Option.map(shownOf(catalog, now), (row) => row.environmentId);
+      if (Option.isNone(current)) return [current, now] as const;
+      return [current, { ...now, current, defaultUsed: true }] as const;
     }),
+    state: Effect.map(snapshot, ({ next }) => next),
+    view: Effect.map(snapshot, ({ catalog, next }) => switcherViewOf(catalog, next)),
     onChange: (listener) => {
       listeners.add(listener);
       return () => {

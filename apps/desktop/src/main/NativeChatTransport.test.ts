@@ -17,6 +17,7 @@ import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as Inspectable from "effect/Inspectable";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
@@ -42,6 +43,7 @@ import {
   NativeChatTransportError,
   ORCHESTRATION_PROTOCOL_HEADER,
   ORCHESTRATION_PROTOCOL_VERSION,
+  pairNativeChatV1,
   PAIRING_PATH,
   parseGatewayErrorCode,
   parseOlderSettledThreadsCount,
@@ -136,6 +138,7 @@ interface RecordedRequest {
   readonly url: string;
   readonly authorization: string | undefined;
   readonly contentType: string | undefined;
+  readonly duration: NodeHttp.IncomingHttpHeaders[string];
   readonly dpop: string | undefined;
   readonly nativeLease: string | undefined;
   readonly gatewayDpop: string | undefined;
@@ -160,6 +163,7 @@ interface UpstreamHarness {
   readonly wsReceivedBinary: Array<Uint8Array>;
   readonly wsClientCloseFrames: Queue.Queue<RecordedCloseFrame>;
   readonly settings: {
+    pairingReply?: (proof: string, response: NodeHttp.ServerResponse) => void;
     redirectPath: string | undefined;
     statusByPath: Record<string, number>;
     errorCodeByPath: Record<string, string>;
@@ -225,6 +229,7 @@ const startUpstreamTlsServer = (sanNames: ReadonlyArray<string>) =>
                   url: rawUrl,
                   authorization: request.headers.authorization,
                   contentType: request.headers["content-type"],
+                  duration: request.headers["x-lazurio-authorization-duration"],
                   dpop: typeof request.headers.dpop === "string" ? request.headers.dpop : undefined,
                   nativeLease:
                     typeof request.headers["lazurio-native-lease"] === "string"
@@ -272,6 +277,10 @@ const startUpstreamTlsServer = (sanNames: ReadonlyArray<string>) =>
                   const sessionTtl =
                     settings.overridePairingSessionTtlMs ?? MAX_CHAT_SESSION_TTL_MS;
                   response.writeHead(200, headers);
+                  if (settings.pairingReply) {
+                    settings.pairingReply(String(request.headers.dpop), response);
+                    return;
+                  }
                   const gatewayPayload = settings.useOverridePairingGateway
                     ? settings.overridePairingGateway
                     : { version: SUPPORTED_GATEWAY_VERSION };
@@ -465,6 +474,7 @@ const startUpstreamTlsServer = (sanNames: ReadonlyArray<string>) =>
               url: rawUrl,
               authorization: request.headers.authorization,
               contentType: request.headers["content-type"],
+              duration: request.headers["x-lazurio-authorization-duration"],
               dpop: typeof request.headers.dpop === "string" ? request.headers.dpop : undefined,
               nativeLease:
                 typeof request.headers["lazurio-native-lease"] === "string"
@@ -766,6 +776,414 @@ const decodeJwtParts = (jwt: string) => {
   >;
   return { header, payload };
 };
+
+const digest = (text: string) => NodeCrypto.hash("sha256", text, "base64url");
+const selection = {
+  authSessionId: "test-session",
+  environmentId: "33333333-3333-4333-8333-333333333333",
+  subject: "11111111-1111-4111-8111-111111111111",
+  organization: "22222222-2222-4222-8222-222222222222",
+  grant: "assignee",
+  origin: TARGET.chatOrigin,
+} as const;
+const answerFor = (proof: string) => ({
+  kind: "native-chat-pairing",
+  credential: "synthetic-bootstrap",
+  expiresAt: isoUtc(FIXED_NOW_MS + 60_123),
+  leaseExpiresAt: isoUtc(FIXED_NOW_MS + 240_000).replace(".000Z", "Z"),
+  sessionExpiresAt: isoUtc(FIXED_NOW_MS + MAX_CHAT_SESSION_TTL_MS),
+  gateway: { version: 1 },
+  authorization: {
+    version: 1,
+    hosting: "environment-example",
+    origin: selection.origin,
+    subject: selection.subject,
+    organization: selection.organization,
+    grant: selection.grant,
+    authorization_duration: "v1:" + digest("duration"),
+    authorization_duration_continuity: "proven",
+    pairingAttemptHash: digest(String(decodeJwtParts(proof).payload["jti"])),
+  },
+});
+
+const pairingFixture = Effect.gen(function* () {
+  const upstream = yield* startUpstreamTlsServer([CHAT_HOST]);
+  const proxy = yield* startConnectProxy({
+    username: "test",
+    password: "synthetic",
+    upstreamPort: upstream.port,
+    allowedHosts: new Set([CHAT_HOST]),
+  });
+  const options = {
+    proxyFor: (host: string) => proxyForHost(TAILNETS, proxy.endpoint, host),
+    tlsCa: upstream.ca,
+    nowMs: Effect.succeed(FIXED_NOW_MS),
+  };
+  const key = yield* generateDpopKeyPair();
+  const attempt = { selection, key, pairingToken: Redacted.make("synthetic-token") };
+  upstream.settings.pairingReply = (proof, response) =>
+    response.end(JSON.stringify(answerFor(proof)));
+  const pair = () => {
+    const fresh = { ...attempt };
+    return pairNativeChatV1(options, fresh, () => fresh);
+  };
+  return { upstream, proxy, options, attempt, pair };
+});
+
+const checkHidden = (value: unknown, proof: string) => {
+  const output = [String(value), JSON.stringify(value), Inspectable.toStringUnknown(value)].join(
+    " ",
+  );
+  for (const secret of [
+    "synthetic-token",
+    "synthetic-bootstrap",
+    "synthetic_error",
+    CHAT_HOST,
+    selection.subject,
+    selection.authSessionId,
+    digest("duration"),
+    proof,
+    String(decodeJwtParts(proof).payload["jti"]),
+  ])
+    assert.isFalse(output.includes(secret));
+};
+
+describe("isolated native v1 pairing", () => {
+  it.live(
+    "binds the signed POST to its original key and nonce and returns only a redacted intermediate",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const { pair, proxy, upstream, attempt } = yield* pairingFixture;
+          const result = yield* pair();
+          assert.isTrue(Redacted.isRedacted(result));
+          const { host, pairing } = Redacted.value(result);
+          assert.strictEqual(proxy.connectTargets.length, 1);
+          assert.strictEqual(upstream.requests.length, 1);
+          const request = upstream.requests[0];
+          assert.isTrue(request?.method === "POST" && request.url === PAIRING_PATH);
+          assert.isTrue(
+            request?.duration === "v1" && request.authorization === "Bearer synthetic-token",
+          );
+          assert.isTrue(
+            request?.cookie === undefined && request?.origin === undefined && request?.body === "",
+          );
+          const proof = request?.dpop ?? "";
+          const { header, payload } = decodeJwtParts(proof);
+          const [h, p, s] = proof.split(".");
+          const jwk = attempt.key.publicJwk;
+          assert.isTrue(
+            NodeCrypto.verify(
+              "sha256",
+              Buffer.from(h + "." + p),
+              {
+                key: NodeCrypto.createPublicKey({ format: "jwk", key: { ...jwk } }),
+                dsaEncoding: "ieee-p1363",
+              },
+              Buffer.from(s ?? "", "base64url"),
+            ),
+          );
+          assert.isTrue(header["alg"] === "ES256" && header["typ"] === "dpop+jwt");
+          assert.isTrue(JSON.stringify(header["jwk"]) === JSON.stringify(jwk));
+          assert.isTrue(
+            payload["htm"] === "POST" && payload["htu"] === selection.origin + PAIRING_PATH,
+          );
+          assert.isTrue(
+            payload["ath"] === digest("synthetic-token") && typeof payload["jti"] === "string",
+          );
+          assert.isTrue(host.pairingAttemptHash === digest(String(payload["jti"])));
+          assert.isTrue(
+            host.jkt === digest(JSON.stringify({ crv: jwk.crv, kty: jwk.kty, x: jwk.x, y: jwk.y })),
+          );
+          assert.isTrue(
+            host.environmentId === selection.environmentId &&
+              host.authSessionId === selection.authSessionId,
+          );
+          assert.isTrue(Redacted.value(pairing.credential) === "synthetic-bootstrap");
+          assert.strictEqual(pairing.expiresAtMs, FIXED_NOW_MS + 60_123);
+          assert.strictEqual(pairing.leaseExpiresAtMs, FIXED_NOW_MS + 240_000);
+          assert.strictEqual(pairing.sessionExpiresAtMs, FIXED_NOW_MS + MAX_CHAT_SESSION_TTL_MS);
+          assert.deepStrictEqual(Object.keys(Redacted.value(result)).sort(), ["host", "pairing"]);
+          checkHidden(result, proof);
+          const next = Redacted.value(yield* pair());
+          assert.isTrue(
+            next.host.jkt === host.jkt && next.host.pairingAttemptHash !== host.pairingAttemptHash,
+          );
+          upstream.settings.pairingReply = (_, response) =>
+            response.end(JSON.stringify(answerFor(proof)));
+          yield* Effect.flip(pair());
+        }),
+      ),
+  );
+
+  it.live(
+    "preserves explicit unverified decisions without inferring access or continuity from null",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const { options, attempt, upstream } = yield* pairingFixture;
+          for (const [continuity, organization, grant] of [
+            ["unverified_legacy_personal", null, "assignee"],
+            ["unverified_legacy_issuer", selection.organization, "assignee"],
+            ["unverified_github_only", "123", "team-member"],
+          ] as const) {
+            const fresh = { ...attempt, selection: { ...selection, organization, grant } };
+            upstream.settings.pairingReply = (proof, response) => {
+              const a = answerFor(proof);
+              response.end(
+                JSON.stringify({
+                  ...a,
+                  expiresAt: a.leaseExpiresAt,
+                  sessionExpiresAt: a.leaseExpiresAt,
+                  authorization: {
+                    ...a.authorization,
+                    organization,
+                    grant,
+                    authorization_duration: null,
+                    authorization_duration_continuity: continuity,
+                  },
+                }),
+              );
+            };
+            const result = Redacted.value(yield* pairNativeChatV1(options, fresh, () => fresh));
+            assert.isNull(result.pairing.authorization.authorization_duration);
+            assert.strictEqual(
+              result.pairing.authorization.authorization_duration_continuity,
+              continuity,
+            );
+            assert.deepStrictEqual(Object.keys(result).sort(), ["host", "pairing"]);
+          }
+        }),
+      ),
+  );
+
+  it.live(
+    "rejects incomplete, ambiguous, swapped and out-of-bounds replies without a second request",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const { pair, upstream } = yield* pairingFixture;
+          const change: Array<(a: ReturnType<typeof answerFor>) => unknown> = [
+            ...[
+              "kind",
+              "credential",
+              "expiresAt",
+              "leaseExpiresAt",
+              "sessionExpiresAt",
+              "gateway",
+              "authorization",
+            ].map((key) => (a: ReturnType<typeof answerFor>) => ({ ...a, [key]: undefined })),
+            (a) => ({ ...a, extra: true }),
+            (a) => ({ ...a, kind: "other" }),
+            (a) => ({ ...a, gateway: { version: 2 } }),
+            (a) => ({ ...a, gateway: { version: 1, extra: true } }),
+            (a) => ({ ...a, credential: "  " }),
+            (a) => ({ ...a, authorization: null }),
+            (a) => ({ ...a, authorization: { ...a.authorization, organization: undefined } }),
+            (a) => ({
+              ...a,
+              authorization: { ...a.authorization, authorization_duration: undefined },
+            }),
+            ...[
+              { subject: selection.environmentId },
+              { organization: null },
+              { organization: selection.subject },
+              { grant: "team-member" },
+              { origin: selection.origin + "/" },
+              { hosting: "" },
+              { version: 2 },
+              { pairingAttemptHash: digest("different") },
+              { jkt: digest("key") },
+              { authorization_duration: null },
+              { authorization_duration: "v1:bad" },
+              { authorization_duration_continuity: "unknown" },
+              { authorization_duration_continuity: "unverified_legacy_issuer" },
+              {
+                authorization_duration: null,
+                authorization_duration_continuity: "unverified_legacy_personal",
+              },
+              {
+                authorization_duration: null,
+                authorization_duration_continuity: "unverified_github_only",
+              },
+            ].map((patch) => (a: ReturnType<typeof answerFor>) => ({
+              ...a,
+              authorization: { ...a.authorization, ...patch },
+            })),
+            (a) => ({ ...a, expiresAt: isoUtc(FIXED_NOW_MS) }),
+            (a) => ({ ...a, expiresAt: isoUtc(FIXED_NOW_MS + 240_001) }),
+            (a) => ({ ...a, sessionExpiresAt: isoUtc(FIXED_NOW_MS + 239_999) }),
+            (a) => ({ ...a, leaseExpiresAt: isoUtc(FIXED_NOW_MS + 300_001) }),
+            (a) => ({
+              ...a,
+              sessionExpiresAt: isoUtc(FIXED_NOW_MS + MAX_CHAT_SESSION_TTL_MS + 60_001),
+            }),
+            (a) => ({ ...a, expiresAt: a.expiresAt.replace("Z", "+00:00") }),
+            (a) => ({ ...a, leaseExpiresAt: a.leaseExpiresAt.replace("Z", ".0Z") }),
+            (a) => ({ ...a, sessionExpiresAt: a.sessionExpiresAt.replace("Z", "0Z") }),
+          ];
+          for (const mutate of change) {
+            upstream.settings.pairingReply = (proof, response) =>
+              response.end(JSON.stringify(mutate(answerFor(proof))));
+            const error = yield* Effect.flip(pair());
+            assert.strictEqual(error.reason, "invalid-response");
+          }
+          assert.strictEqual(upstream.requests.length, change.length);
+        }),
+      ),
+  );
+  it.live("rejects duplicate members and a calendar rollover even within the validity window", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { pair, options, upstream, attempt } = yield* pairingFixture;
+        upstream.settings.pairingReply = (proof, response) =>
+          response.end(
+            JSON.stringify(answerFor(proof)).replace('"version":1', '"version":0,"version":1'),
+          );
+        yield* Effect.flip(pair());
+        const march = Date.parse("2026-03-01T00:00:00Z");
+        upstream.settings.pairingReply = (proof, response) =>
+          response.end(
+            JSON.stringify({
+              ...answerFor(proof),
+              expiresAt: "2026-02-29T00:01:00Z",
+              leaseExpiresAt: isoUtc(march + 120_000),
+              sessionExpiresAt: isoUtc(march + 240_000),
+            }),
+          );
+        yield* Effect.flip(
+          pairNativeChatV1({ ...options, nowMs: Effect.succeed(march) }, attempt, () => attempt),
+        );
+      }),
+    ),
+  );
+
+  it.live("refuses stale, malformed or wiped host inputs before CONNECT", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { proxy, options, attempt } = yield* pairingFixture;
+        for (const patch of [
+          { origin: selection.origin + "/" },
+          { origin: "http://example.invalid" },
+          { subject: "other" },
+          { environmentId: "" },
+          { organization: "001" },
+          { authSessionId: " " },
+        ]) {
+          const fresh = { ...attempt, selection: { ...selection, ...patch } };
+          yield* Effect.flip(pairNativeChatV1(options, fresh, () => fresh));
+        }
+        yield* Effect.flip(pairNativeChatV1(options, attempt, () => ({ ...attempt })));
+        const forged = { ...attempt, key: { ...attempt.key, thumbprint: digest("other") } };
+        yield* Effect.flip(pairNativeChatV1(options, forged, () => forged));
+        Redacted.wipeUnsafe(attempt.pairingToken);
+        yield* Effect.flip(pairNativeChatV1(options, attempt, () => attempt));
+        assert.strictEqual(proxy.connectTargets.length, 0);
+      }),
+    ),
+  );
+
+  it.live("handles a token wiped during route selection before signing", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { options, attempt, proxy } = yield* pairingFixture;
+        const proxyFor = (host: string) => {
+          Redacted.wipeUnsafe(attempt.pairingToken);
+          return options.proxyFor(host);
+        };
+        const error = yield* Effect.flip(
+          pairNativeChatV1({ ...options, proxyFor }, attempt, () => attempt),
+        );
+        assert.strictEqual(error.reason, "invalid-response");
+        assert.strictEqual(proxy.connectTargets.length, 0);
+      }),
+    ),
+  );
+
+  it.live("does not send credentials when the attempt ends while opening the tunnel", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { options, attempt, proxy, upstream } = yield* pairingFixture;
+        let active = true;
+        const current = () => {
+          if (proxy.connectTargets.length > 0) active = false;
+          return active ? attempt : undefined;
+        };
+        yield* Effect.flip(pairNativeChatV1(options, attempt, current));
+        assert.strictEqual(proxy.connectTargets.length, 1);
+        assert.strictEqual(upstream.requests.length, 0);
+      }),
+    ),
+  );
+
+  it.live("never retries a refusal, follows a redirect or reflects gateway details", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { pair, upstream } = yield* pairingFixture;
+        upstream.settings.errorCodeByPath[PAIRING_PATH] = "synthetic_error";
+        for (const status of [401, 403, 409, 503, 302]) {
+          upstream.settings.statusByPath[PAIRING_PATH] = status;
+          const error = yield* Effect.flip(pair());
+          assert.strictEqual(error.status, status);
+          checkHidden(error, upstream.requests.at(-1)?.dpop ?? "");
+        }
+        assert.strictEqual(upstream.requests.length, 5);
+        assert.isTrue(
+          upstream.requests.every((r) => r.duration === "v1" && r.url === PAIRING_PATH),
+        );
+      }),
+    ),
+  );
+
+  it.live("rechecks the current attempt, credential lifetime and live key on delivery", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { options, attempt, upstream } = yield* pairingFixture;
+        for (const action of ["replace", "cancel", "expire", "mutate", "wipe", "destroy"]) {
+          const fresh = {
+            ...attempt,
+            selection: { ...selection, authSessionId: String(selection.authSessionId) },
+            pairingToken: Redacted.make("synthetic-token"),
+          };
+          let current: typeof fresh | undefined = fresh;
+          let now = FIXED_NOW_MS;
+          upstream.settings.pairingReply = (proof, response) => {
+            if (action === "replace") current = { ...fresh };
+            if (action === "cancel") current = undefined;
+            if (action === "expire") now += 60_123;
+            if (action === "mutate") fresh.selection.authSessionId = "next-session";
+            if (action === "wipe") Redacted.wipeUnsafe(fresh.pairingToken);
+            if (action === "destroy") fresh.key.destroy();
+            response.end(JSON.stringify(answerFor(proof)));
+          };
+          yield* Effect.flip(
+            pairNativeChatV1({ ...options, nowMs: Effect.sync(() => now) }, fresh, () => current),
+          );
+        }
+        assert.strictEqual(upstream.requests.length, 6);
+      }),
+    ),
+  );
+
+  it.live("interrupting an in-flight pairing closes the socket without waiting for a reply", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { upstream, pair } = yield* pairingFixture;
+        const arrived = Promise.withResolvers<void>();
+        const closed = Promise.withResolvers<void>();
+        upstream.settings.pairingReply = (_, response) => {
+          response.once("close", () => closed.resolve());
+          arrived.resolve();
+        };
+        const pending = yield* pair().pipe(Effect.forkChild);
+        yield* Effect.promise(() => arrived.promise);
+        yield* Fiber.interrupt(pending);
+        yield* Effect.promise(() => closed.promise);
+        assert.strictEqual(upstream.requests.length, 1);
+      }),
+    ),
+  );
+});
 
 describe("NativeChatTransport", () => {
   it.live(
@@ -1212,6 +1630,7 @@ describe("NativeChatTransport", () => {
             assert.strictEqual(proxy.connectTargets.length, 12);
             assert.isTrue(proxy.connectTargets.every((target) => target === `${CHAT_HOST}:443`));
             for (const req of upstream.requests) {
+              assert.isTrue(req.duration === undefined);
               assert.isUndefined(req.cookie, `unexpected Cookie on ${req.url}`);
               assert.isUndefined(req.origin, `unexpected Origin on ${req.url}`);
               assert.isUndefined(req.nativeLease, `unexpected Lazurio-Native-Lease on ${req.url}`);

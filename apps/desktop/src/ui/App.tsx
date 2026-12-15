@@ -90,9 +90,8 @@ export function App({ status }: { readonly status: Promise<AppStatus> }) {
   const isSigningIn = signingIn || current.signingIn === true;
   const personal = current.tailnetSource === "built-in" || current.tailnetSource === "lazurio-auth";
   const chatSignOut = current.chatSignInRequired === true && current.account !== "signed-out";
-  const offersSignIn =
-    (personal && current.account !== "signed-in") ||
-    (current.chatSignInRequired === true && current.account === "signed-out");
+  const chatSignIn = current.chatSignInRequired === true && current.account === "signed-out";
+  const offersSignIn = (personal && current.account !== "signed-in") || chatSignIn;
   // Agent Desktop shows the account where its helper runs; otherwise the tailnets' section does.
   const showsAccount =
     !chatSignOut &&
@@ -169,9 +168,11 @@ export function App({ status }: { readonly status: Promise<AppStatus> }) {
             {/* As under the strip label's "?": with the built-in network joined, the sign-in brings the person's own
                 networks; a session from before the directory signed in for no network yet. */}
             <p>
-              {current.tailnets.length > 0 || current.networksWaitForSignIn === true
-                ? text.networkBarSteps.ownNetworks
-                : text.networksSignInHint}
+              {chatSignIn
+                ? text.nativeChat.signIn
+                : current.tailnets.length > 0 || current.networksWaitForSignIn === true
+                  ? text.networkBarSteps.ownNetworks
+                  : text.networksSignInHint}
             </p>
             <button
               type="button"

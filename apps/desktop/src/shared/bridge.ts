@@ -311,7 +311,7 @@ export interface AppStatus {
   // Whether the app is signed in to Lazurio with its own client; needs-sign-in: signed in from
   // before the app asked for the person's networks, so a new sign-in grants them.
   readonly account: "signed-in" | "signed-out" | "needs-sign-in";
-  // A legacy sign-in needs a fresh login for Chat. No identity leaves the host.
+  // The requested Chat needs a sign-in or a legacy session needs renewal. No identity leaves the host.
   readonly chatSignInRequired?: true;
   // Why the latest read of the person's networks was not taken; the last complete list stays.
   readonly networksProblem: NetworksProblem | null;

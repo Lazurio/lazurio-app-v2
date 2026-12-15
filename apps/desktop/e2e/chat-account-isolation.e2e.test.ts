@@ -9,6 +9,8 @@
 //    out and back in from the status column. A refused return cannot open Chat.
 // @effect-diagnostics-next-line nodeBuiltinImport:off - Checks legacy partition sentinel and sealed session in synthetic userData.
 import * as NodeFS from "node:fs";
+// @effect-diagnostics-next-line nodeBuiltinImport:off - A loopback-only Overview page.
+import * as NodeHttp from "node:http";
 // @effect-diagnostics-next-line nodeBuiltinImport:off - Resolves the app and test files on disk.
 import * as NodePath from "node:path";
 
@@ -16,6 +18,7 @@ import { afterAll, afterEach, assert, beforeAll, describe, expect, it } from "@e
 import { _electron, type ElectronApplication, type Page } from "playwright-core";
 
 import { startFakeAuth, type FakeAuthHarness } from "./fake-auth.ts";
+import { signInOutput } from "./first-run-address.ts";
 import { columnPage, localPage } from "./local-page.ts";
 import { removeUserData, temporaryUserData } from "./user-data.ts";
 
@@ -37,6 +40,8 @@ const launch = async (options: {
   readonly userData: string;
   readonly issuer: string;
   readonly nativeChat?: boolean;
+  readonly overview?: string;
+  readonly lang?: "cs-CZ" | "en-US";
 }) => {
   const env = { ...process.env };
   for (const key of Object.keys(env)) {
@@ -47,14 +52,16 @@ const launch = async (options: {
   const nativeChat = options.nativeChat !== false;
   const args = [
     NodePath.resolve(import.meta.dirname, ".."),
-    ...(nativeChat ? ["--show-native-chat"] : []),
-    "--lang=en-US",
+    ...(nativeChat && !options.overview ? ["--show-native-chat"] : []),
+    `--lang=${options.lang ?? "en-US"}`,
   ];
   const running = await _electron.launch({
     args,
     chromiumSandbox: process.env["LAZURIO_APP_E2E_OS_SANDBOX"] === "true",
     env: {
       ...env,
+      ...(options.lang === "cs-CZ" ? { LANG: "cs_CZ.UTF-8", LANGUAGE: "cs" } : {}),
+      ...(options.overview ? { LAZURIO_APP_E2E_REMOTE_URL: options.overview } : {}),
       LAZURIO_APP_E2E: "true",
       LAZURIO_APP_E2E_USER_DATA: options.userData,
       LAZURIO_APP_E2E_AUTH_ISSUER: options.issuer,
@@ -84,7 +91,57 @@ const liveColumn = async (running: ElectronApplication) => {
 
 const noRecoveryPrompt = async (running: ElectronApplication) => {
   const shell = await liveColumn(running);
+  assert.isFalse(
+    await shell.evaluate(async () => (await window.lazurio.status()).chatSignInRequired === true),
+  );
   assert.strictEqual(await shell.locator("[data-chat-sign-in]").count(), 0);
+  assert.strictEqual(await shell.locator("[data-networks-sign-in]").count(), 0);
+};
+
+// A hidden WebContentsView can still have a live DOM with focusable buttons.
+const columnVisible = (running: ElectronApplication) =>
+  running.evaluate(({ BaseWindow }) => {
+    const column = BaseWindow.getAllWindows()
+      .flatMap((window) => window.contentView.children)
+      .find(
+        (child) =>
+          "webContents" in child &&
+          (child as Electron.WebContentsView).webContents.getURL() ===
+            "lazurio-app://shell/index.html",
+      );
+    if (!column) throw new Error("Missing status column");
+    return column.getVisible() && column.getBounds().width > 0 && column.getBounds().height > 0;
+  });
+
+const signInChoices = async (running: ElectronApplication, shell: Page, cs: boolean) => {
+  assert.isTrue(await columnVisible(running), "status column hidden");
+  assert.isTrue(
+    await shell.evaluate(async () => (await window.lazurio.status()).chatSignInRequired === true),
+    "missing sign-in request",
+  );
+  const controls = shell.locator('[data-networks-sign-in="signed-out"]');
+  await controls.waitFor();
+  assert.strictEqual(
+    await controls.locator("p").first().innerText(),
+    cs
+      ? "Pro otevření Chatu se přihlaste účtem Lazurio."
+      : "Sign in with your Lazurio account to open Chat.",
+  );
+  const here = controls.getByRole("button", {
+    name: cs ? "Přihlásit se účtem Lazurio" : "Sign in with Lazurio",
+    exact: true,
+  });
+  const elsewhere = controls.getByRole("button", {
+    name: cs ? "Přihlásit v jiném prohlížeči" : "Sign in in another browser",
+    exact: true,
+  });
+  await shell.locator('[data-action="status-copy"]').focus();
+  for (const button of [here, elsewhere]) {
+    await shell.keyboard.press("Tab");
+    assert.isTrue(await button.evaluate((element) => element.matches(":focus-visible")));
+    assert.isTrue(await button.isEnabled());
+  }
+  assert.isFalse(await authPrimary.hasChatView(running));
 };
 
 const accountOf = (page: Page) =>
@@ -287,13 +344,78 @@ describe("Chat's local data and the Lazurio account (Q23 K1.1)", () => {
     app = undefined;
   });
 
-  it("offers a legacy session a way back to Chat only when enabled and waits for a verified return", async () => {
+  it("reveals sign-in in the existing column only on a Chat request from Overview and handles cancellation", async () => {
+    const server = NodeHttp.createServer((_request, reply) => {
+      reply.writeHead(200, { "content-type": "text/html" });
+      reply.end("<!doctype html><title>Overview</title><p>Overview</p>");
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    await using overviewServer = server;
+    const address = overviewServer.address();
+    if (!address || typeof address === "string") throw new Error("Missing Overview address");
+    const running = await launch({
+      userData: newUserData(),
+      issuer: authPrimary.issuer,
+      overview: `http://127.0.0.1:${address.port}/`,
+      lang: "cs-CZ",
+    });
+    await expectAccount(running, "signed-out");
+    const shell = await liveColumn(running);
+    await localPage(running, `http://127.0.0.1:${address.port}/`, true);
+    await noRecoveryPrompt(running);
+    assert.isFalse(await columnVisible(running));
+    assert.isFalse(await authPrimary.hasChatView(running));
+    await running.evaluate(({ Menu }) => {
+      const item = Menu.getApplicationMenu()
+        ?.items.flatMap((entry) => entry.submenu?.items ?? [])
+        .find((entry) => entry.label === "Chat…");
+      if (!item) throw new Error("Missing Chat menu item");
+      item.click();
+    });
+    await signInChoices(running, shell, true);
+
+    // Cancel in the synthetic browser. Keep the handoff and callback out of diagnostics.
+    const output = signInOutput(running.process().stdout);
+    try {
+      await shell.keyboard.press("Shift+Tab");
+      await shell.keyboard.press("Enter");
+      const offer = URL.parse(await output.nextAddress("system-browser", 1));
+      if (!offer) throw new Error("Missing browser handoff");
+      assert.isTrue(offer.origin === new URL(authPrimary.issuer).origin);
+      const back = URL.parse(offer.searchParams.get("redirect_uri") ?? "");
+      if (!back) throw new Error("Missing callback");
+      assert.isTrue(back.protocol === "http:" && back.hostname === "127.0.0.1");
+      back.searchParams.set("state", offer.searchParams.get("state") ?? "");
+      back.searchParams.set("error", "access_denied");
+      let status: number;
+      try {
+        // @effect-diagnostics-next-line globalFetch:off - Browser return to this test's loopback listener.
+        const reply = await fetch(back, {
+          redirect: "manual",
+          signal: AbortSignal.timeout(10_000),
+        });
+        await reply.arrayBuffer();
+        status = reply.status;
+      } catch {
+        throw new Error("Browser cancellation failed");
+      }
+      assert.strictEqual(status, 400);
+      await shell.getByRole("alert").waitFor();
+      await expectAccount(running, "signed-out");
+      await signInChoices(running, shell, true);
+    } finally {
+      output.dispose();
+    }
+  });
+
+  const signOutLegacy = async () => {
     const legacyUserData = newUserData();
     let running = await launch({
       userData: legacyUserData,
       issuer: authPrimary.issuer,
       nativeChat: false,
     });
+    await noRecoveryPrompt(running);
     await authPrimary.signIn(running, "legacy-person");
     // Strip `sub` from sealed SessionRecord using Electron's own safeStorage in the app process.
     const sessionPath = NodePath.join(legacyUserData, "auth", "session.sealed");
@@ -354,6 +476,27 @@ describe("Chat's local data and the Lazurio account (Q23 K1.1)", () => {
     await prompt.waitFor({ state: "detached" });
     assert.isFalse(await authPrimary.hasChatView(running));
 
+    return { running, shell, legacyUserData };
+  };
+
+  it("restores both sign-in choices on a direct Chat launch after quitting between sign-out and sign-in", async () => {
+    const before = await signOutLegacy();
+    await before.shell.locator('[data-action="networks-sign-in-elsewhere"]').waitFor();
+    await before.running.close();
+    app = undefined;
+    const running = await launch({ userData: before.legacyUserData, issuer: authPrimary.issuer });
+    await expectAccount(running, "signed-out");
+    const shell = await liveColumn(running);
+    await signInChoices(running, shell, false);
+    await returnToChat(running, shell);
+  });
+
+  it("offers a legacy session a way back to Chat only when enabled and waits for a verified return", async () => {
+    const { running, shell } = await signOutLegacy();
+    await returnToChat(running, shell);
+  });
+
+  const returnToChat = async (running: ElectronApplication, shell: Page) => {
     const partition = await authPrimary.signIn(running, "legacy-person", {
       start: () => shell.locator('[data-action="networks-sign-in-elsewhere"]').press("Enter"),
       finish: async (address) => {
@@ -363,11 +506,13 @@ describe("Chat's local data and the Lazurio account (Q23 K1.1)", () => {
         await shell.locator("[data-return-wrong]").waitFor();
         assert.strictEqual(await accountOf(await bar(running)), "signed-out");
         assert.isFalse(await authPrimary.hasChatView(running));
-        await input.fill(address);
+        await input.fill(address).catch(() => {
+          throw new Error("Filling the return address failed");
+        });
         await input.press("Enter");
       },
     });
     await authPrimary.waitForChatMounted(running, partition);
     await noRecoveryPrompt(running);
-  });
+  };
 });

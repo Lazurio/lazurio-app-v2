@@ -1,8 +1,10 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
+import * as HostProcess from "@lazurio/app-shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Scope from "effect/Scope";
@@ -57,6 +59,31 @@ describe("Helpers", () => {
       const { stopped } = yield* runFake("linger");
       assert.isFalse(stopped);
     }),
+  );
+
+  // Windows uses taskkill /T /F. Only a POSIX helper can catch SIGTERM and stay alive.
+  it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    "ends an unresponsive helper at scope close without confirming its stop",
+    () =>
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const fs = yield* FileSystem.FileSystem;
+        const trace = yield* fs.makeTempFileScoped();
+        const fake = path.join(import.meta.dirname, "fake-device-helper.ts");
+        const scope = yield* Scope.fork(yield* Effect.scope);
+        const [helper] = yield* startAll([
+          { name: "lazurio-device", path: process.execPath, args: [fake, "resist", trace] },
+        ]).pipe(Scope.provide(scope));
+        if (helper === undefined || Option.isNone(helper.connection)) {
+          return assert.fail("the test helper did not start");
+        }
+        const connection = helper.connection.value;
+        // Only the scope stops it. Calling connection.shutdown here would mask the regression.
+        yield* Scope.close(scope, Exit.void);
+        assert.isFalse(yield* connection.stopped);
+        assert.isFalse(isAlive(connection.pid));
+        assert.strictEqual(yield* fs.readFileString(trace), "shutdown\neof\nterm\n");
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
   it.live(

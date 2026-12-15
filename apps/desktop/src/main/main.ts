@@ -68,6 +68,7 @@ import * as StartInstall from "./StartInstall.ts";
 import * as LocalScheme from "./LocalScheme.ts";
 import * as LogFile from "./LogFile.ts";
 import * as MacPermissions from "./MacPermissions.ts";
+import * as ChatAccountLifecycle from "./ChatAccountLifecycle.ts";
 import * as ChatCatalogSession from "./ChatCatalogSession.ts";
 import * as NativeChatCatalog from "./NativeChatCatalog.ts";
 import * as NativeChatRelay from "./NativeChatRelay.ts";
@@ -884,13 +885,13 @@ const program = Effect.fn("main.program")(function* (
       main.once("show", () => panel.open());
     } else panel.open();
   };
+  let chatLifecycle = Option.none<ChatAccountLifecycle.ChatAccountLifecycle>();
+  let requestNativeChat: () => void = () => {
+    nativeChatWanted = true;
+  };
   const openNativeChat = () => {
     if (!nativeChatEnabled) return;
-    if (Option.isNone(windowControls)) {
-      nativeChatWanted = true;
-      return;
-    }
-    windowControls.value.openChat();
+    requestNativeChat();
     showWindow();
   };
   yield* Effect.acquireRelease(
@@ -1244,18 +1245,13 @@ const program = Effect.fn("main.program")(function* (
           Effect.provideService(FileSystem.FileSystem, fileSystem),
         ),
   );
-  const forgetChatAccount = Effect.suspend(() =>
-    ChatCatalogSession.forgetChatAccount(windowControls, environmentSwitcher),
-  );
   const signOutApp = Effect.suspend(() => {
     signingOut = true;
     return restartGate.hold.pipe(
       Effect.andThen(
-        Effect.suspend(() => {
-          if (Option.isNone(chatCatalog)) return Effect.void;
-          chatCatalog.value.signOut();
-          return forgetChatAccount;
-        }),
+        Effect.suspend(() =>
+          Option.isSome(chatLifecycle) ? chatLifecycle.value.signOut : Effect.void,
+        ),
       ),
       Effect.andThen(PanelSessions.signOutClearing(switches.signOut, panelSessions)),
     );
@@ -1487,6 +1483,12 @@ const program = Effect.fn("main.program")(function* (
     );
   }
   let account = yield* auth.state;
+  const initialChatAccount = yield* auth.chatAccount;
+  // A Chat request belongs to this launch. After a restart a new request must work even
+  // when the person already signed out of the older session and no record remains.
+  let chatRequested = false;
+  let legacyChatSession = initialChatAccount.status === "needs-sign-in";
+  const chatSignInRequired = () => chatRequested && (account === "signedOut" || legacyChatSession);
   // Another account than the last one on this computer, once it signed in (AuthClient.otherAccount).
   let otherAccount: string | undefined;
   // Set when the session lacks the directory's scope, until a read succeeds or the app signs out.
@@ -1508,6 +1510,7 @@ const program = Effect.fn("main.program")(function* (
     ...(signOutUnrevoked === undefined ? {} : { signOutUnrevoked }),
     tailnetSource: joining.source,
     account: account === "signedOut" ? "signed-out" : needsSignIn ? "needs-sign-in" : "signed-in",
+    ...(chatSignInRequired() ? { chatSignInRequired: true } : {}),
     networksProblem,
     networksByControlServer,
     networksSkipped,
@@ -1571,13 +1574,10 @@ const program = Effect.fn("main.program")(function* (
   yield* auth.changes.pipe(
     Stream.runForEach((state) =>
       Effect.gen(function* () {
-        // Also covers expiry and replacing a sign-in without a separate sign-out action.
-        if (Option.isSome(chatCatalog) && (yield* chatCatalog.value.sync)) {
-          yield* forgetChatAccount;
-        }
         const other = yield* auth.otherAccount;
         otherAccount = Option.getOrUndefined(other);
         if (state === "signedIn") {
+          legacyChatSession = (yield* auth.chatAccount).status === "needs-sign-in";
           unrevokedByArgument = false;
           signOutUnrevoked = undefined;
         }
@@ -1701,9 +1701,8 @@ const program = Effect.fn("main.program")(function* (
   yield* DeviceIpc.serve(deviceControls);
   yield* releasing("the Device's IPC");
   // Feature-flagged Native Chat (default off): only when LAZURIO_APP_NATIVE_CHAT=true does the app
-  // harden persist:lazurio-chat, serve the pinned Chat bundle, build the known-Environments
-  // catalog, start the session manager, and open the isolated Native Chat panel. Without the flag,
-  // zero partition/IPC/UI side effects occur.
+  // harden verified per-account `persist:lazurio-chat-account-v1-*`, serve the Chat bundle, and
+  // open Chat once verified live. When off, zero partition/IPC/UI side effects occur.
   const pageServices = yield* Effect.context<never>();
   const onRemotePageShown = (url: string, session: Electron.Session, source: "main" | "panel") => {
     frontPage = RemotePageWatch.routePageShown({
@@ -1742,15 +1741,10 @@ const program = Effect.fn("main.program")(function* (
       path.join(appPath, "chat-bundle.lock"),
     );
     const chatBundleLock = yield* decodeChatBundleLock(chatBundleLockText);
-    const chatSession = yield* NativeChatView.hardenChatSession();
-    // Only Lazurio Auth's records (NativeChatCatalog), and the tests' own records.
-    const catalog = yield* ChatCatalogSession.make(
-      auth.sessionId,
-      hooks.nativeChatEnvironments,
-      () => {
-        if (Option.isSome(windowControls)) windowControls.value.clearPanel();
-      },
-    );
+    // Even test records wait for live account verification in ChatAccountLifecycle.
+    const catalog = yield* ChatCatalogSession.make(auth.sessionId, [], () => {
+      if (Option.isSome(windowControls)) windowControls.value.clearPanel();
+    });
     if (hooks.nativeChatEnvironments.length === 0) {
       yield* catalog.read(Effect.sync(NativeChatCatalog.noEnvironments.views));
     }
@@ -1780,21 +1774,78 @@ const program = Effect.fn("main.program")(function* (
       Effect.sync(() => catalog.onChange(relay.notifyEnvironmentsChanged)),
       (stop) => Effect.sync(stop),
     );
-    yield* LocalScheme.serveChatBundle(path.join(appPath, "dist-chat"), {
-      session: chatSession,
-      inlineScriptHashes: chatBundleLock.inlineScriptHashes,
-      fixtures: hooks.fixtures,
-      proxyEnvironmentRequest: relay.handleEnvironmentHttpRequest,
+    const chatBundleDirectory = path.join(appPath, "dist-chat");
+    const openVerifiedChatSession = Effect.fn("main.openVerifiedChatSession")(function* (
+      partition: string,
+    ) {
+      const prepared = yield* Effect.gen(function* () {
+        const chatSession = yield* NativeChatView.hardenChatSession({ partition });
+        yield* LocalScheme.serveChatBundle(chatBundleDirectory, {
+          session: chatSession,
+          inlineScriptHashes: chatBundleLock.inlineScriptHashes,
+          fixtures: hooks.fixtures,
+          proxyEnvironmentRequest: relay.handleEnvironmentHttpRequest,
+        });
+        return chatSession;
+      }).pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, path),
+        Effect.option,
+      );
+      return prepared;
     });
+    const startInChat = nativeChatWanted;
+    chatRequested = startInChat;
+    nativeChatWanted = false;
+    const lifecycle = yield* ChatAccountLifecycle.make({
+      currentAccount: auth.chatAccount,
+      openSession: openVerifiedChatSession,
+      relay,
+      catalog,
+      switcher: environmentSwitcher,
+      windowControls: () => windowControls,
+      testEnvironments: hooks.nativeChatEnvironments,
+      initialSnapshot: initialChatAccount,
+      initialWanted: startInChat,
+    });
+    chatLifecycle = Option.some(lifecycle);
+    requestNativeChat = () => {
+      chatRequested = true;
+      if (chatSignInRequired()) {
+        setStatusShown(true);
+        // Move the keyboard out of Overview only on this request, never on a status update.
+        if (Option.isSome(windowControls)) windowControls.value.focusStatus();
+        // Revealing the existing column beside Overview need not change its layout mode.
+        broadcastStatus();
+      }
+      Effect.runForkWith(panelServices)(lifecycle.requestChat(true));
+    };
+    yield* auth.chatAccountChanges.pipe(
+      Stream.runForEach((snapshot) => lifecycle.reconcile(snapshot)),
+      Effect.forkScoped,
+    );
+    // Cold start restores sealed sessions as unverified: confirm live with Lazurio Auth before
+    // opening the account's Chat partition; keep Chat closed while offline and retry until verified.
+    yield* Effect.forkScoped(
+      Effect.gen(function* () {
+        for (;;) {
+          const current = yield* auth.chatAccount;
+          if (current.status !== "unverified") return;
+          const outcome = yield* auth.verifyAccount.pipe(Effect.result);
+          if (outcome._tag === "Success") return;
+          if (outcome.failure._tag === "SignedOutError") return;
+          yield* Effect.sleep(AuthClient.VERIFY_ACCOUNT_AGAIN_EVERY);
+        }
+      }),
+    );
     const initialFrame = Option.isSome(environmentSwitcher)
       ? ((yield* shownFrame(environmentSwitcher.value))?.tone ?? null)
       : null;
-    const startInChat = nativeChatWanted;
-    nativeChatWanted = false;
     nativeChatOptions = Option.some({
       preloadPath: path.join(appPath, "dist-electron", "chat-preload.cjs"),
       relay,
       startInChat,
+      requestChat: requestNativeChat,
       initialFrame,
       // The Launchpad of the chosen/first Environment; Overview never loads in the right panel.
       panelPage: () =>
@@ -2224,6 +2275,9 @@ const program = Effect.fn("main.program")(function* (
       },
       controls: (controls) => {
         windowControls = Option.some(controls);
+        if (Option.isSome(chatLifecycle)) {
+          Effect.runForkWith(panelServices)(chatLifecycle.value.windowReady);
+        }
         if (nativeChatWanted) {
           nativeChatWanted = false;
           openNativeChat();

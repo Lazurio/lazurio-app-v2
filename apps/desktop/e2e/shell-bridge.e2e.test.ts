@@ -13,12 +13,14 @@ import { afterAll, afterEach, assert, beforeAll, describe, it } from "@effect/vi
 import { _electron, type ElectronApplication } from "playwright-core";
 
 import { selfSigned } from "./certificate.ts";
+import { startFakeAuth, type FakeAuthHarness } from "./fake-auth.ts";
 import { columnPage } from "./local-page.ts";
 import { removeUserData, temporaryUserData } from "./user-data.ts";
 
 const A = "launchpad.env-a.e2e.lazurio.io";
 const B = "launchpad.env-b.e2e.lazurio.io";
 
+let auth: FakeAuthHarness;
 let app: ElectronApplication | undefined;
 let userData: string | undefined;
 let pageServer: NodeHttps.Server;
@@ -27,6 +29,7 @@ let upstream = "";
 let runningUrl = "";
 
 beforeAll(async () => {
+  auth = await startFakeAuth();
   // Each Launchpad's page names its host, so the test sees which Environment the panel shows.
   const { cert, key } = selfSigned([A, B]);
   pageServer = NodeHttps.createServer({ cert, key }, (request, response) => {
@@ -46,6 +49,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  await auth.close();
   await new Promise<void>((resolve) => pageServer.close(() => resolve()));
   await new Promise<void>((resolve) => control.close(() => resolve()));
 });
@@ -100,6 +104,7 @@ const launch = (nativeChat: boolean) => {
       ...(nativeChat
         ? {
             LAZURIO_APP_NATIVE_CHAT: "true",
+            LAZURIO_APP_E2E_AUTH_ISSUER: auth.issuer,
             LAZURIO_APP_E2E_NATIVE_CHAT_ENVIRONMENTS: JSON.stringify([
               environment("00000000-0000-4000-8000-0000000e0001", "env-a"),
               environment("00000000-0000-4000-8000-0000000e0002", "env-b"),
@@ -151,6 +156,8 @@ const PAGE = `({ origin: location.origin, title: document.title, bridge: typeof 
 describe("the shell's bridge", () => {
   it("answers the unified window's top bar alone; Chat and the panel's page have none", async () => {
     app = await launch(true);
+    const chatPartition = await auth.signIn(app);
+    await auth.waitForChatMounted(app, chatPartition);
     assert.deepStrictEqual(await inPage(app, "view=unified-topbar", ASK_STATE), {
       switcher: "object",
       panel: false,
@@ -161,17 +168,23 @@ describe("the shell's bridge", () => {
     // Chat's window, once its page has loaded, has its own preload, without either bridge.
     let chat: unknown = null;
     while (chat === null) {
-      chat = await app.evaluate(({ session, webContents }, script) => {
-        const page = webContents
-          .getAllWebContents()
-          .find(
-            (each) =>
-              each.session === session.fromPartition("persist:lazurio-chat") &&
-              each.getURL() !== "" &&
-              !each.isLoading(),
-          );
-        return page === undefined ? null : page.executeJavaScript(script, true);
-      }, `({ bridge: typeof window.lazurio, chatBridge: typeof window.lazurioChat })`);
+      chat = await app.evaluate(
+        ({ session, webContents }, [partition, script]) => {
+          const page = webContents
+            .getAllWebContents()
+            .find(
+              (each) =>
+                each.session === session.fromPartition(partition) &&
+                each.getURL() !== "" &&
+                !each.isLoading(),
+            );
+          return page === undefined ? null : page.executeJavaScript(script, true);
+        },
+        [
+          chatPartition,
+          `({ bridge: typeof window.lazurio, chatBridge: typeof window.lazurioChat })`,
+        ] as const,
+      );
     }
     assert.deepStrictEqual(chat, { bridge: "undefined", chatBridge: "undefined" });
     // The top bar's toggle opens the right panel on the first Environment's Launchpad: loaded, at

@@ -23,8 +23,9 @@ import { authorizeChatSender, NativeChatIpcRefused, type ChatIpcEvent } from "./
 import { LOCAL_ORIGIN } from "./Navigation.ts";
 
 // Token-free main-process HTTP proxy (`lazurio-app://<envId>.env/`), MessagePort WebSocket relay
-// (`/ws` and `/ws/voice`), and 3 sender-authorized IPC channels for `persist:lazurio-chat`.
-// Credentials, DPoP keys, and WS tickets never cross into the renderer (Lazurio/t3code#357).
+// (`/ws` and `/ws/voice`), and 3 sender- and session-authorized IPC channels for the active
+// verified per-account Chat partition (`persist:lazurio-chat-account-v1-*`). Credentials, DPoP
+// keys, and WS tickets never cross into the renderer (Lazurio/t3code#357).
 
 export const CHAT_ENVIRONMENTS_CHANNEL = "lazurio:chat-environments";
 export const CHAT_SOCKET_OPEN_CHANNEL = "lazurio:chat-socket-open";
@@ -573,6 +574,7 @@ export interface ChatRelayIpcHost {
 
 export interface ChatRelayWebContents {
   readonly id: number;
+  readonly session: unknown;
   readonly isDestroyed: () => boolean;
   readonly send: (channel: string, payload: unknown) => void;
 }
@@ -647,11 +649,15 @@ export interface NativeChatRelayOptions {
   readonly clockSkewMessage?: string;
   readonly retryLabel?: string;
   readonly ipc?: ChatRelayIpcHost;
+  // Active verified Chat Electron session; undefined until a verified account opens Chat.
+  readonly activeSession?: unknown;
 }
 
 export interface NativeChatRelay {
   readonly registerChatView: (webContents: ChatRelayWebContents) => void;
   readonly unregisterChatView: (webContentsId: number) => void;
+  readonly setActiveSession: (session: unknown) => void;
+  readonly closeAllPorts: (code: number, reason: string) => void;
   readonly notifyEnvironmentsChanged: () => void;
   readonly handleEnvironmentHttpRequest: (request: Request) => Promise<Response>;
   readonly activeSocketCount: (environmentId?: string) => number;
@@ -661,17 +667,23 @@ const isRefusalStatus = (status: number): status is 401 | 403 | 409 =>
   status === 401 || status === 403 || status === 409;
 
 // Serves the token-free HTTP proxy, MessagePort WS relay, and 3 narrow IPC channels for the
-// isolated `persist:lazurio-chat` window; tears down all ports immediately on scope close or 0252.
+// active verified per-account Chat window; tears down all ports immediately on scope close,
+// account teardown, or 0252 refusal.
 export const serveNativeChatRelay = Effect.fn("NativeChatRelay.serve")(function* (
   options: NativeChatRelayOptions,
 ) {
   const ipc = options.ipc ?? electronRelayIpcHost();
   const clockSkewMessage = options.clockSkewMessage ?? messages.en.nativeChat.clockSkew;
   const retryLabel = options.retryLabel ?? messages.en.nativeChat.retry;
-  const registeredIds = new Set<number>();
+  const registeredSessionsById = new Map<number, unknown>();
   const viewsById = new Map<number, ChatRelayWebContents>();
   const activePorts = new Set<ActiveRelayedPort>();
+  let activeSession: unknown = options.activeSession;
+  // Electron can return the same persistent Session after a new sign-in. Bind asynchronous
+  // work to this opening, even when both accounts advertise the same Environment.
+  let activation = Symbol();
   let closed = false;
+  const isCurrent = (owner: symbol) => !closed && owner === activation;
 
   const services = yield* Effect.context<never>();
   const run = <A, E>(effect: Effect.Effect<A, E>) => Effect.runPromiseWith(services)(effect);
@@ -721,9 +733,10 @@ export const serveNativeChatRelay = Effect.fn("NativeChatRelay.serve")(function*
   yield* Effect.addFinalizer(() =>
     Effect.sync(() => {
       closed = true;
+      activeSession = undefined;
       unsubscribeInvalidations();
       closeAllPorts(1001, "relay stopped");
-      registeredIds.clear();
+      registeredSessionsById.clear();
       viewsById.clear();
     }),
   );
@@ -736,12 +749,16 @@ export const serveNativeChatRelay = Effect.fn("NativeChatRelay.serve")(function*
 
   const resolveActiveGrant = Effect.fn("NativeChatRelay.resolveActiveGrant")(function* (
     environmentId: string,
+    owner: symbol,
   ): Effect.fn.Return<ResolvedGrant> {
+    if (!isCurrent(owner)) return { _tag: "Unavailable" };
     const existing = yield* options.session.getActiveGrant(environmentId);
+    if (!isCurrent(owner)) return { _tag: "Unavailable" };
     if (Option.isSome(existing)) return { _tag: "Grant", grant: existing.value };
     const target = options.catalog.resolveTarget(environmentId);
     if (Option.isNone(target)) return { _tag: "Unavailable" };
     const connected = yield* options.session.connect(target.value).pipe(Effect.result);
+    if (!isCurrent(owner)) return { _tag: "Unavailable" };
     if (connected._tag === "Failure") {
       if (connected.failure.reason === "refused" && connected.failure.detail === "clock-skew") {
         return { _tag: "ClockSkew" };
@@ -759,6 +776,10 @@ export const serveNativeChatRelay = Effect.fn("NativeChatRelay.serve")(function*
   });
 
   const handleEnvironmentHttpRequest = async (request: Request): Promise<Response> => {
+    if (closed || activeSession === undefined || activeSession === null) {
+      return proxyErrorResponse(503, "environment-unavailable");
+    }
+    const owner = activation;
     const parsedUrl = URL.parse(request.url);
     const environmentId = parseHostedProxyEnvironmentId(request.url);
     if (parsedUrl === null || Option.isNone(environmentId)) {
@@ -835,14 +856,16 @@ export const serveNativeChatRelay = Effect.fn("NativeChatRelay.serve")(function*
             })
             .pipe(Effect.result);
 
-        let resolved = yield* resolveActiveGrant(envId);
+        let resolved = yield* resolveActiveGrant(envId, owner);
         if (resolved._tag === "ClockSkew") return { _tag: "ClockSkew" as const };
         if (resolved._tag === "UnsupportedGateway") return { _tag: "UnsupportedGateway" as const };
         if (resolved._tag === "Unavailable") return { _tag: "Unavailable" as const };
 
         for (let attempt = 0; attempt < 2; attempt += 1) {
+          if (!isCurrent(owner)) return { _tag: "Unavailable" as const };
           const grant = resolved.grant;
           const response = yield* executeWithGrant(grant);
+          if (!isCurrent(owner)) return { _tag: "Unavailable" as const };
           if (response._tag === "Failure") {
             return { _tag: "TransportFailed" as const, reason: response.failure.reason };
           }
@@ -864,7 +887,7 @@ export const serveNativeChatRelay = Effect.fn("NativeChatRelay.serve")(function*
             response.success.status === 401 &&
             isGatewayProofInvalidErrorCode(errorCode)
           ) {
-            resolved = yield* resolveActiveGrant(envId);
+            resolved = yield* resolveActiveGrant(envId, owner);
             if (resolved._tag === "ClockSkew") return { _tag: "ClockSkew" as const };
             if (resolved._tag === "UnsupportedGateway") {
               return { _tag: "UnsupportedGateway" as const };
@@ -881,6 +904,7 @@ export const serveNativeChatRelay = Effect.fn("NativeChatRelay.serve")(function*
       }),
     );
 
+    if (!isCurrent(owner)) return proxyErrorResponse(503, "environment-unavailable");
     if (outcome._tag === "ClockSkew") {
       return proxyErrorResponse(401, "clock-skew", { message: clockSkewMessage, retryLabel });
     }
@@ -937,6 +961,7 @@ export const serveNativeChatRelay = Effect.fn("NativeChatRelay.serve")(function*
       return;
     }
 
+    const owner = activation;
     const route = decision.route;
     let portClosed = false;
     let opening = true;
@@ -1060,9 +1085,9 @@ export const serveNativeChatRelay = Effect.fn("NativeChatRelay.serve")(function*
         let opened:
           | { readonly grant: ActiveChatGrant; readonly ws: NativeChatWebSocket }
           | undefined;
-        let resolved = yield* resolveActiveGrant(environmentId);
+        let resolved = yield* resolveActiveGrant(environmentId, owner);
         for (let attempt = 0; attempt < 2; attempt += 1) {
-          if (portClosed) return;
+          if (portClosed || !isCurrent(owner)) return;
           if (resolved._tag === "ClockSkew") {
             port.postMessage({ type: "error", message: clockSkewMessage });
             teardown(4401, "clock-skew", false);
@@ -1085,6 +1110,7 @@ export const serveNativeChatRelay = Effect.fn("NativeChatRelay.serve")(function*
           const ticketResult = yield* options.transport
             .issueWebSocketTicketFor(grant.target, grant.accessToken, grant.dpopKeyPair, route.use)
             .pipe(Effect.result);
+          if (!isCurrent(owner)) return;
           if (ticketResult._tag === "Failure") {
             const status = ticketResult.failure.status;
             const errorCode = ticketResult.failure.errorCode;
@@ -1105,7 +1131,7 @@ export const serveNativeChatRelay = Effect.fn("NativeChatRelay.serve")(function*
             }
             if (attempt === 0 && status === 401 && isGatewayProofInvalidErrorCode(errorCode)) {
               if (portClosed) return;
-              resolved = yield* resolveActiveGrant(environmentId);
+              resolved = yield* resolveActiveGrant(environmentId, owner);
               if (portClosed) return;
               continue;
             }
@@ -1127,6 +1153,7 @@ export const serveNativeChatRelay = Effect.fn("NativeChatRelay.serve")(function*
             })
             .pipe(Effect.result);
           if (wsResult._tag === "Failure") {
+            if (!isCurrent(owner)) return;
             const status = wsResult.failure.status;
             const errorCode = wsResult.failure.errorCode;
             if (status !== undefined && isRefusalStatus(status)) {
@@ -1146,7 +1173,7 @@ export const serveNativeChatRelay = Effect.fn("NativeChatRelay.serve")(function*
             }
             if (attempt === 0 && status === 401 && isGatewayProofInvalidErrorCode(errorCode)) {
               if (portClosed) return;
-              resolved = yield* resolveActiveGrant(environmentId);
+              resolved = yield* resolveActiveGrant(environmentId, owner);
               if (portClosed) return;
               continue;
             }
@@ -1159,6 +1186,7 @@ export const serveNativeChatRelay = Effect.fn("NativeChatRelay.serve")(function*
           const activeAfterOpen = yield* options.session.getActiveGrant(environmentId);
           if (
             portClosed ||
+            !isCurrent(owner) ||
             Option.isNone(activeAfterOpen) ||
             activeAfterOpen.value.generation !== grant.generation
           ) {
@@ -1210,6 +1238,7 @@ export const serveNativeChatRelay = Effect.fn("NativeChatRelay.serve")(function*
           Effect.andThen(ws.awaitClose),
           Effect.tap((closeInfo) =>
             Effect.sync(() => {
+              if (!isCurrent(owner)) return;
               if (closeInfo.code === 4401 || closeInfo.code === 4403 || closeInfo.code === 4409) {
                 const status = closeInfo.code === 4401 ? 401 : closeInfo.code === 4403 ? 403 : 409;
                 void run(
@@ -1229,7 +1258,7 @@ export const serveNativeChatRelay = Effect.fn("NativeChatRelay.serve")(function*
   yield* Effect.acquireRelease(
     Effect.sync(() => {
       ipc.handle(CHAT_ENVIRONMENTS_CHANNEL, (event) => {
-        const check = authorizeChatSender(registeredIds, event);
+        const check = authorizeChatSender(registeredSessionsById, event, activeSession);
         if (!check.authorized) {
           return run(Effect.fail(new NativeChatIpcRefused({ reason: check.reason })));
         }
@@ -1242,7 +1271,7 @@ export const serveNativeChatRelay = Effect.fn("NativeChatRelay.serve")(function*
   yield* Effect.acquireRelease(
     Effect.sync(() => {
       ipc.handle(CHAT_OPEN_EXTERNAL_CHANNEL, (event, argument) => {
-        const check = authorizeChatSender(registeredIds, event);
+        const check = authorizeChatSender(registeredSessionsById, event, activeSession);
         if (!check.authorized) {
           return run(Effect.fail(new NativeChatIpcRefused({ reason: check.reason })));
         }
@@ -1260,7 +1289,7 @@ export const serveNativeChatRelay = Effect.fn("NativeChatRelay.serve")(function*
     Effect.sync(() =>
       ipc.onMessagePort(CHAT_SOCKET_OPEN_CHANNEL, (event, argument) => {
         const port = event.ports?.[0];
-        const check = authorizeChatSender(registeredIds, event);
+        const check = authorizeChatSender(registeredSessionsById, event, activeSession);
         if (!check.authorized) {
           if (port !== undefined) {
             port.start();
@@ -1291,12 +1320,12 @@ export const serveNativeChatRelay = Effect.fn("NativeChatRelay.serve")(function*
   );
 
   const notifyEnvironmentsChanged = () => {
-    if (closed) return;
+    if (closed || activeSession === undefined || activeSession === null) return;
     const current = listHostedEnvironments();
     for (const [id, view] of Array.from(viewsById.entries())) {
-      if (view.isDestroyed()) {
+      if (view.isDestroyed() || view.session !== activeSession) {
         viewsById.delete(id);
-        registeredIds.delete(id);
+        registeredSessionsById.delete(id);
         continue;
       }
       view.send(CHAT_ENVIRONMENTS_CHANNEL, current);
@@ -1305,15 +1334,39 @@ export const serveNativeChatRelay = Effect.fn("NativeChatRelay.serve")(function*
 
   return {
     registerChatView: (webContents) => {
-      if (!closed && Number.isSafeInteger(webContents.id) && webContents.id > 0) {
-        registeredIds.add(webContents.id);
+      if (
+        !closed &&
+        activeSession !== undefined &&
+        activeSession !== null &&
+        webContents.session === activeSession &&
+        Number.isSafeInteger(webContents.id) &&
+        webContents.id > 0
+      ) {
+        registeredSessionsById.set(webContents.id, webContents.session);
         viewsById.set(webContents.id, webContents);
       }
     },
     unregisterChatView: (webContentsId) => {
-      registeredIds.delete(webContentsId);
+      registeredSessionsById.delete(webContentsId);
       viewsById.delete(webContentsId);
     },
+    setActiveSession: (session) => {
+      if (closed) return;
+      activation = Symbol();
+      activeSession = session;
+      if (session === undefined || session === null) {
+        registeredSessionsById.clear();
+        viewsById.clear();
+        return;
+      }
+      for (const [id, registeredSession] of Array.from(registeredSessionsById.entries())) {
+        if (registeredSession !== session) {
+          registeredSessionsById.delete(id);
+          viewsById.delete(id);
+        }
+      }
+    },
+    closeAllPorts,
     notifyEnvironmentsChanged,
     handleEnvironmentHttpRequest,
     activeSocketCount: (environmentId) => {

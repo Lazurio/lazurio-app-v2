@@ -48,9 +48,27 @@ const CLOCK_SKEW_SECONDS = 60;
 const REVOCATION_WITHIN = Duration.seconds(5);
 // How often a revocation that found no answer is tried again while the app runs.
 export const REVOKE_AGAIN_EVERY = Duration.seconds(15);
+// How often cold-start account verification retries while Lazurio Auth is unreachable.
+export const VERIFY_ACCOUNT_AGAIN_EVERY = Duration.seconds(15);
 const HAND_OVER_PATTERN = /^[A-Za-z0-9_-]{43}$/u;
 
 export type AuthState = "signedOut" | "signedIn";
+
+// Verified (issuer, sub) owner of the active sign-in session, held strictly in the main process.
+export interface VerifiedAccount {
+  readonly issuer: string;
+  readonly subject: string;
+}
+
+// Chat owner verification state: "signed-out", "needs-sign-in" (legacy session without `sub`),
+// "unverified" (cold-start session awaiting live Auth check), or "verified" (confirmed live).
+type ChatAccountStatus = "signed-out" | "needs-sign-in" | "unverified" | "verified";
+
+export interface ChatAccountSnapshot {
+  readonly status: ChatAccountStatus;
+  readonly account: Option.Option<VerifiedAccount>;
+  readonly sessionId: Option.Option<string>;
+}
 
 export class InvalidIssuerError extends Schema.TaggedError<InvalidIssuerError>()(
   "InvalidIssuerError",
@@ -242,6 +260,20 @@ export interface AuthClientShape {
   // Opaque identifier of the active sign-in session (changes on every new sign-in; none while
   // signed out). Binds persisted Native Chat credentials across restarts.
   readonly sessionId: Effect.Effect<Option.Option<string>>;
+  // Verified (issuer, sub) owner of the active session; none while signed out, on a legacy
+  // session without `sub`, or after cold start until `verifyAccount` confirms it live with Auth.
+  readonly account: Effect.Effect<Option.Option<VerifiedAccount>>;
+  // Current Chat account verification snapshot and every change (including session replacement).
+  readonly chatAccount: Effect.Effect<ChatAccountSnapshot>;
+  readonly chatAccountChanges: Stream.Stream<ChatAccountSnapshot>;
+  // Live verification after cold start (refresh with `openid`): confirms the session still holds
+  // at Lazurio Auth and that returned claims match `(issuer, sub)`. Fails with SignedOutError on
+  // refusal or claim mismatch, AuthUnreachableError while offline/unreachable; returns none on a
+  // legacy session without `sub` or if the session changed while waiting.
+  readonly verifyAccount: Effect.Effect<
+    Option.Option<VerifiedAccount>,
+    SignedOutError | AuthUnreachableError
+  >;
   // The signed-in person's name from the sign-in's ID token (`name`, else `preferred_username`),
   // when it carried one; none when signed out.
   readonly accountName: Effect.Effect<Option.Option<string>>;
@@ -358,9 +390,11 @@ const decodeHandOverRefusal = Schema.decodeUnknownOption(
   Schema.Struct({ error: HandOverRefusalCode }),
 );
 
-// An access token's audiences, read only to check what Lazurio Auth answered; the token is
-// verified by Auth, which takes it.
+// An access token's audiences and identity claims, read only to check what Lazurio Auth answered;
+// the token is verified by Auth, which takes it.
 const AccessTokenClaims = Schema.Struct({
+  iss: Schema.optional(Schema.String),
+  sub: Schema.optional(Schema.String),
   aud: Schema.optional(Schema.Union([Schema.String, Schema.Array(Schema.String)])),
   scope: Schema.optional(Schema.String),
 });
@@ -375,6 +409,8 @@ const SessionRecord = Schema.Struct({
   scope: Schema.String,
   // Opaque sign-in session identifier; legacy sealed records without one get one on open.
   sessionId: Schema.optional(Schema.String),
+  // Verified OIDC subject from the sign-in's ID token; legacy sealed records before it have none.
+  sub: Schema.optional(Schema.String),
   // The person's name for the window, sealed with the session; sessions before it have none.
   name: Schema.optional(Schema.String),
   // The sign-in was of another account than the one before, so a restart still says so.
@@ -451,13 +487,26 @@ interface Endpoints {
   readonly revocation: string | undefined;
 }
 
+// OIDC Core §14 / §12.2: `sub` is compared by exact code points without trimming; only empty or
+// whitespace-only values are rejected as invalid.
+const exactSubject = (raw: string | undefined): string | undefined =>
+  raw !== undefined && raw.length > 0 && raw.trim().length > 0 ? raw : undefined;
+
 interface Session {
   readonly refreshToken: Redacted.Redacted<string>;
   readonly scope: string;
   readonly sessionId: string;
+  readonly subject?: string;
+  readonly verified: boolean;
   readonly name?: string;
   readonly otherAccount?: true;
 }
+
+const SIGNED_OUT_CHAT_ACCOUNT: ChatAccountSnapshot = {
+  status: "signed-out",
+  account: Option.none(),
+  sessionId: Option.none(),
+};
 
 // The return to the loopback address, and its answer, which only the first call sends.
 interface LoopbackReturn {
@@ -601,7 +650,32 @@ export const layer = (options: AuthClientOptions) =>
       });
 
       const state = yield* SubscriptionRef.make<AuthState>("signedOut");
+      const chatAccountRef =
+        yield* SubscriptionRef.make<ChatAccountSnapshot>(SIGNED_OUT_CHAT_ACCOUNT);
       let session: Option.Option<Session> = Option.none();
+      const chatAccountSnapshotOf = (current: Option.Option<Session>): ChatAccountSnapshot => {
+        if (Option.isNone(current)) return SIGNED_OUT_CHAT_ACCOUNT;
+        const { subject, verified, sessionId } = current.value;
+        if (subject === undefined) {
+          return {
+            status: "needs-sign-in",
+            account: Option.none(),
+            sessionId: Option.some(sessionId),
+          };
+        }
+        if (!verified) {
+          return {
+            status: "unverified",
+            account: Option.none(),
+            sessionId: Option.some(sessionId),
+          };
+        }
+        return {
+          status: "verified",
+          account: Option.some({ issuer, subject }),
+          sessionId: Option.some(sessionId),
+        };
+      };
       // Refreshes one at a time, so a rotated refresh token is never used twice.
       const lock = yield* Semaphore.make(1);
       // The session's and the revocations' files and memory change one at a time. Never held over
@@ -670,6 +744,7 @@ export const layer = (options: AuthClientOptions) =>
               refreshToken: Redacted.value(saved.refreshToken),
               scope: saved.scope,
               sessionId: saved.sessionId,
+              ...(saved.subject === undefined ? {} : { sub: saved.subject }),
               ...(saved.name === undefined ? {} : { name: saved.name }),
               ...(saved.otherAccount === true ? { otherAccount: true } : {}),
             }),
@@ -707,10 +782,14 @@ export const layer = (options: AuthClientOptions) =>
           existingSessionId !== undefined && existingSessionId.length > 0
             ? existingSessionId
             : randomToken();
+        const restoredSubject = exactSubject(opened.value.sub);
+        // A disk record alone never proves live access: cold start stays unverified until Auth answers.
         const restored: Session = {
           refreshToken: Redacted.make(opened.value.refreshToken),
           scope: opened.value.scope,
           sessionId: restoredSessionId,
+          ...(restoredSubject === undefined ? {} : { subject: restoredSubject }),
+          verified: false,
           ...(opened.value.name === undefined ? {} : { name: opened.value.name }),
           ...(opened.value.otherAccount === true ? { otherAccount: true as const } : {}),
         };
@@ -796,7 +875,10 @@ export const layer = (options: AuthClientOptions) =>
         const ended = session;
         session = Option.none();
         const removed = yield* removeSession;
-        if (Option.isSome(ended)) yield* SubscriptionRef.set(state, "signedOut");
+        if (Option.isSome(ended)) {
+          yield* SubscriptionRef.set(chatAccountRef, SIGNED_OUT_CHAT_ACCOUNT);
+          yield* SubscriptionRef.set(state, "signedOut");
+        }
         return { ended, removed };
       });
 
@@ -853,8 +935,8 @@ export const layer = (options: AuthClientOptions) =>
               if (rotated !== undefined) yield* leaveToRevoke(rotated);
               return false;
             }
-            if (rotated !== undefined) {
-              const next: Session = { ...current, refreshToken: Redacted.make(rotated) };
+            if (rotated !== undefined && Option.isSome(session)) {
+              const next: Session = { ...session.value, refreshToken: Redacted.make(rotated) };
               session = Option.some(next);
               yield* saveSession(next);
             }
@@ -874,12 +956,21 @@ export const layer = (options: AuthClientOptions) =>
         const jwtScope = Option.flatMap(claims, ({ scope: claimScope }) =>
           Option.fromNullishOr(claimScope),
         );
+        const accessTokenIss = Option.getOrUndefined(
+          Option.flatMap(claims, ({ iss }) => Option.fromNullishOr(iss)),
+        );
+        const accessTokenSub = Option.getOrUndefined(
+          Option.flatMap(claims, ({ sub }) => Option.fromNullishOr(sub)),
+        );
         yield* Effect.logDebug("auth: scoped access token refreshed");
         return Option.some({
           token: Redacted.make(tokens.value.access_token),
+          idToken: tokens.value.id_token,
           scope: tokens.value.scope,
           jwtScope,
           audiences: Option.getOrElse(audience, () => []),
+          accessTokenIss,
+          accessTokenSub,
         });
       });
 
@@ -1047,10 +1138,13 @@ export const layer = (options: AuthClientOptions) =>
           nonce,
         );
         // The sign-in's own access token is not kept: each call asks for a token of its scope.
+        const verifiedSubject = exactSubject(subject);
         const signedIn: Session = {
           refreshToken: Redacted.make(refreshToken),
           scope: tokens.scope ?? ["openid", ...requestedScopes].join(" "),
           sessionId: randomToken(),
+          ...(verifiedSubject === undefined ? {} : { subject: verifiedSubject }),
+          verified: verifiedSubject !== undefined,
           ...(name === undefined || name.trim() === "" ? {} : { name: name.trim() }),
         };
         // A sign-out since the start wins, whenever it came.
@@ -1058,7 +1152,7 @@ export const layer = (options: AuthClientOptions) =>
           Effect.uninterruptible(
             Effect.gen(function* () {
               if (generation !== started) return yield* new SignInError({ reason: "cancelled" });
-              const next: Session = (yield* noteAccount(subject))
+              const next: Session = (yield* noteAccount(verifiedSubject))
                 ? { ...signedIn, otherAccount: true }
                 : signedIn;
               session = Option.some(next);
@@ -1066,6 +1160,7 @@ export const layer = (options: AuthClientOptions) =>
               unrevokedAtSignOut = Option.none();
               unrevokedEarlier = false;
               yield* markUnrevoked(false);
+              yield* SubscriptionRef.set(chatAccountRef, chatAccountSnapshotOf(session));
               yield* SubscriptionRef.set(state, "signedIn");
             }),
           ),
@@ -1177,6 +1272,7 @@ export const layer = (options: AuthClientOptions) =>
       const opened = yield* openSession;
       if (Option.isSome(opened)) {
         session = opened;
+        yield* SubscriptionRef.set(chatAccountRef, chatAccountSnapshotOf(session));
         yield* SubscriptionRef.set(state, "signedIn");
       }
 
@@ -1196,14 +1292,106 @@ export const layer = (options: AuthClientOptions) =>
       return AuthClient.of({
         state: SubscriptionRef.get(state),
         sessionId: Effect.sync(() => Option.map(session, (current) => current.sessionId)),
+        account: Effect.map(SubscriptionRef.get(chatAccountRef), (snapshot) => snapshot.account),
+        chatAccount: SubscriptionRef.get(chatAccountRef),
+        chatAccountChanges: SubscriptionRef.changes(chatAccountRef),
+        verifyAccount: lock
+          .withPermits(1)(
+            Effect.gen(function* () {
+              const startedGeneration = generation;
+              const current = session;
+              if (Option.isNone(current)) return yield* new SignedOutError();
+              const expectedSubject = current.value.subject;
+              if (expectedSubject === undefined) return Option.none<VerifiedAccount>();
+              if (current.value.verified) {
+                return Option.some<VerifiedAccount>({ issuer, subject: expectedSubject });
+              }
+              const refreshed = yield* refresh(current.value, "openid");
+              if (Option.isNone(refreshed)) {
+                return yield* new AuthUnreachableError({ operation: "refresh", status: 400 });
+              }
+              const returned = refreshed.value;
+              let claimCheck: "match" | "mismatch" | "missing" = "missing";
+              if (returned.idToken !== undefined) {
+                const claims = idTokenClaims(returned.idToken);
+                if (Option.isSome(claims)) {
+                  const now = Math.floor((yield* Clock.currentTimeMillis) / 1000);
+                  const audiences =
+                    typeof claims.value.aud === "string" ? [claims.value.aud] : claims.value.aud;
+                  const validId =
+                    claims.value.iss === issuer &&
+                    audiences.includes(CLIENT_ID) &&
+                    (audiences.length > 1 || claims.value.azp !== undefined
+                      ? claims.value.azp === CLIENT_ID
+                      : true) &&
+                    claims.value.exp + CLOCK_SKEW_SECONDS > now &&
+                    claims.value.iat - CLOCK_SKEW_SECONDS <= now;
+                  claimCheck =
+                    validId && exactSubject(claims.value.sub) === expectedSubject
+                      ? "match"
+                      : "mismatch";
+                } else {
+                  claimCheck = "mismatch";
+                }
+              } else if (
+                returned.accessTokenIss !== undefined ||
+                returned.accessTokenSub !== undefined
+              ) {
+                claimCheck =
+                  returned.accessTokenIss === issuer &&
+                  exactSubject(returned.accessTokenSub) === expectedSubject
+                    ? "match"
+                    : "mismatch";
+              }
+              if (claimCheck === "missing") {
+                return yield* new AuthUnreachableError({ operation: "refresh", status: 200 });
+              }
+              if (claimCheck === "mismatch") {
+                yield* files.withPermits(1)(
+                  Effect.gen(function* () {
+                    if (
+                      generation === startedGeneration &&
+                      Option.isSome(session) &&
+                      session.value.sessionId === current.value.sessionId
+                    ) {
+                      yield* Effect.logWarning(
+                        "auth: refreshed account claims did not match sealed session, so signed out",
+                      );
+                      yield* endSession;
+                    }
+                  }),
+                );
+                return yield* new SignedOutError();
+              }
+              return yield* files.withPermits(1)(
+                Effect.gen(function* () {
+                  if (
+                    generation !== startedGeneration ||
+                    Option.isNone(session) ||
+                    session.value.sessionId !== current.value.sessionId ||
+                    session.value.subject !== expectedSubject
+                  ) {
+                    return Option.none<VerifiedAccount>();
+                  }
+                  const verifiedSession: Session = { ...session.value, verified: true };
+                  session = Option.some(verifiedSession);
+                  yield* SubscriptionRef.set(chatAccountRef, chatAccountSnapshotOf(session));
+                  return Option.some<VerifiedAccount>({ issuer, subject: expectedSubject });
+                }),
+              );
+            }),
+          )
+          .pipe(Effect.withSpan("AuthClient.verifyAccount")),
         dismissOtherAccount: files.withPermits(1)(
           Effect.suspend(() => {
             if (Option.isNone(session) || session.value.otherAccount !== true) return Effect.void;
-            const { refreshToken, scope, sessionId, name } = session.value;
+            const { refreshToken, scope, sessionId, subject, verified, name } = session.value;
             const closed: Session = {
               refreshToken,
               scope,
               sessionId,
+              ...(subject === undefined ? {} : { subject }),
+              verified,
               ...(name === undefined ? {} : { name }),
             };
             session = Option.some(closed);

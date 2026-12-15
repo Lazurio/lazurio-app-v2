@@ -13,7 +13,7 @@ This document states the binding architectural boundary for **`Lazurio/lazurio-a
 ## 2. Session & Trust Isolation
 
 1. **Dedicated Electron partitions:**
-   - `persist:lazurio-chat`: Native Chat view with its own minimal `chat-preload.ts` bridge; every IPC handler verifies sender `webContents.id` and frame strictly.
+   - `persist:lazurio-chat-account-v1-<sha256(JSON.stringify([issuer, sub]))>`: per-verified-account Native Chat partition chosen exclusively by the main process from a live-verified `(issuer, sub)` pair (OIDC exact string comparison, never `last-account`, name, e-mail, or `environmentId`), with its own minimal `chat-preload.ts` bridge; every IPC handler verifies sender `webContents.id`, exact active Chat session membership, and top-level `lazurio-app://shell/` main frame strictly. Chat stays closed (zero partitions opened) while signed out, during sign-in, on legacy sealed sessions without `sub`, or after cold start until live Auth verification succeeds. The legacy shared partition `persist:lazurio-chat` remains permanently closed and untouched (never opened, assigned, copied, migrated, or deleted).
    - `persist:lazurio-remote` / per-Environment right-panel partitions: Launchpad, MausBot, and Module applications, isolated from DEV `PreviewTunnel` origins and from temporary ephemeral in-memory service views.
    - Public internet right-panel partition: socket-level isolated with zero `tsnet` access, zero tailnet DNS resolution, and zero Lazurio cookies.
 2. **Main-process secret custody:** Refresh tokens, single-scope pairing tokens (`lazurio-native-chat-pairing`), DPoP private keys, tailnet node keys, and Device keys stay exclusively in the main process / OS keystore — never exposed to any renderer or web view.
@@ -27,7 +27,7 @@ This document states the binding architectural boundary for **`Lazurio/lazurio-a
 
 ## 4. Token-Free Chat Transport & Upstream Semantic Dependencies (`Varianta C+`)
 
-- **Isolated `persist:lazurio-chat` IPC boundary (0 → 3 channels, all sender-authorized via `authorizeChatSender`):**
+- **Isolated per-verified-account Chat (`persist:lazurio-chat-account-v1-*`) IPC boundary (0 → 3 channels, all sender- and session-authorized via `authorizeChatSender`):**
   1. `lazurio:chat-environments` — lists and updates main-process-managed Environment descriptors (`environmentId`, `label`, optional `organization`); carries zero tokens, keys, or upstream URLs.
   2. `lazurio:chat-socket-open` — transfers a `MessagePort` for an allowlisted Environment socket (`/ws` using `use: "rpc"` or `/ws/voice` using `use: "media"`); strips any renderer-supplied `wsTicket`/`dpop`/`token` query parameters and closes all ports for an Environment immediately on credential generation change, `0252` refusal, disconnect, or sign-out.
   3. `lazurio:chat-open-external` — opens allowlisted `https:` / `http:` links only.
@@ -36,11 +36,11 @@ This document states the binding architectural boundary for **`Lazurio/lazurio-a
   - Enforces an explicit deny-before-allow blocklist for `/api/auth/**`, `/oauth/**`, `/.lazurio/**`, `/api/peer-link/**`, `/api/t3-connect/**`, `/api/connect/**`, and `/.well-known/oauth-*` (each individually mutation-tested in `NativeChatRelay.test.ts`), followed by a strict allowlist of `EnvironmentHttpApi` routes (including `/api/voice/*` with a 20 MiB body cap restricted strictly to `/api/voice/transcribe` and `/api/voice/cloud/:provider/transcribe`).
   - Strips inbound `authorization`/`dpop`/`cookie`/`origin` and outbound `set-cookie`, refuses HTML/JS/WASM MIME types, and adds `Content-Security-Policy: sandbox` and `X-Content-Type-Options: nosniff`.
   - Attaches main-process DPoP credentials exclusively via `NativeChatTransport` (`helpers/tailnet` CONNECT+TLS); tokens, DPoP keys, and WS tickets (`rpc` and `media`) never enter the renderer (`Lazurio/t3code#357`).
-- **Fail-closed direct-socket features:** `device/stream.ts` and `preview/serverBrowserStream.ts` remain fail-closed inside `persist:lazurio-chat`. Voice live dictation (`/ws/voice`) is routed through `createSocket` + `lazurio:chat-socket-open` (binary `0x2` PCM frames ≤ 64 KiB, text frames ≤ 300 KiB, 10 min cap).
+- **Fail-closed direct-socket features:** `device/stream.ts` and `preview/serverBrowserStream.ts` remain fail-closed inside the active per-account Chat partition (`persist:lazurio-chat-account-v1-*`). Voice live dictation (`/ws/voice`) is routed through `createSocket` + `lazurio:chat-socket-open` (binary `0x2` PCM frames ≤ 64 KiB, text frames ≤ 300 KiB, 10 min cap).
 - **Four semantic dependencies on upstream T3 Code (each guarded by a dedicated E2E test in `apps/desktop/e2e/native-chat-transport.e2e.test.ts`):**
   1. **`BearerConnectionRegistration` + `directWebSocketHeaders: true` auth bypass:** `packages/client-runtime` resolves hosted Bearer environments solely via `GET /.well-known/t3/environment` and opens `/ws` via `Socket.WebSocketConstructor` without calling `/api/auth/*` or `/oauth/*`.
   2. **`hostSocket.ts` WebSocket API subset:** `LazurioHostWebSocket` matches the exact `Socket.WebSocketLike` and `openSpeechStream` subset (`readyState`, `binaryType`, UTF-8 text + binary `0x2` frames, `open`/`message`/`error`/`close` ordering, and immediate teardown on `0252` revocation).
-  3. **Fail-closed direct `new WebSocket` surfaces:** `device/stream.ts` and `preview/serverBrowserStream.ts` cannot open external sockets or non-allowlisted host paths from `persist:lazurio-chat` (zero external egress).
+  3. **Fail-closed direct `new WebSocket` surfaces:** `device/stream.ts` and `preview/serverBrowserStream.ts` cannot open external sockets or non-allowlisted host paths from the active per-account Chat partition (`persist:lazurio-chat-account-v1-*`, zero external egress).
   4. **Bridge contract version coupling (`lazurio.remote-desktop-bridge.v2`):** `Lazurio/t3code` (`remoteDesktopBridge.ts` + `lazurio-chat-bundle.json`) and `Lazurio/lazurio-app-v2` (`chat-preload.ts` + `chat-bundle.lock`) pin the exact contract version; any mismatch fails closed via `showBootError` without loading `./main`.
 
 ## 5. Unified Main Window & Transitional Scaffolding Cleanup

@@ -223,7 +223,7 @@ export const make = Effect.fn("ChatAccountLifecycle.make")(function* (
 
     yield* syncCatalogForVerifiedLocked(sessionId);
     if (!(yield* isStillAuthoritative(account, sessionId, startedSignOutEpoch))) {
-      yield* teardownLocked("account-superseded", "sync");
+      yield* teardownLocked("account-superseded", "sign-out");
       return false;
     }
 
@@ -254,7 +254,7 @@ export const make = Effect.fn("ChatAccountLifecycle.make")(function* (
           if (pendingSignOuts > 0 || isRevoked(snapshot.sessionId)) {
             currentSnapshot = SIGNED_OUT_SNAPSHOT;
             if (active !== undefined) {
-              yield* teardownLocked("signed out", "sync");
+              yield* teardownLocked("signed out", "sign-out");
             }
             return;
           }
@@ -266,7 +266,9 @@ export const make = Effect.fn("ChatAccountLifecycle.make")(function* (
           ) {
             const reason =
               snapshot.status === "signed-out" ? "signed out" : `chat ${snapshot.status}`;
-            yield* teardownLocked(reason, "sync");
+            // A restored session can retain its id without proving its owner. Invalidate
+            // pending panel requests and reads even when catalog.sync would see the same id.
+            yield* teardownLocked(reason, "sign-out");
             return;
           }
           yield* ensureActiveLocked(snapshot.account.value, snapshot.sessionId.value, "reconcile");

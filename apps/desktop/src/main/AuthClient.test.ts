@@ -43,6 +43,8 @@ import {
   type HandOver,
 } from "./AuthClient.ts";
 import { openOrOffer } from "./BrowserOpen.ts";
+import * as ChatAccountLifecycle from "./ChatAccountLifecycle.ts";
+import { chatPartitionFor } from "./NativeChatView.ts";
 import * as ChatCatalogSession from "./ChatCatalogSession.ts";
 import type { NativeChatPairingAuth } from "./NativeChatSession.ts";
 import { routed, textOf, unroutable } from "./NetworkDirectory.ts";
@@ -2573,6 +2575,68 @@ describe("Chat catalog across Auth sessions in one profile", () => {
 });
 
 describe("Verified (issuer, sub) in sealed SessionRecord and cold-start verification (K1.1)", () => {
+  it.effect("opens only B after a restart and live verification of B's sealed session", () =>
+    withHarness(({ client, fake, opened }) =>
+      Effect.gen(function* () {
+        const partitions: Array<string> = [];
+        const start = Effect.gen(function* () {
+          const auth = yield* client({ nativeChatEnabled: true });
+          const lifecycle = yield* ChatAccountLifecycle.make({
+            currentAccount: auth.chatAccount,
+            initialSnapshot: yield* auth.chatAccount,
+            initialWanted: true,
+            catalog: yield* ChatCatalogSession.make(auth.sessionId),
+            openSession: (partition) =>
+              Effect.sync(() => {
+                partitions.push(partition);
+                return Option.some({ partition });
+              }),
+            relay: { setActiveSession: () => {}, closeAllPorts: () => {} },
+            switcher: Option.none(),
+            windowControls: () => Option.none(),
+          });
+          const reconcile = Effect.flatMap(auth.chatAccount, lifecycle.reconcile);
+          yield* reconcile;
+          return { auth, lifecycle, reconcile };
+        });
+        const a = chatPartitionFor({ issuer: fake.issuer, subject: "person-a" });
+        const b = chatPartitionFor({ issuer: fake.issuer, subject: "person-b" });
+        assert.notStrictEqual(a, b);
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const { auth, lifecycle, reconcile } = yield* start;
+            fake.settings.idTokenNames = { sub: "person-a" };
+            yield* signInThroughBrowser(auth, opened);
+            yield* reconcile;
+            yield* lifecycle.signOut;
+            yield* auth.signOut;
+            yield* reconcile;
+            fake.settings.idTokenNames = { sub: "person-b" };
+            yield* signInThroughBrowser(auth, opened);
+            yield* reconcile;
+            assert.deepStrictEqual(partitions, [a, b]);
+          }),
+        );
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const { auth, lifecycle, reconcile } = yield* start;
+            fake.settings.refresh = "unavailable";
+            assert.isTrue(isUnreachable(yield* Effect.flip(auth.verifyAccount)));
+            yield* reconcile;
+            assert.isFalse(yield* lifecycle.requestChat(true));
+            assert.deepStrictEqual(partitions, [a, b]);
+            fake.settings.refresh = "ok";
+            yield* auth.verifyAccount;
+            yield* reconcile;
+            assert.deepStrictEqual(partitions, [a, b, b]);
+            assert.deepStrictEqual(yield* lifecycle.activePartition, Option.some(b));
+          }),
+        );
+      }),
+    ),
+  );
+
   it.effect(
     "stores exact untrimmed sub in sealed SessionRecord, requires live cold-start verification before exposing account, preserves verified state on normal rotation/transient outage, and drops delayed verification after sign-out or account switch",
     () =>

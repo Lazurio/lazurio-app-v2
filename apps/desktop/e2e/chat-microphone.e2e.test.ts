@@ -1,5 +1,5 @@
 // End-to-end: dictation in Chat (PagePermissions.mayUseMicrophone). With Native Chat on, the pinned
-// Chat bundle in persist:lazurio-chat gets the microphone and nothing else; the app's own page at
+// Chat bundle in the verified account’s partition gets the microphone and nothing else; the app's own page at
 // the same origin in defaultSession gets neither. Chromium's fake device stands in for a microphone,
 // so a granted request gives a stream and a refused one NotAllowedError.
 // @effect-diagnostics-next-line nodeBuiltinImport:off - The test resolves the app's path.

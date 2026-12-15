@@ -379,6 +379,7 @@ describe("ChatAccountLifecycle teardown order and verified-owner gating (K1.1)",
           const partitionB = chatPartitionFor(ACCOUNT_B);
           assert.deepStrictEqual(yield* lifecycle.activePartition, Option.some(partitionB));
           const catalogB = catalog.current();
+          const panelB = Option.getOrThrow(catalog.bindPanel(ENV_RECORD.id));
           events.length = 0;
 
           yield* lifecycle.reconcile(late);
@@ -390,11 +391,13 @@ describe("ChatAccountLifecycle teardown order and verified-owner gating (K1.1)",
           );
           assert.deepStrictEqual(events, [`open ${partitionB}`]);
           assert.strictEqual(catalog.current(), catalogB);
+          assert.isTrue(panelB.valid());
           assert.deepStrictEqual(yield* lifecycle.activePartition, Option.some(partitionB));
 
           // A real sign-out of B must still disconnect B, even before Auth clears.
           events.length = 0;
           yield* lifecycle.signOut;
+          assert.isFalse(panelB.valid());
           assert.deepStrictEqual(events, [
             "disarm",
             "close ports",
@@ -416,7 +419,9 @@ describe("ChatAccountLifecycle teardown order and verified-owner gating (K1.1)",
     (lost) =>
       Effect.scoped(
         Effect.gen(function* () {
-          const { lifecycle, events, setLive } = yield* makeLiveChat;
+          const { lifecycle, events, catalog, setLive } = yield* makeLiveChat;
+          const panel = Option.getOrThrow(catalog.bindPanel(ENV_RECORD.id));
+          assert.isTrue(panel.valid());
           events.length = 0;
           setLive(lost);
           yield* lifecycle.reconcile(signedInA);
@@ -424,6 +429,9 @@ describe("ChatAccountLifecycle teardown order and verified-owner gating (K1.1)",
           assert.include(events, "close ports");
           assert.isTrue(Option.isNone(yield* lifecycle.activePartition));
           assert.isFalse(yield* lifecycle.requestChat(true));
+          assert.isFalse(panel.valid());
+          assert.deepStrictEqual(catalog.listAvailable(), []);
+          assert.isFalse(yield* catalog.read(Effect.succeed([ENV_RECORD])));
         }),
       ),
   );

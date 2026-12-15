@@ -15,7 +15,7 @@ type AppProcess = ReturnType<ElectronApplication["process"]>;
 
 // ps can include a user's home directory even in the executable name. Emit only the numeric
 // process relationships, state, elapsed time and fixed roles. Never request command arguments.
-export const processTree = (pid: number | undefined, listing: string) => {
+export const processTree = (pid: number | undefined, listing: string, available = true) => {
   const rows = listing.split("\n").flatMap((line) => {
     const match = /^\s*(\d+)\s+(\d+)\s+([A-Za-z+<>-]+)\s+([\d:-]+)\s+(.+)$/u.exec(line);
     if (match === null) return [];
@@ -40,8 +40,9 @@ export const processTree = (pid: number | undefined, listing: string) => {
     }
   }
   const members = rows.filter(({ id }) => id !== undefined && family.has(id));
+  const tree = members.map(({ line }) => line).join("\n");
   return {
-    tree: members.map(({ line }) => line).join("\n"),
+    tree: available ? tree || "(no matching processes)" : "(process listing unavailable)",
     descendants: members.map(({ id }) => Number(id)).filter((id) => id !== pid && id > 0),
   };
 };
@@ -51,7 +52,8 @@ const snapshot = (child: AppProcess | undefined) => {
   const listed = running
     ? NodeChildProcess.spawnSync("ps", ["-eo", "pid,ppid,stat,etime,comm"], { encoding: "utf8" })
     : undefined;
-  return processTree(child?.pid, listed?.stdout ?? "");
+  if (listed === undefined) return { tree: "(process listing not requested)", descendants: [] };
+  return processTree(child?.pid, listed.stdout ?? "", !listed.error && listed.status === 0);
 };
 
 // Runs a test stage up to `ms` of the test's 60 s limit; past it, whether the check stays false or
@@ -121,7 +123,7 @@ export const quitReport = (
 ): string =>
   [
     `app process ${child?.pid}: exitCode ${child?.exitCode}, signal ${child?.signalCode}`,
-    `its processes:\n${tree || "(none, or not listed)"}`,
+    `its processes:\n${tree}`,
     `quit steps:\n${quitSteps(userData, since)}${quitOutput(output)}`,
   ].join("\n");
 

@@ -43,6 +43,9 @@ describe("main.ts's test hooks", () => {
       const disabled = hooks.slice(gate, hooks.indexOf("\n  }\n", gate));
       assert.include(disabled, "quitStep: (_step: string) => {},");
       assert.include(disabled, "programEnds: (_how: string) => {},");
+      assert.isTrue(
+        /Helpers\.startAll\([^;]+hooks\.fixtures \? hooks\.quitStep : undefined,/u.test(source),
+      );
       assert.notInclude(disabled, "appendFileSync");
       assert.notInclude(disabled, "process.stdout.write");
     }).pipe(Effect.provide(NodeServices.layer)),

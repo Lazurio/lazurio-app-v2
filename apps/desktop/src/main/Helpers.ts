@@ -98,7 +98,27 @@ export const forwardOutput = (
   );
 };
 
-const connect = Effect.fn("Helpers.connect")(function* (binary: HelperBinary) {
+type QuitStep = (step: string) => void;
+
+const connect = Effect.fn("Helpers.connect")(function* (binary: HelperBinary, quitStep?: QuitStep) {
+  // Only fixed roles and phases reach the E2E trace. The observer must not affect a stop.
+  const role = binary.name;
+  const mark = (
+    phase:
+      | "shutdown requested"
+      | "writer ended"
+      | "reader ended"
+      | "exit code observed"
+      | "stop wait completed"
+      | "stop wait failed",
+  ) => {
+    if (role !== "lazurio-device" && role !== "lazurio-tailnet") return;
+    try {
+      quitStep?.(`${role} ${phase}`);
+    } catch {
+      // The diagnostic file or output may already be closed.
+    }
+  };
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const platform = yield* HostProcess.Platform;
   const child = yield* spawner.spawn(
@@ -116,7 +136,7 @@ const connect = Effect.fn("Helpers.connect")(function* (binary: HelperBinary) {
   const failure = (problem: string) => new HelperProtocolError({ helper: binary.name, problem });
 
   const outbox = yield* Queue.unbounded<Uint8Array, Cause.Done>();
-  yield* Stream.fromQueue(outbox).pipe(Stream.run(child.stdin), Effect.forkScoped);
+  const writer = yield* Stream.fromQueue(outbox).pipe(Stream.run(child.stdin), Effect.forkScoped);
   const send = (requestId: bigint, kind: RequestKind) =>
     Queue.offer(
       outbox,
@@ -170,6 +190,12 @@ const connect = Effect.fn("Helpers.connect")(function* (binary: HelperBinary) {
     Effect.forkScoped,
   );
 
+  // Observing a fiber ending includes failure or interruption. It does not confirm delivery or EOF.
+  if (quitStep !== undefined) {
+    writer.addObserver(() => mark("writer ended"));
+    reader.addObserver(() => mark("reader ended"));
+  }
+
   let nextRequestId = 1n;
   const request = Effect.fn("Helpers.request")(function* (kind: RequestKind) {
     const requestId = nextRequestId;
@@ -196,15 +222,20 @@ const connect = Effect.fn("Helpers.connect")(function* (binary: HelperBinary) {
   const stopping = yield* Deferred.make<void>();
   const stop = Effect.gen(function* () {
     if (!(yield* Deferred.succeed(stopping, undefined))) return yield* Deferred.await(stopped);
+    if (quitStep !== undefined) mark("shutdown requested");
+    // Only a successful exitCode read is evidence of exit. A timed-out wait or a signal is not.
+    const exitCode =
+      quitStep === undefined
+        ? child.exitCode
+        : child.exitCode.pipe(Effect.tap(() => Effect.sync(() => mark("exit code observed"))));
     const inTime = yield* send(nextRequestId, { case: "shutdown", value: {} }).pipe(
       Effect.andThen(Queue.end(outbox)),
-      Effect.andThen(
-        Effect.all([child.exitCode, Fiber.await(reader)]).pipe(Effect.timeout(STOP_WITHIN)),
-      ),
+      Effect.andThen(Effect.all([exitCode, Fiber.await(reader)]).pipe(Effect.timeout(STOP_WITHIN))),
       Effect.as(true),
       Effect.orElseSucceed(() => false),
     );
     yield* Deferred.succeed(stopped, inTime);
+    if (quitStep !== undefined) mark(inTime ? "stop wait completed" : "stop wait failed");
     return inTime;
   }).pipe(Effect.uninterruptible);
   const kill = child
@@ -250,11 +281,11 @@ export interface StartedHelper {
 
 // Starts each helper for as long as the scope lives and reports how each one came up. A helper
 // that fails does not stop the app; its status says why.
-export const startAll = (binaries: ReadonlyArray<HelperBinary>) =>
+export const startAll = (binaries: ReadonlyArray<HelperBinary>, quitStep?: QuitStep) =>
   Effect.forEach(
     binaries,
     (binary) =>
-      connect(binary).pipe(
+      connect(binary, quitStep).pipe(
         Effect.map((connection): StartedHelper => ({
           status: { name: binary.name, state: "ready", version: connection.version },
           connection: Option.some(connection),

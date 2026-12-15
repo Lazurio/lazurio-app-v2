@@ -10,7 +10,12 @@ import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
+import type { AppUpdater } from "electron-updater";
+import { GenericProvider } from "electron-updater/out/providers/GenericProvider.js";
+import type { ProviderRuntimeOptions } from "electron-updater/out/providers/Provider.js";
 
+import { MACOS_BETA_IDENTITY, selfUpdateBoundary } from "./AppIdentity.ts";
 import { DeviceActivity, type DeviceActivityShape } from "./DeviceActivity.ts";
 import { ElectronUpdater, ElectronUpdaterError, type UpdaterEvent } from "./ElectronUpdater.ts";
 import {
@@ -1158,7 +1163,146 @@ describe("Updates when looks while ready queue behind an install", () => {
   );
 });
 
+// Use the pinned provider's own macOS manifest selection and decoding. Only its transport
+// is replaced. Production Beta never enables this provider.
+class OfflineMacFeed extends GenericProvider {
+  readonly requests: Array<string> = [];
+  version = "";
+
+  override httpRequest(url: URL) {
+    this.requests.push(url.href);
+    return Promise.resolve(JSON.stringify({ version: this.version }));
+  }
+}
+
 describe("Updates with a locked Beta channel", () => {
+  it.effect("uses the running build for the Mac manifest on start and restart", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const settingsPath = (yield* Path.Path).join(
+        yield* fs.makeTempDirectoryScoped(),
+        "updates.json",
+      );
+      const nightly = "1.0.0-nightly.20261215.10";
+      const next = "1.0.0-nightly.20261215.11";
+      const mirror = "https://updates.example.invalid/mac/";
+      const start = (appVersion: string, locked: boolean, channel: "latest" | "nightly") =>
+        Effect.gen(function* () {
+          const updater = fakeUpdater();
+          const target = { channel: null } as AppUpdater;
+          const feed = new OfflineMacFeed({ provider: "generic", url: mirror }, target, {
+            platform: "darwin",
+            isUseMultipleRangeRequest: false,
+          } as ProviderRuntimeOptions);
+          const service = ElectronUpdater.of({
+            ...updater.service,
+            setChannel: (value) =>
+              Effect.sync(() => {
+                target.channel = value;
+              }),
+            checkForUpdates: Effect.promise(() => feed.getLatestVersion()).pipe(
+              Effect.flatMap((info) => updater.emit("update-available", info)),
+            ),
+          });
+          const updates = yield* make({
+            appVersion,
+            packaged: true,
+            settingsPath,
+            channelLocked: locked,
+            unsupported: Option.none(),
+            stopHelpers: Effect.void,
+            restartHelpers: Effect.void,
+          }).pipe(Effect.provideService(ElectronUpdater, service));
+          assert.strictEqual(updates.current().channel, channel);
+          assert.strictEqual(target.channel, channel);
+          assert.include(updater.calls, "allowDowngrade false");
+          const rejected =
+            channel === "nightly" ? ["1.0.0", nightly, "1.0.0-nightly.20261215.9"] : [next];
+          for (const version of rejected) {
+            feed.version = version;
+            yield* updates.check;
+            yield* waitFor(updates, "idle");
+            assert.notInclude(updater.calls, "download");
+          }
+          feed.version = channel === "nightly" ? next : "1.0.1";
+          yield* updates.check;
+          yield* waitFor(updates, "downloading");
+          assert.deepStrictEqual(updates.current().state, {
+            phase: "downloading",
+            version: feed.version,
+          });
+          assert.include(updater.calls, "download");
+          const manifest = channel === "nightly" ? "nightly-mac.yml" : "latest-mac.yml";
+          assert.deepStrictEqual(feed.requests, Array(rejected.length + 1).fill(mirror + manifest));
+        }).pipe(Effect.scoped);
+
+      yield* start(nightly, true, "nightly");
+      const saved = JSON.stringify({ channel: "latest" });
+      yield* fs.writeFileString(settingsPath, saved);
+      yield* start(nightly, true, "nightly");
+      assert.strictEqual(yield* fs.readFileString(settingsPath), saved);
+      // A standard installation still honours the same saved preference.
+      yield* start(nightly, false, "latest");
+      yield* fs.writeFileString(settingsPath, "{");
+      yield* start(nightly, true, "nightly");
+      yield* fs.writeFileString(settingsPath, JSON.stringify({ channel: "nightly" }));
+      yield* start("1.0.0", true, "latest");
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "never contacts a provider for the actual Beta boundary or an unreadable locked version",
+    () =>
+      Effect.gen(function* () {
+        const boundary = selfUpdateBoundary({
+          identity: MACOS_BETA_IDENTITY,
+          platform: "darwin",
+          appImage: Option.none(),
+          packageJson: JSON.stringify({ macSelfUpdate: true }),
+        });
+        assert.isTrue(boundary.channelLocked);
+        assert.isTrue(boundary.disabled);
+        assert.isFalse(boundary.allowPublicFeed);
+        for (const [appVersion, disabled, channel] of [
+          ["1.0.0-nightly.20261215.10", boundary.disabled, "nightly"],
+          ["broken", boundary.disabled, "latest"],
+          // An unrecognized build must stay inactive even if only the channel lock remains.
+          ["1.0.0-preview.1", false, "latest"],
+        ] as const) {
+          const updater = fakeUpdater();
+          yield* withUpdates(
+            {
+              updater,
+              options: {
+                appVersion,
+                disabled,
+                channelLocked: boundary.channelLocked,
+                unsupported: boundary.unsupported,
+                channelHasRelease: () => Effect.die("unexpected public lookup"),
+              },
+              fileSystem: (fs) => ({
+                ...fs,
+                readFileString: (file) =>
+                  file.endsWith("updates.json")
+                    ? Effect.die("read locked settings")
+                    : fs.readFileString(file),
+              }),
+            },
+            (updates) =>
+              Effect.gen(function* () {
+                assert.strictEqual(updates.current().channel, channel);
+                yield* TestClock.adjust("15 seconds");
+                yield* updates.check;
+                assert.isTrue(Result.isFailure(yield* Effect.result(updates.setChannel("latest"))));
+                assert.isFalse(yield* updates.installOnQuit);
+                assert.deepStrictEqual(updater.calls, []);
+                assert.strictEqual(updates.current().state.phase, "no-release");
+              }),
+          );
+        }
+      }),
+  );
+
   it.effect(
     "stays off for unsigned Beta with zero outbound calls, ignores updates.json, and refuses channel switches",
     () =>

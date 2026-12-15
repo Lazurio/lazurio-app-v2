@@ -126,7 +126,10 @@ const REFUSAL_CODES: Record<number, string> = {
   503: "application_record_inconsistent",
 };
 
+const directoryScope = "lazurio-environment-directory";
+
 interface FakeAuth {
+  readonly directoryRequests: Array<boolean>;
   readonly issuer: string;
   readonly authorizations: Array<Authorization>;
   readonly verifiers: Array<string>;
@@ -143,6 +146,10 @@ interface FakeAuth {
   // Each request's Authorization header and body, wherever it went.
   readonly received: Array<string>;
   settings: {
+    directory: (response: NodeHttp.ServerResponse) => void | Promise<void>;
+    directoryClaims?: Record<string, unknown>;
+    directoryGrant?: Record<string, unknown>;
+    refuseAfterGate?: boolean;
     accessTokenSeconds: number;
     // How a refresh treats its `scope`: narrowing to it, as the contract says; keeping openid
     // beside it, as Keycloak 26.6.2 did; adding another audience; or dropping it.
@@ -220,12 +227,15 @@ const fakeAuth = Effect.acquireRelease(
       grants: [],
       handOvers: [],
       networksRequests: [],
+      directoryRequests: [],
       revoked: [],
       secrets: [],
       accessTokens: new Map(),
       refreshScopes: [],
       received: [],
       settings: {
+        directory: (response) =>
+          json(response, 200, { schema: "lazurio.environment-directory.v1", environments: [] }),
         accessTokenSeconds: 300,
         scopedRefresh: "exact",
         rejectHandOvers: 0,
@@ -283,6 +293,7 @@ const fakeAuth = Effect.acquireRelease(
         DEVICE_ENTRY_SCOPE,
         NETWORK_DIRECTORY_SCOPE,
         NATIVE_CHAT_PAIRING_SCOPE,
+        directoryScope,
       ].filter((audience) => parts.includes(audience) || (extraAudience && audience === extra));
       const tokenSubject =
         subjectOverride ??
@@ -298,6 +309,13 @@ const fakeAuth = Effect.acquireRelease(
         ...(audiences.length === 0
           ? {}
           : { aud: audiences.length === 1 ? audiences[0] : audiences }),
+        ...(scope === directoryScope
+          ? {
+              iat: Math.floor(fake.settings.now() / 1000),
+              exp: Math.floor(fake.settings.now() / 1000) + 300,
+              ...fake.settings.directoryClaims,
+            }
+          : {}),
       });
       const refreshToken = next("refresh");
       fake.secrets.push(accessToken, refreshToken);
@@ -432,7 +450,12 @@ const fakeAuth = Effect.acquireRelease(
           );
           fake.settings.onRefresh();
           if (fake.settings.refreshGate !== undefined) await fake.settings.refreshGate;
-          return json(response, 200, answer);
+          if (fake.settings.refuseAfterGate) return json(response, 401, { error: "invalid_grant" });
+          return json(
+            response,
+            200,
+            requested === directoryScope ? { ...answer, ...fake.settings.directoryGrant } : answer,
+          );
         }
         return json(response, 400, { error: "unsupported_grant_type" });
       }
@@ -454,6 +477,24 @@ const fakeAuth = Effect.acquireRelease(
         }
         response.writeHead(200);
         return response.end();
+      }
+      if (path === "/lazurio-environment-directory/environments") {
+        const issued = fake.accessTokens.get(
+          (request.headers.authorization ?? "").replace(/^Bearer /u, ""),
+        );
+        fake.directoryRequests.push(
+          request.method === "GET" &&
+            request.headers.authorization?.startsWith("Bearer ") === true &&
+            request.headers.cookie === undefined &&
+            request.headers.origin === undefined &&
+            url.search === "" &&
+            request.headers["content-length"] === undefined &&
+            request.headers["transfer-encoding"] === undefined &&
+            issued?.scope === directoryScope &&
+            issued.audiences.length === 1 &&
+            issued.audiences[0] === directoryScope,
+        );
+        return fake.settings.directory(response);
       }
       if (path === "/lazurio-network-directory/networks") {
         const authorization = request.headers.authorization;
@@ -1842,6 +1883,320 @@ describe("AuthClient.signIn when the system's browser does not open", () => {
       }),
     ),
   );
+});
+
+describe("AuthClient.environmentDirectory", () => {
+  const scopes = [
+    DEVICE_ENTRY_SCOPE,
+    NETWORK_DIRECTORY_SCOPE,
+    NATIVE_CHAT_PAIRING_SCOPE,
+    directoryScope,
+  ];
+  const options = { scopes, nativeChatEnabled: true };
+  const empty = { schema: "lazurio.environment-directory.v1", environments: [] };
+
+  it.effect(
+    "requires explicit selection, the original grant and a verified session before refreshing",
+    () =>
+      withHarness(({ client, fake, opened }) =>
+        Effect.gen(function* () {
+          const first = yield* client();
+          assert.strictEqual((yield* first.environmentDirectory("absent")).status, "unauthorized");
+          yield* signInThroughBrowser(first, opened);
+          const old = Option.getOrThrow(yield* first.sessionId);
+          assert.strictEqual((yield* first.environmentDirectory(old)).status, "insufficient-scope");
+          assert.deepStrictEqual(fake.refreshScopes, []);
+          const current = yield* client(options);
+          yield* current.verifyAccount;
+          assert.strictEqual(
+            (yield* current.environmentDirectory(old)).status,
+            "insufficient-scope",
+          );
+          yield* signInThroughBrowser(current, opened);
+          const id = Option.getOrThrow(yield* current.sessionId);
+          const cold = yield* client(options);
+          assert.strictEqual((yield* cold.environmentDirectory(id)).status, "unauthorized");
+          const disabled = yield* client({ nativeChatEnabled: true });
+          yield* disabled.verifyAccount;
+          assert.strictEqual(
+            (yield* disabled.environmentDirectory(id)).status,
+            "insufficient-scope",
+          );
+          assert.deepStrictEqual(fake.refreshScopes, ["openid", "openid"]);
+          assert.lengthOf(fake.directoryRequests, 0);
+        }),
+      ),
+  );
+
+  it.effect(
+    "rotates once per purpose and restores all four scopes from the client's own record",
+    () =>
+      withHarness(({ client, fake, opened, logs }) =>
+        Effect.gen(function* () {
+          const first = yield* client(options);
+          yield* signInThroughBrowser(first, opened);
+          const id = Option.getOrThrow(yield* first.sessionId);
+          assert.strictEqual(fake.authorizations[0]?.scope, ["openid", ...scopes].join(" "));
+          fake.settings.directory = (response) =>
+            json(response, 200, {
+              ...empty,
+              personal: [
+                {
+                  record: "valid",
+                  environment: {
+                    id: "30000000-0000-4000-8000-000000000003",
+                    kind: "personal",
+                    baseHost: "sample.personal.lazurio.io",
+                    apps: ["t3code"],
+                    state: "active",
+                  },
+                },
+              ],
+            });
+          const narrow = (auth: AuthClientShape) =>
+            Effect.all(
+              [
+                auth.handOver(ENVIRONMENT_ORIGIN),
+                auth.networks,
+                auth.nativeChatPairingToken,
+                auth.environmentDirectory(id),
+              ],
+              { concurrency: "unbounded" },
+            );
+          const run = Effect.fn("run")(function* (auth: AuthClientShape) {
+            const before = fake.refreshScopes.length;
+            const result = yield* narrow(auth);
+            assert.deepStrictEqual(result[3], { status: "read", rows: ["display-only"] });
+            assert.sameMembers(fake.refreshScopes.slice(before), scopes);
+            assert.isTrue(Option.getOrUndefined(yield* auth.sessionId) === id);
+          });
+          yield* run(first);
+          const restored = yield* client(options);
+          assert.strictEqual((yield* restored.chatAccount).status, "unverified");
+          assert.isTrue(Option.isSome(yield* restored.verifyAccount));
+          assert.strictEqual(fake.refreshScopes.at(-1), "openid");
+          yield* run(restored);
+          assert.deepStrictEqual(fake.directoryRequests, [true, true]);
+          yield* restored.signOut;
+          assert.isTrue(
+            fake.revoked.length === 1 &&
+              fake.revoked[0] === fake.secrets.findLast((s) => s.startsWith("refresh-")),
+          );
+          assert.isFalse(
+            logs.some(
+              (line) =>
+                line.includes("sample.personal") ||
+                fake.secrets.some((value) => line.includes(value)),
+            ),
+          );
+        }),
+      ),
+  );
+
+  it.effect(
+    "distinguishes an empty read, bad data, refusals and transport failure without following or retrying",
+    () =>
+      withHarness(({ client, fake, opened }) =>
+        Effect.gen(function* () {
+          const auth = yield* client(options);
+          yield* signInThroughBrowser(auth, opened);
+          const id = Option.getOrThrow(yield* auth.sessionId);
+          const read = auth.environmentDirectory(id);
+          assert.deepStrictEqual(yield* read, { status: "read", rows: [] });
+          for (const [status, expected] of [
+            [400, "request-error"],
+            [401, "unauthorized"],
+            [403, "insufficient-scope"],
+            [404, "request-error"],
+            [503, "unavailable"],
+            [500, "unavailable"],
+          ] as const) {
+            fake.settings.directory = (response) => json(response, status, empty);
+            assert.strictEqual((yield* read).status, expected);
+          }
+          fake.settings.directory = (response) =>
+            json(response, 200, { ...empty, unexpected: true });
+          assert.strictEqual((yield* read).status, "malformed");
+          fake.settings.directory = (response) => {
+            response.end("{");
+          };
+          assert.strictEqual((yield* read).status, "malformed");
+          fake.settings.directory = (response) => {
+            response.writeHead(302, { location: fake.issuer + "/redirected" });
+            response.end();
+          };
+          const requests = fake.received.length;
+          assert.strictEqual((yield* read).status, "unavailable");
+          assert.strictEqual(fake.received.length - requests, 2);
+          fake.settings.directory = (response) => {
+            response.destroy();
+          };
+          assert.strictEqual((yield* read).status, "unavailable");
+          assert.strictEqual(fake.refreshScopes.length, 11);
+          assert.deepStrictEqual(fake.directoryRequests, Array(11).fill(true));
+        }),
+      ),
+  );
+
+  it.effect("rejects a missing or broadened response scope, JWT scope or audience before GET", () =>
+    withHarness(({ client, fake, opened }) =>
+      Effect.gen(function* () {
+        const auth = yield* client(options);
+        yield* signInThroughBrowser(auth, opened);
+        const read = auth.environmentDirectory(Option.getOrThrow(yield* auth.sessionId));
+        for (const scope of [
+          undefined,
+          "",
+          NETWORK_DIRECTORY_SCOPE,
+          "openid " + directoryScope,
+          directoryScope + " " + directoryScope,
+        ]) {
+          fake.settings.directoryGrant = { scope };
+          assert.strictEqual((yield* read).status, "insufficient-scope");
+          fake.settings.directoryGrant = {};
+          fake.settings.directoryClaims = { scope };
+          assert.strictEqual((yield* read).status, "insufficient-scope");
+        }
+        for (const aud of [
+          undefined,
+          [],
+          NETWORK_DIRECTORY_SCOPE,
+          [directoryScope, NETWORK_DIRECTORY_SCOPE],
+          [directoryScope, directoryScope],
+        ]) {
+          fake.settings.directoryClaims = { aud };
+          assert.strictEqual((yield* read).status, "insufficient-scope");
+        }
+        fake.settings.directoryClaims = {};
+        fake.settings.refresh = "invalid-scope";
+        assert.strictEqual((yield* read).status, "insufficient-scope");
+        fake.settings.refresh = "unavailable";
+        assert.strictEqual((yield* read).status, "unavailable");
+        assert.lengthOf(fake.directoryRequests, 0);
+        assert.strictEqual(yield* auth.state, "signedIn");
+      }),
+    ),
+  );
+
+  it.effect.each([
+    { iss: undefined },
+    { iss: "other" },
+    { sub: undefined },
+    { sub: "person-2" },
+    { sub: " person-1" },
+    { azp: undefined },
+    { azp: "other-client" },
+    { iat: undefined },
+    { iat: -301 },
+    { iat: 1 },
+    { exp: 0 },
+    { exp: undefined },
+  ])("rejects invalid access token identity or timing before using a rotation %#", (claims) =>
+    withHarness(({ client, fake, opened }) =>
+      Effect.gen(function* () {
+        const auth = yield* client(options);
+        yield* signInThroughBrowser(auth, opened);
+        const original = fake.secrets.findLast((value) => value.startsWith("refresh-"));
+        fake.settings.directoryClaims = claims;
+        const result = yield* auth.environmentDirectory(Option.getOrThrow(yield* auth.sessionId));
+        assert.strictEqual(result.status, "unavailable");
+        assert.lengthOf(fake.directoryRequests, 0);
+        yield* auth.signOut;
+        assert.isTrue(original !== undefined && fake.revoked[0] === original);
+      }),
+    ),
+  );
+
+  it.effect("never refreshes while sign-out is sealing the revocation", () =>
+    withHarness(({ client, opened }) =>
+      Effect.gen(function* () {
+        const sealing = yield* Deferred.make<void>();
+        const store = fakeKeystore();
+        const auth = yield* client({
+          ...options,
+          keystore: {
+            ...store,
+            seal: (text) => {
+              if (text.includes('"refreshTokens"')) Deferred.doneUnsafe(sealing, Effect.void);
+              return store.seal(text);
+            },
+          },
+        });
+        yield* signInThroughBrowser(auth, opened);
+        const id = Option.getOrThrow(yield* auth.sessionId);
+        const ending = yield* Effect.forkChild(auth.signOut);
+        yield* Deferred.await(sealing);
+        let attempted = false;
+        const result = yield* auth.environmentDirectory(id).pipe(
+          Effect.provideService(FetchHttpClient.Fetch, async () => {
+            attempted = true;
+            throw new Error("unexpected request during sign-out");
+          }),
+        );
+        yield* Fiber.join(ending);
+        assert.isFalse(attempted);
+        assert.strictEqual(result.status, "unauthorized");
+      }),
+    ),
+  );
+
+  for (const replacement of ["signed out", "another account", "same account"] as const) {
+    it.effect.each(["refresh", "refused refresh", "GET", "body"] as const)(
+      "discards a late %s and queued work after replacement: " + replacement,
+      (stage) =>
+        withHarness(({ client, fake, opened }) =>
+          Effect.gen(function* () {
+            const auth = yield* client(options);
+            yield* signInThroughBrowser(auth, opened);
+            const id = Option.getOrThrow(yield* auth.sessionId);
+            const read = auth.environmentDirectory(id);
+            const waiting = yield* Deferred.make<void>();
+            const release = Promise.withResolvers<void>();
+            const refreshing = stage === "refresh" || stage === "refused refresh";
+            if (refreshing) {
+              fake.settings.onRefresh = () => Deferred.doneUnsafe(waiting, Effect.void);
+              fake.settings.refreshGate = release.promise;
+              fake.settings.refuseAfterGate = stage === "refused refresh";
+            } else {
+              fake.settings.directory = async (response) => {
+                if (stage === "body") response.write("{");
+                Deferred.doneUnsafe(waiting, Effect.void);
+                await release.promise;
+                if (stage === "body") response.end(JSON.stringify(empty).slice(1));
+                else json(response, 200, empty);
+              };
+            }
+            const pending = yield* Effect.forkChild(read);
+            yield* Deferred.await(waiting);
+            const queued = refreshing
+              ? yield* Effect.forkChild(read, { startImmediately: true })
+              : undefined;
+            if (replacement === "signed out") yield* auth.signOut;
+            else {
+              if (replacement === "another account")
+                fake.settings.idTokenNames = { sub: "person-2" };
+              yield* signInThroughBrowser(auth, opened);
+            }
+            const next = Option.getOrUndefined(yield* auth.sessionId);
+            assert.isTrue(next !== id);
+            release.resolve();
+            assert.strictEqual((yield* Fiber.join(pending)).status, "unauthorized");
+            if (queued) assert.strictEqual((yield* Fiber.join(queued)).status, "unauthorized");
+            assert.strictEqual((yield* read).status, "unauthorized");
+            assert.deepStrictEqual(fake.refreshScopes, [directoryScope]);
+            assert.lengthOf(fake.directoryRequests, refreshing ? 0 : 1);
+            assert.isTrue(Option.getOrUndefined(yield* auth.sessionId) === next);
+            if (replacement === "signed out") assert.strictEqual(yield* auth.state, "signedOut");
+            else {
+              fake.settings.refuseAfterGate = false;
+              assert.isTrue(
+                next !== undefined && (yield* auth.environmentDirectory(next)).status === "read",
+              );
+            }
+          }),
+        ),
+    );
+  }
 });
 
 describe("AuthClient.networks", () => {

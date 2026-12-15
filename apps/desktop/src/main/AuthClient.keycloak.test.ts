@@ -12,7 +12,14 @@ import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
-import { AuthClient, CLIENT_ID, DEVICE_ENTRY_SCOPE, HandOverError, layer } from "./AuthClient.ts";
+import {
+  AuthClient,
+  CLIENT_ID,
+  DEVICE_ENTRY_SCOPE,
+  HandOverError,
+  layer,
+  NETWORK_DIRECTORY_SCOPE,
+} from "./AuthClient.ts";
 import type { Keystore } from "./NodeKeys.ts";
 
 // The sign-in of `lazurio-app` against a real Keycloak in a container, with the realm export in
@@ -123,15 +130,27 @@ const recordingFetch = (exchanges: Array<Exchange>): typeof globalThis.fetch => 
   return record;
 };
 
-const claimsOf = (jwt: string): Record<string, unknown> => {
-  const payload = (jwt.split(".")[1] ?? "").replaceAll("-", "+").replaceAll("_", "/");
-  return JSON.parse(
-    new TextDecoder().decode(Uint8Array.from(atob(payload), (c) => c.charCodeAt(0))),
-  );
-};
+// A failed parse must not put part of a token response or a JWT in the test report.
+const decodeTokens = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      access_token: Schema.String,
+      refresh_token: Schema.String,
+      scope: Schema.String,
+    }),
+  ),
+);
+const decodeClaims = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
+);
+const tokensOf = (body: string) =>
+  Option.getOrThrowWith(decodeTokens(body), () => new Error("invalid token response"));
 
-const audiencesOf = (claims: Record<string, unknown>): ReadonlyArray<unknown> =>
-  Array.isArray(claims.aud) ? claims.aud : [claims.aud];
+const claimsOf = (jwt: string) => {
+  const payload = (jwt.split(".")[1] ?? "").replaceAll("-", "+").replaceAll("_", "/");
+  const json = new TextDecoder().decode(Uint8Array.from(atob(payload), (c) => c.charCodeAt(0)));
+  return Option.getOrThrowWith(decodeClaims(json), () => new Error("invalid token claims"));
+};
 
 // A person's browser: Keycloak's login form, then the redirect back to the app's loopback address.
 const signInAtKeycloak = async (address: string) => {
@@ -149,7 +168,12 @@ const signInAtKeycloak = async (address: string) => {
   remember(login);
   const form = await login.text();
   const action = /action="([^"]*login-actions\/authenticate[^"]*)"/u.exec(form)?.[1];
-  if (action === undefined) throw new Error(`no login form (HTTP ${login.status})`);
+  if (action === undefined) {
+    // Never print the redirect: it can carry a code and state.
+    const redirect = URL.parse(login.headers.get("location") ?? "");
+    const reason = redirect?.searchParams.get("error") === "invalid_scope" ? ", invalid_scope" : "";
+    throw new Error(`no login form (HTTP ${login.status}${reason})`);
+  }
   // @effect-diagnostics-next-line globalFetch:off - The person's browser, outside the app.
   const submitted = await fetch(action.replaceAll("&amp;", "&"), {
     method: "POST",
@@ -159,9 +183,14 @@ const signInAtKeycloak = async (address: string) => {
   });
   const callback = submitted.headers.get("location");
   if (callback === null) throw new Error(`no redirect after the login (HTTP ${submitted.status})`);
+  assert.isTrue(
+    /^http:\/\/127\.0\.0\.1:\d+\/callback\/[\w-]+\?/u.test(callback),
+    "expected a loopback callback",
+  );
   // @effect-diagnostics-next-line globalFetch:off - The person's browser, outside the app.
   const page = await fetch(callback);
-  return { callback, status: page.status, text: await page.text() };
+  await page.text();
+  return page.status;
 };
 
 // A keystore that seals reversibly, enough for a session's file in a temporary directory.
@@ -173,7 +202,7 @@ const keystore: Keystore = {
 };
 
 describe.runIf(ENABLED)("AuthClient against Keycloak", () => {
-  it.live("signs in with PKCE, gets the device entry's audience and refreshes", () => {
+  it.live("signs in with both scopes, refreshes for device entry and signs out", () => {
     const exchanges: Array<Exchange> = [];
     return Effect.gen(function* () {
       const issuer = yield* keycloak;
@@ -194,26 +223,29 @@ describe.runIf(ENABLED)("AuthClient against Keycloak", () => {
 
       const signingIn = yield* Effect.forkChild(auth.signIn);
       const address = yield* Queue.take(opened);
-      assert.strictEqual(new URL(address).searchParams.get("code_challenge_method"), "S256");
-      const page = yield* Effect.promise(() => signInAtKeycloak(address));
+      const params = new URL(address).searchParams;
+      assert.strictEqual(params.get("code_challenge_method"), "S256");
+      const audiences = [DEVICE_ENTRY_SCOPE, NETWORK_DIRECTORY_SCOPE];
+      const scopes = ["openid", ...audiences];
+      assert.sameMembers(params.get("scope")?.split(" ") ?? [], scopes);
+      const status = yield* Effect.promise(() => signInAtKeycloak(address));
       yield* Fiber.join(signingIn);
-      assert.strictEqual(page.status, 200);
-      assert.match(page.callback, /^http:\/\/127\.0\.0\.1:\d+\/callback\/[\w-]+\?/u);
+      assert.strictEqual(status, 200);
       assert.strictEqual(yield* auth.state, "signedIn");
 
       const tokenCalls = () =>
         exchanges.filter((exchange) => exchange.url.endsWith("/protocol/openid-connect/token"));
       const [signedIn] = tokenCalls();
       assert.strictEqual(signedIn?.status, 200);
-      const tokens = JSON.parse(signedIn?.body ?? "{}");
+      const tokens = tokensOf(signedIn?.body ?? "");
       const access = claimsOf(tokens.access_token);
-      assert.include(audiencesOf(access), DEVICE_ENTRY_SCOPE);
+      assert.sameMembers(Array.isArray(access.aud) ? access.aud : [access.aud], audiences);
       assert.strictEqual(access.azp, CLIENT_ID);
-      assert.include(String(access.scope).split(" "), DEVICE_ENTRY_SCOPE);
-      assert.isString(access.sub);
+      assert.sameMembers(String(access.scope).split(" "), scopes);
+      assert.sameMembers(tokens.scope.split(" "), scopes);
+      assert.isTrue(typeof access.sub === "string", "missing subject");
       // A refresh token bound to the SSO session, not an offline one.
       assert.strictEqual(claimsOf(tokens.refresh_token).typ, "Refresh");
-      assert.notInclude(String(tokens.scope).split(" "), "offline_access");
 
       // Right before the hand-over the client refreshes with exactly scope=lazurio-device-entry
       // and sends a token with that scope and its one audience. Keycloak has no device-hand-over
@@ -225,11 +257,8 @@ describe.runIf(ENABLED)("AuthClient against Keycloak", () => {
         new URLSearchParams(refreshed?.requestBody).get("scope"),
         DEVICE_ENTRY_SCOPE,
       );
-      const renewed = JSON.parse(refreshed?.body ?? "{}");
+      const renewed = tokensOf(refreshed?.body ?? "");
       const scoped = claimsOf(renewed.access_token);
-      yield* Effect.logInfo(
-        `Keycloak answers to a refresh with scope=${DEVICE_ENTRY_SCOPE}: ${renewed.scope}`,
-      );
       // Auth's contract (check 2) takes exactly lazurio-device-entry, and the pinned 26.7.3 answers
       // exactly that, without openid (26.6.2 kept openid beside it:
       // https://github.com/HumanAndMachine-ai/Auth/issues/136).
@@ -239,10 +268,21 @@ describe.runIf(ENABLED)("AuthClient against Keycloak", () => {
       assert.strictEqual(scoped.azp, CLIENT_ID);
       assert.strictEqual(isHandOverError(error) ? error.reason : "", "unknown-environment");
       const handOver = exchanges.find((exchange) => exchange.url.endsWith("/device-hand-over"));
-      assert.strictEqual(handOver?.authorization, `Bearer ${renewed.access_token}`);
+      assert.isTrue(
+        handOver?.authorization === `Bearer ${renewed.access_token}`,
+        "wrong hand-over bearer",
+      );
 
       yield* auth.signOut;
       assert.strictEqual(yield* auth.state, "signedOut");
+      const revocation = exchanges.find((exchange) =>
+        exchange.url.endsWith("/protocol/openid-connect/revoke"),
+      );
+      assert.strictEqual(revocation?.status, 200);
+      assert.isTrue(
+        new URLSearchParams(revocation?.requestBody).get("token") === renewed.refresh_token,
+        "expected revocation of the refreshed session",
+      );
     }).pipe(
       Effect.provideService(FetchHttpClient.Fetch, recordingFetch(exchanges)),
       Effect.scoped,

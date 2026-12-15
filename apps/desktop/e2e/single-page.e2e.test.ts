@@ -133,12 +133,45 @@ afterAll(async () => {
   await new Promise<void>((resolve) => server?.close(() => resolve()));
 });
 
-const remotePages = () =>
-  app.evaluate(({ BaseWindow }) =>
-    (BaseWindow.getAllWindows()[0]?.contentView.children ?? [])
-      .filter((child): child is Electron.WebContentsView => "webContents" in child)
-      .filter((view) => !view.webContents.getURL().startsWith("lazurio-app:"))
-      .map((view) => ({ url: view.webContents.getURL(), visible: view.getVisible() })),
+const singleVisiblePage = { count: 1, visible: 1, empty: 0, atTarget: 1 };
+
+const remoteState = (target: string, initial = false) =>
+  app.evaluate(
+    async ({ BaseWindow }, expected) => {
+      const pages = () =>
+        (BaseWindow.getAllWindows()[0]?.contentView.children ?? [])
+          .filter((child): child is Electron.WebContentsView => "webContents" in child)
+          .filter((view) => !view.webContents.getURL().startsWith("lazurio-app:"));
+
+      // The topbar loads before the first remote navigation even starts. Observe the attached
+      // view in one main-process turn so a load cannot finish between the check and subscription.
+      if (expected.initial) {
+        const views = pages();
+        const contents = views.length === 1 ? views[0]?.webContents : undefined;
+        if (contents && (contents.getURL() === "" || contents.isLoading())) {
+          await new Promise<void>((resolve) => {
+            const done = () => {
+              contents.off("destroyed", done);
+              contents.off("did-stop-loading", done);
+              resolve();
+            };
+            contents.once("destroyed", done);
+            contents.once("did-stop-loading", done);
+          });
+          if (contents.isDestroyed()) throw new Error("initial remote view destroyed");
+        }
+      }
+
+      // Read the attached views again after navigation. Keep URLs out of assertion diffs.
+      const views = pages();
+      return {
+        count: views.length,
+        visible: views.filter((view) => view.getVisible()).length,
+        empty: views.filter((view) => view.webContents.getURL() === "").length,
+        atTarget: views.filter((view) => view.webContents.getURL() === expected.target).length,
+      };
+    },
+    { target, initial },
   );
 
 const blankWebContentsCount = () =>
@@ -151,12 +184,7 @@ const blankWebContentsCount = () =>
   );
 
 const waitForUrl = async (target: string) => {
-  await expect
-    .poll(async () => {
-      const pages = await remotePages();
-      return pages.length === 1 && pages[0]?.visible === true ? pages[0].url : "";
-    })
-    .toBe(target);
+  await expect.poll(() => remoteState(target)).toEqual(singleVisiblePage);
 };
 
 const downloadFrom = async (linkId: string): Promise<string> => {
@@ -172,13 +200,13 @@ const downloadFrom = async (linkId: string): Promise<string> => {
   }, linkId);
   await expect.poll(() => output.join("").slice(before).includes("download ended")).toBe(true);
   const tail = output.join("").slice(before);
-  return /outcome[:=]\s*['"]?completed['"]?/u.test(tail) ? "completed" : tail;
+  return /outcome[:=]\s*['"]?completed['"]?/u.test(tail) ? "completed" : "not completed";
 };
 
 describe("Lazurio App single-page remote view", () => {
   it("opens module apps from target=_blank in the same view with session and Back/Forward history", async () => {
-    await waitForUrl(LAUNCHPAD);
     const strip = await localPage(app, "view=unified-topbar");
+    assert.deepStrictEqual(await remoteState(LAUNCHPAD, true), singleVisiblePage);
     assert.strictEqual(await strip.locator("[data-tab]").count(), 0);
     assert.strictEqual(await strip.locator('[data-action="tab-new"]').count(), 0);
 
@@ -225,7 +253,10 @@ describe("Lazurio App single-page remote view", () => {
       await view?.webContents.executeJavaScript(`document.getElementById("staging").click()`, true);
     });
     await waitForUrl(STAGING);
-    assert.include(requests, `notes.env.example.lazurio.io/ ${COOKIE}`);
+    assert.isTrue(
+      requests.includes(`notes.env.example.lazurio.io/ ${COOKIE}`),
+      "missing session cookie",
+    );
 
     await strip.locator('[data-action="tab-back"]').click();
     await waitForUrl(LAUNCHPAD);
@@ -243,7 +274,7 @@ describe("Lazurio App single-page remote view", () => {
     await expect
       .poll(() => output.join("").slice(before).includes("system-browser https://example.com/"))
       .toBe(true);
-    assert.deepStrictEqual(await remotePages(), [{ url: LAUNCHPAD, visible: true }]);
+    assert.deepStrictEqual(await remoteState(LAUNCHPAD), singleVisiblePage);
   });
 
   it("handles Launchpad's window.open(about:blank) + location.href for Lazurio, foreign URLs, and closed blanks", async () => {
@@ -265,7 +296,10 @@ describe("Lazurio App single-page remote view", () => {
     );
     assert.strictEqual(openedStaging, "opened");
     await waitForUrl(STAGING);
-    assert.include(requests, `notes.env.example.lazurio.io/ ${COOKIE}`);
+    assert.isTrue(
+      requests.includes(`notes.env.example.lazurio.io/ ${COOKIE}`),
+      "missing session cookie",
+    );
     await expect.poll(blankWebContentsCount).toBe(0);
     await strip.locator('[data-action="tab-back"]').click();
     await waitForUrl(LAUNCHPAD);
@@ -286,7 +320,7 @@ describe("Lazurio App single-page remote view", () => {
       )
       .toBe(true);
     await expect.poll(blankWebContentsCount).toBe(0);
-    assert.deepStrictEqual(await remotePages(), [{ url: LAUNCHPAD, visible: true }]);
+    assert.deepStrictEqual(await remoteState(LAUNCHPAD), singleVisiblePage);
     const browserMentions =
       output
         .join("")
@@ -298,7 +332,7 @@ describe("Lazurio App single-page remote view", () => {
     const closedBlank = await runOnLaunchpad("window.openBlankAndClose()");
     assert.strictEqual(closedBlank, "closed");
     await expect.poll(blankWebContentsCount).toBe(0);
-    assert.deepStrictEqual(await remotePages(), [{ url: LAUNCHPAD, visible: true }]);
+    assert.deepStrictEqual(await remoteState(LAUNCHPAD), singleVisiblePage);
   });
 
   it("lets a page of Lazurio write to the clipboard only after a click in it, never read it", async () => {
@@ -422,7 +456,7 @@ describe("Lazurio App single-page remote view", () => {
       NodeFS.readFileSync(NodePath.join(downloads, "same.md"), "utf8"),
       "# same.md\n",
     );
-    assert.deepStrictEqual(await remotePages(), [{ url: LAUNCHPAD, visible: true }]);
+    assert.deepStrictEqual(await remoteState(LAUNCHPAD), singleVisiblePage);
 
     const size = await app.evaluate(({ BaseWindow }) => {
       const window = BaseWindow.getAllWindows()[0];

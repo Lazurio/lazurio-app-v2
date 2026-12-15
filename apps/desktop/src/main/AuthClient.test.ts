@@ -1893,6 +1893,7 @@ describe("AuthClient.environmentDirectory", () => {
     directoryScope,
   ];
   const options = { scopes, nativeChatEnabled: true };
+  const lastRotation = (fake: FakeAuth) => fake.secrets.findLast((s) => s.startsWith("refresh-"));
   const empty = { schema: "lazurio.environment-directory.v1", environments: [] };
 
   it.effect(
@@ -1978,10 +1979,7 @@ describe("AuthClient.environmentDirectory", () => {
           yield* run(restored);
           assert.deepStrictEqual(fake.directoryRequests, [true, true]);
           yield* restored.signOut;
-          assert.isTrue(
-            fake.revoked.length === 1 &&
-              fake.revoked[0] === fake.secrets.findLast((s) => s.startsWith("refresh-")),
-          );
+          assert.isTrue(fake.revoked.length === 1 && fake.revoked[0] === lastRotation(fake));
           assert.isFalse(
             logs.some(
               (line) =>
@@ -2086,23 +2084,163 @@ describe("AuthClient.environmentDirectory", () => {
     { sub: " person-1" },
     { azp: undefined },
     { azp: "other-client" },
+  ])("ends only the affected session on untrusted directory identity %#", (claims) =>
+    withHarness(({ client, fake, opened, sessionPath }) =>
+      Effect.gen(function* () {
+        const auth = yield* client(options);
+        yield* signInThroughBrowser(auth, opened);
+        fake.settings.directoryClaims = claims;
+        const read = yield* auth.environmentDirectory(Option.getOrThrow(yield* auth.sessionId));
+        assert.lengthOf(fake.directoryRequests, 0);
+        const requests = fake.grants.length;
+        const next = yield* Effect.result(auth.networks);
+        assert.strictEqual(fake.grants.length, requests, "attempted another refresh");
+        assert.isTrue(Result.isFailure(next) && isSignedOut(next.failure));
+        assert.strictEqual(read.status, "unauthorized");
+        assert.strictEqual((yield* auth.chatAccount).status, "signed-out");
+        assert.isFalse(yield* (yield* FileSystem.FileSystem).exists(sessionPath));
+        yield* auth.revokeLeftOver;
+        assert.isTrue(fake.revoked.length === 1 && fake.revoked[0] === lastRotation(fake));
+      }),
+    ),
+  );
+
+  it.effect.each([
     { iat: undefined },
-    { iat: -301 },
-    { iat: 1 },
-    { exp: 0 },
+    { iat: 699 },
+    { iat: 1001 },
+    { exp: 1000 },
+    { exp: 999 },
+    { iat: 1000, exp: 1301 },
+    { iat: 999, exp: 1300 },
+    { iat: 700, exp: 1001 },
+    { iat: 999.5, exp: 1200 },
+    { exp: 1200.5 },
+    { iat: "1000" },
+    { exp: "1300" },
+    { iat: null },
+    { exp: null },
+    { exp: Number.MAX_SAFE_INTEGER + 1 },
     { exp: undefined },
-  ])("rejects invalid access token identity or timing before using a rotation %#", (claims) =>
+  ])("rejects directory timing but retains the verified owner's rotation %#", (claims) =>
+    withHarness(({ client, fake, opened }) =>
+      Effect.gen(function* () {
+        yield* TestClock.adjust(Duration.seconds(1000));
+        const auth = yield* client(options);
+        yield* signInThroughBrowser(auth, opened);
+        const id = Option.getOrThrow(yield* auth.sessionId);
+        fake.settings.directoryClaims = claims;
+        const read = yield* auth.environmentDirectory(id);
+        assert.lengthOf(fake.directoryRequests, 0);
+        assert.strictEqual(read.status, "unavailable");
+        assert.isTrue(Result.isSuccess(yield* Effect.result(auth.networks)));
+        assert.strictEqual((yield* auth.chatAccount).status, "verified");
+        assert.isTrue(Option.getOrUndefined(yield* auth.sessionId) === id);
+        assert.deepStrictEqual(fake.refreshScopes, [directoryScope, NETWORK_DIRECTORY_SCOPE]);
+      }),
+    ),
+  );
+
+  it.effect("accepts a 300-second directory lifetime through its last valid second", () =>
+    withHarness(({ client, fake, opened }) =>
+      Effect.gen(function* () {
+        yield* TestClock.adjust(Duration.seconds(1000));
+        const auth = yield* client(options);
+        yield* signInThroughBrowser(auth, opened);
+        fake.settings.directoryClaims = { iat: 701, exp: 1001 };
+        const read = yield* auth.environmentDirectory(Option.getOrThrow(yield* auth.sessionId));
+        assert.deepStrictEqual(read, { status: "read", rows: [] });
+        assert.deepStrictEqual(fake.directoryRequests, [true]);
+        assert.isTrue(Result.isSuccess(yield* Effect.result(auth.networks)));
+      }),
+    ),
+  );
+
+  it.effect.each([
+    { access_token: "malformed" },
+    { access_token: undefined },
+    { token_type: "unknown" },
+  ])("keeps an untrusted rotation only for revocation across failure and restart %#", (grant) =>
+    withHarness(({ client, fake, opened, sessionPath, logs }) =>
+      Effect.gen(function* () {
+        const auth = yield* client(options);
+        yield* signInThroughBrowser(auth, opened);
+        fake.settings.directoryGrant = grant;
+        fake.settings.revokeStatus = 503;
+        yield* auth.environmentDirectory(Option.getOrThrow(yield* auth.sessionId));
+        assert.lengthOf(fake.directoryRequests, 0);
+        yield* auth.revokeLeftOver;
+        const fs = yield* FileSystem.FileSystem;
+        assert.isTrue(yield* fs.exists(revocationsOf(sessionPath)));
+        const restarted = yield* client(options);
+        assert.strictEqual(yield* restarted.state, "signedOut");
+        assert.isTrue(Option.isNone(yield* restarted.account));
+        assert.lengthOf(fake.revoked, 0);
+        fake.settings.revokeStatus = 200;
+        yield* restarted.revokeLeftOver;
+        assert.isTrue(fake.revoked.length === 1 && fake.revoked[0] === lastRotation(fake));
+        assert.isFalse(yield* fs.exists(revocationsOf(sessionPath)));
+        assert.isFalse(logs.some((line) => fake.secrets.some((value) => line.includes(value))));
+      }),
+    ),
+  );
+
+  it.effect.each(["identity", "time"] as const)(
+    "settles the rotation before a waiting refresh after bad %s",
+    (fault) =>
+      withHarness(({ client, fake, opened }) =>
+        Effect.gen(function* () {
+          const auth = yield* client(options);
+          yield* signInThroughBrowser(auth, opened);
+          const waiting = yield* Deferred.make<void>();
+          const release = Promise.withResolvers<void>();
+          fake.settings.directoryClaims = fault === "identity" ? { iss: "other" } : { exp: 301 };
+          fake.settings.onRefresh = () => Deferred.doneUnsafe(waiting, Effect.void);
+          fake.settings.refreshGate = release.promise;
+          const read = yield* Effect.forkChild(
+            auth.environmentDirectory(Option.getOrThrow(yield* auth.sessionId)),
+          );
+          yield* Deferred.await(waiting);
+          const next = yield* Effect.forkChild(Effect.result(auth.networks), {
+            startImmediately: true,
+          });
+          release.resolve();
+          yield* Fiber.join(read);
+          const result = yield* Fiber.join(next);
+          assert.lengthOf(fake.directoryRequests, 0);
+          if (fault === "identity") {
+            assert.isTrue(Result.isFailure(result) && isSignedOut(result.failure));
+            assert.lengthOf(fake.grants, 2);
+          } else {
+            assert.isTrue(Result.isSuccess(result));
+            assert.deepStrictEqual(fake.refreshScopes, [directoryScope, NETWORK_DIRECTORY_SCOPE]);
+          }
+        }),
+      ),
+  );
+
+  it.effect("does not revoke the new sign-in if a late invalid answer repeats its credential", () =>
     withHarness(({ client, fake, opened }) =>
       Effect.gen(function* () {
         const auth = yield* client(options);
         yield* signInThroughBrowser(auth, opened);
-        const original = fake.secrets.findLast((value) => value.startsWith("refresh-"));
-        fake.settings.directoryClaims = claims;
-        const result = yield* auth.environmentDirectory(Option.getOrThrow(yield* auth.sessionId));
-        assert.strictEqual(result.status, "unavailable");
+        const waiting = yield* Deferred.make<void>();
+        const release = Promise.withResolvers<void>();
+        fake.settings.directoryClaims = { azp: "other" };
+        fake.settings.onRefresh = () => Deferred.doneUnsafe(waiting, Effect.void);
+        fake.settings.refreshGate = release.promise;
+        const pending = yield* Effect.forkChild(
+          auth.environmentDirectory(Option.getOrThrow(yield* auth.sessionId)),
+        );
+        yield* Deferred.await(waiting);
+        yield* signInThroughBrowser(auth, opened);
+        fake.settings.directoryGrant = { refresh_token: lastRotation(fake) };
+        release.resolve();
+        assert.strictEqual((yield* Fiber.join(pending)).status, "unauthorized");
+        yield* auth.revokeLeftOver;
+        assert.lengthOf(fake.revoked, 0);
         assert.lengthOf(fake.directoryRequests, 0);
-        yield* auth.signOut;
-        assert.isTrue(original !== undefined && fake.revoked[0] === original);
+        assert.isTrue(Result.isSuccess(yield* Effect.result(auth.networks)));
       }),
     ),
   );
@@ -2140,8 +2278,9 @@ describe("AuthClient.environmentDirectory", () => {
     ),
   );
 
+  const stages = ["refresh", "refused refresh", "wrong owner", "expired", "GET", "body"] as const;
   for (const replacement of ["signed out", "another account", "same account"] as const) {
-    it.effect.each(["refresh", "refused refresh", "GET", "body"] as const)(
+    it.effect.each(stages)(
       "discards a late %s and queued work after replacement: " + replacement,
       (stage) =>
         withHarness(({ client, fake, opened }) =>
@@ -2152,7 +2291,9 @@ describe("AuthClient.environmentDirectory", () => {
             const read = auth.environmentDirectory(id);
             const waiting = yield* Deferred.make<void>();
             const release = Promise.withResolvers<void>();
-            const refreshing = stage === "refresh" || stage === "refused refresh";
+            const refreshing = stage !== "GET" && stage !== "body";
+            if (stage === "wrong owner") fake.settings.directoryClaims = { sub: "other" };
+            if (stage === "expired") fake.settings.directoryClaims = { exp: 0 };
             if (refreshing) {
               fake.settings.onRefresh = () => Deferred.doneUnsafe(waiting, Effect.void);
               fake.settings.refreshGate = release.promise;
@@ -2166,8 +2307,10 @@ describe("AuthClient.environmentDirectory", () => {
                 else json(response, 200, empty);
               };
             }
+            const original = lastRotation(fake);
             const pending = yield* Effect.forkChild(read);
             yield* Deferred.await(waiting);
+            const rotated = lastRotation(fake);
             const queued = refreshing
               ? yield* Effect.forkChild(read, { startImmediately: true })
               : undefined;
@@ -2186,12 +2329,24 @@ describe("AuthClient.environmentDirectory", () => {
             assert.deepStrictEqual(fake.refreshScopes, [directoryScope]);
             assert.lengthOf(fake.directoryRequests, refreshing ? 0 : 1);
             assert.isTrue(Option.getOrUndefined(yield* auth.sessionId) === next);
+            if (refreshing && stage !== "refused refresh") {
+              yield* auth.revokeLeftOver;
+              assert.lengthOf(fake.revoked, replacement === "signed out" ? 2 : 1);
+              assert.isTrue(
+                original !== undefined &&
+                  fake.revoked.includes(original) === (replacement === "signed out"),
+              );
+              assert.isTrue(rotated !== undefined && fake.revoked.includes(rotated));
+              fake.settings.directoryClaims = {};
+            }
             if (replacement === "signed out") assert.strictEqual(yield* auth.state, "signedOut");
             else {
               fake.settings.refuseAfterGate = false;
               assert.isTrue(
                 next !== undefined && (yield* auth.environmentDirectory(next)).status === "read",
               );
+              assert.lengthOf(fake.directoryRequests, refreshing ? 1 : 2);
+              assert.isTrue(Result.isSuccess(yield* Effect.result(auth.networks)));
             }
           }),
         ),

@@ -349,6 +349,8 @@ const TokenResponse = Schema.Struct({
 });
 type TokenResponse = typeof TokenResponse.Type;
 const decodeTokenResponse = Schema.decodeUnknownOption(TokenResponse);
+// Only for disposing of a rotation when the rest of the response cannot be trusted.
+const decodeRotation = Schema.decodeUnknownOption(Schema.Struct({ refresh_token: Schema.String }));
 const decodeTokenError = Schema.decodeUnknownOption(Schema.Struct({ error: Schema.String }));
 
 const IdTokenClaims = Schema.Struct({
@@ -933,40 +935,52 @@ export const layer = (options: AuthClientOptions) =>
           return yield* new SignedOutError();
         }
         if (response.status !== 200) return yield* unreachable(response.status);
-        const tokens = decodeTokenResponse(yield* jsonOf(response));
-        if (Option.isNone(tokens) || tokens.value.token_type.toLowerCase() !== "bearer") {
-          return yield* unreachable(200);
-        }
-        const claims = decodeAccessTokenClaims(
-          Result.getOrElse(
-            Base64Url.decodeString(tokens.value.access_token.split(".")[1] ?? ""),
-            () => "",
+        const directory = scope === ENVIRONMENT_DIRECTORY_SCOPE;
+        const body = yield* jsonOf(response);
+        const tokens = Option.filter(
+          decodeTokenResponse(body),
+          (token) => token.token_type.toLowerCase() === "bearer",
+        );
+        if (!directory && Option.isNone(tokens)) return yield* unreachable(200);
+        const claims = Option.flatMap(tokens, (token) =>
+          decodeAccessTokenClaims(
+            Result.getOrElse(
+              Base64Url.decodeString(token.access_token.split(".")[1] ?? ""),
+              () => "",
+            ),
           ),
         );
-        // A directory refresh must not install a rotation from a different owner.
-        // Auth still verifies the bearer at the resource.
-        if (scope === ENVIRONMENT_DIRECTORY_SCOPE) {
-          const now = Math.floor((yield* Clock.currentTimeMillis) / 1000);
-          if (Option.isNone(claims)) return yield* unreachable(200);
-          const { iss, sub, azp, iat, exp } = claims.value;
-          if (
-            iss !== issuer ||
-            sub !== current.subject ||
-            azp !== CLIENT_ID ||
-            typeof iat !== "number" ||
-            iat > now ||
-            now - iat > 300 ||
-            typeof exp !== "number" ||
-            exp <= now
-          )
-            return yield* unreachable(200);
-        }
-        const rotated = tokens.value.refresh_token;
-        // A sign-out while the refresh waited wins: its rotated token is revoked too.
+        const owner = Option.getOrUndefined(claims);
+        const rotated = Option.isSome(tokens)
+          ? tokens.value.refresh_token
+          : Option.getOrUndefined(decodeRotation(body))?.refresh_token;
+        // A successful refresh may have spent the old credential even when its
+        // access token is unusable. Settle the rotation before rejecting the read.
         const stillSignedIn = yield* files.withPermits(1)(
           Effect.gen(function* () {
             if (!stillCurrent()) {
-              if (rotated !== undefined) yield* leaveToRevoke(rotated);
+              // Never revoke the replacement's own credential on a late answer.
+              if (
+                rotated !== undefined &&
+                (!directory ||
+                  Option.isNone(session) ||
+                  rotated !== Redacted.value(session.value.refreshToken))
+              ) {
+                yield* leaveToRevoke(rotated);
+              }
+              return false;
+            }
+            if (
+              directory &&
+              (owner?.iss !== issuer || owner.sub !== current.subject || owner.azp !== CLIENT_ID)
+            ) {
+              // No trusted owner. The returned credential is only for the existing
+              // revocation queue. Its HTTP work runs outside both locks.
+              yield* Effect.uninterruptible(
+                leaveToRevoke(rotated ?? Redacted.value(current.refreshToken)).pipe(
+                  Effect.andThen(endSession),
+                ),
+              );
               return false;
             }
             if (rotated !== undefined && Option.isSome(session)) {
@@ -977,7 +991,26 @@ export const layer = (options: AuthClientOptions) =>
             return true;
           }),
         );
-        if (!stillSignedIn) return yield* new SignedOutError();
+        if (!stillSignedIn || Option.isNone(tokens)) return yield* new SignedOutError();
+        if (directory) {
+          // Auth bounds both age and lifetime. A bad time bars this GET, but
+          // does not invalidate a rotation from the same verified owner.
+          const now = Math.floor((yield* Clock.currentTimeMillis) / 1000);
+          const iat = owner?.iat;
+          const exp = owner?.exp;
+          if (
+            typeof iat !== "number" ||
+            !Number.isSafeInteger(iat) ||
+            iat > now ||
+            now - iat > 300 ||
+            typeof exp !== "number" ||
+            !Number.isSafeInteger(exp) ||
+            exp <= now ||
+            exp <= iat ||
+            exp - iat > 300
+          )
+            return yield* unreachable(200);
+        }
         const audience = Option.map(claims, ({ aud }) =>
           aud === undefined ? [] : typeof aud === "string" ? [aud] : aud,
         );

@@ -144,12 +144,7 @@ export const personalChatCandidate = ({
     network?.source !== "organization" ||
     network.tailnet !== tailnet ||
     network.controlUrl !== `https://headscale.${tailnet}.lazurio.io` ||
-    !network.domains ||
-    addressRefusalOf({
-      tailnet,
-      controlUrl: network.controlUrl,
-      domains: network.domains.map((domain) => domain.suffix),
-    }) !== undefined
+    !network.domains
   )
     return "unconfirmed-route";
 
@@ -162,15 +157,18 @@ export const personalChatCandidate = ({
   )
     return "no-membership";
 
-  // The issuer supplies one distinct zone per Organization. Personal
-  // suffixes are additional and cannot make up for an incomplete list.
-  const zones = domains
-    .filter((domain) => domain.source === "organization")
-    .map((domain) => domain.suffix);
+  // The selected network has one zone per Organization and at most two
+  // additional personal suffixes. Check the entire list before selecting a route.
+  const zones = domains.filter((domain) => domain.source === "organization").length;
+  const suffixes = domains.map((domain) => domain.suffix);
   if (
-    zones.length !== memberships.length ||
-    zones.some((zone) => !singleLabelZone.test(zone)) ||
-    new Set(zones).size !== zones.length
+    domains.length > 10 ||
+    zones !== memberships.length ||
+    domains.length - zones > 2 ||
+    domains.some((domain) => domain.source === "other") ||
+    suffixes.some((suffix) => !singleLabelZone.test(suffix)) ||
+    new Set(suffixes).size !== suffixes.length ||
+    addressRefusalOf({ tailnet, controlUrl: network.controlUrl, domains: suffixes }) !== undefined
   )
     return "unconfirmed-route";
 

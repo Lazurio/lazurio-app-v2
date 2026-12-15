@@ -7,10 +7,9 @@ const current = { session: Symbol(), attempt: Symbol() };
 const member = { source: "membership", id: "10000000-0000-4000-8000-000000000001" } as const;
 const second = { ...member, id: "20000000-0000-4000-8000-000000000002" };
 
-const fixture = (label: string, id: string, organizationId: string) => {
+const fixture = (label: string, id: string, organizationId: string, tailnet = `test-${label}`) => {
   const baseHost = `zz-fixture-${label}.lazurio.io`;
   const origin = `https://t3code.${baseHost}`;
-  const tailnet = `test-${label}`;
   const controlUrl = `https://headscale.${tailnet}.lazurio.io`;
   const row = {
     record: "valid",
@@ -345,28 +344,58 @@ describe("personal Chat candidate", () => {
     assert.strictEqual(personalChatCandidate(state), reason);
   });
 
-  it("counts only Organization zones up to eight, independently of personal suffixes", () => {
-    const onShared = (count: number) => {
+  it.each([
+    [1, 2, candidate],
+    [8, 2, candidate],
+    [9, 2, "no-membership"],
+    [8, 3, "unconfirmed-route"],
+    [1, 3, "unconfirmed-route"],
+    [1, 10, "unconfirmed-route"],
+  ] as const)(
+    "checks the bounds on X alone (Organizations %i, personal suffixes %i)",
+    (count, personalCount, expected) => {
       const memberships = Array.from({ length: count }, (_, i) => ({
         ...member,
         id: `60000000-0000-4000-8000-00000000000${i}`,
       }));
       const zones = memberships.map((_, i) => ({ ...zone, suffix: `test-zone-${i}.lazurio.io` }));
-      const domains = [...zones, route, y.route];
-      return check({
+      const extras = Array.from({ length: personalCount - 1 }, (_, i) =>
+        fixture(`extra-${i}`, `70000000-0000-4000-8000-00000000000${i}`, member.id, row.tailnet),
+      );
+      const domains = [...zones, route, ...extras.map((extra) => extra.route)];
+      const state = both(
+        { ...network, memberships, domains },
+        {
+          ...running,
+          domains: domains.map((domain) => domain.suffix),
+        },
+      );
+      const read = {
+        ...state,
         directory: {
-          ...input.directory,
+          ...state.directory,
           value: {
             environments: [],
-            personal: [row, { ...y.row, tailnet: row.tailnet }],
+            personal: [row, y.row, ...extras.map((extra) => extra.row)],
           },
         },
-        networks: { ...input.networks, value: [{ ...network, memberships, domains }] },
-        running: [{ ...running, domains: domains.map((domain) => domain.suffix) }],
-      });
-    };
-    assert.strictEqual(onShared(8), candidate);
-    assert.strictEqual(onShared(9), "no-membership");
+      };
+      assert.strictEqual(personalChatCandidate({ ...read, target: y.target }), candidate);
+      assert.strictEqual(personalChatCandidate(read), expected);
+    },
+  );
+
+  it("rejects duplicate or unattributed suffixes on X even when the requested route is unique", () => {
+    const extra = fixture("extra", "70000000-0000-4000-8000-000000000000", member.id).route;
+    for (const domains of [
+      [zone, route, extra, extra],
+      [zone, route, { ...extra, suffix: zone.suffix }],
+      [zone, route, { source: "other", suffix: extra.suffix }],
+    ] as const) {
+      const state = both({ ...network, domains });
+      assert.strictEqual(personalChatCandidate({ ...state, target: y.target }), candidate);
+      assert.strictEqual(personalChatCandidate(state), "unconfirmed-route");
+    }
   });
 
   it.each([

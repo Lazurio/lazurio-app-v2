@@ -5,6 +5,7 @@ import {
   HelperMessageSchema,
   type HelperMessage,
 } from "@lazurio/app-contracts/helper/v1";
+import * as HostProcess from "@lazurio/app-shared/HostProcess";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -99,8 +100,15 @@ export const forwardOutput = (
 
 const connect = Effect.fn("Helpers.connect")(function* (binary: HelperBinary) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const platform = yield* HostProcess.Platform;
   const child = yield* spawner.spawn(
-    ChildProcess.make(binary.path, [...(binary.args ?? [])], { stdin: "pipe", stderr: "pipe" }),
+    ChildProcess.make(binary.path, [...(binary.args ?? [])], {
+      stdin: "pipe",
+      stderr: "pipe",
+      // Scope cleanup uses the command options, independently of the explicit kill below.
+      // Give a POSIX helper group the same grace after SIGTERM. Windows uses taskkill /T /F.
+      ...(platform === "win32" ? {} : { forceKillAfter: STOP_WITHIN }),
+    }),
   );
   // The helper's own lines go out through the main process's stderr, which the log file copies
   // (LogFile.teeProcessOutput): an app started from the Dock or the Start menu has no terminal.

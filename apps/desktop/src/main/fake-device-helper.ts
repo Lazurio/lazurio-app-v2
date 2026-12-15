@@ -19,6 +19,17 @@ import {
 } from "@lazurio/app-contracts/helper/v1";
 
 const afterShutdown = process.argv[2] ?? "stop";
+// Only the scope-close test uses this peer. Record receipt separately from the parent's writes.
+const trace = afterShutdown === "resist" ? process.argv[3] : undefined;
+if (trace !== undefined) {
+  process.on("SIGTERM", () => NodeFS.appendFileSync(trace, "term\n"));
+  // A broken parent must not strand this process. Reaching the guard fails the trace assertion.
+  // @effect-diagnostics-next-line globalTimers:off - Independent fixture cleanup, never a success path.
+  setTimeout(() => {
+    NodeFS.appendFileSync(trace, "guard\n");
+    process.exit(1);
+  }, 10_000);
+}
 const servesV3 = afterShutdown === "v3";
 const outcomes = (process.env["LAZURIO_FAKE_DEVICE_OUTCOMES"] ?? "")
   .split(",")
@@ -191,6 +202,10 @@ for await (const message of decodeFrames(AppMessageSchema, process.stdin)) {
       setInterval(() => {}, 1000);
     }
   } else if (message.kind.case === "shutdown") {
+    if (trace !== undefined) {
+      NodeFS.appendFileSync(trace, "shutdown\n");
+      continue;
+    }
     stopped();
     break;
   } else if (v3(message.requestId, message.kind)) {
@@ -199,3 +214,4 @@ for await (const message of decodeFrames(AppMessageSchema, process.stdin)) {
     process.exit(1);
   }
 }
+if (trace !== undefined) NodeFS.appendFileSync(trace, "eof\n");

@@ -301,13 +301,15 @@ const focusedReturnField = async (page: Page) => {
 const journey = async (app: ElectronApplication, output: SignInOutput, elsewhere: boolean) => {
   const lang = elsewhere ? "en" : "cs";
 
-  const openedChat = await app.evaluateHandle(({ app, session, webContents }) => {
-    const chat = session.fromPartition("persist:lazurio-chat");
+  const openedChat = await app.evaluateHandle(({ app, webContents }) => {
+    // Observe both shared and per-account partitions without opening either in the test.
+    const isChat = (wc: Electron.WebContents) =>
+      /[/\\]lazurio-chat(?:-account-v1-[0-9a-f]+)?$/u.test(wc.session.storagePath ?? "");
     const opened = {
-      count: webContents.getAllWebContents().filter((wc) => wc.session === chat).length,
+      count: webContents.getAllWebContents().filter(isChat).length,
     };
     app.on("web-contents-created", (_event, wc) => {
-      if (wc.session === chat) opened.count++;
+      if (isChat(wc)) opened.count++;
     });
     return opened;
   });

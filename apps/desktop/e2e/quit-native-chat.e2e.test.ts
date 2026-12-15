@@ -11,16 +11,31 @@ import * as NodePath from "node:path";
 import { afterEach, assert, describe, it } from "@effect/vitest";
 import { _electron, type ElectronApplication } from "playwright-core";
 
+import { closeOrTell, reportAndStop, withinStage } from "./quit-state.ts";
 import { removeUserData, temporaryUserData } from "./user-data.ts";
 
-let app: ElectronApplication | undefined;
+let child: ReturnType<ElectronApplication["process"]> | undefined;
 let userData: string | undefined;
+// The stage the test is at, and what it saw there: a failure names it (#73). No address, path or
+// data of the person: only flags, counts, the quit's step names and fixed process roles.
+let stage = "";
+let seen: Record<string, boolean | number> = {};
+const output: Array<string> = [];
+let closeReported = false;
 
-afterEach(async () => {
-  await app?.close();
-  app = undefined;
+afterEach((context) => {
+  if (context.task.result?.state === "fail") {
+    const details = `quit-native-chat stopped at: ${stage}\nseen: ${JSON.stringify(seen)}`;
+    if (closeReported) process.stderr.write(`${details}\n`);
+    else reportAndStop(details, { child, userData, output });
+  }
+  child = undefined;
   if (userData !== undefined) removeUserData(userData);
   userData = undefined;
+  stage = "";
+  seen = {};
+  output.length = 0;
+  closeReported = false;
 });
 
 const launch = () => {
@@ -30,6 +45,7 @@ const launch = () => {
   return _electron.launch({
     args: [NodePath.resolve(import.meta.dirname, ".."), "--show-native-chat"],
     chromiumSandbox: process.env["LAZURIO_APP_E2E_OS_SANDBOX"] === "true",
+    timeout: 10_000,
     env: {
       ...env,
       LAZURIO_APP_E2E: "true",
@@ -59,39 +75,81 @@ const launch = () => {
 
 describe("a quit with Native Chat and Agent Desktop's window open", () => {
   it("ends as one quit: its windows close without starting a second, held one", async () => {
-    const running = await launch();
-    app = running;
-    const output: Array<string> = [];
-    running.process().stdout?.on("data", (chunk: Buffer) => output.push(chunk.toString("utf8")));
+    // Stage bounds sum to 55 s inside Vitest's 60 s test limit without extending it (#73).
+    stage = "launching the app";
+    const running = await launch().catch((error: unknown) => {
+      if (error instanceof Error && error.name === "TimeoutError") {
+        throw new Error("quit-native-chat: launching the app did not end within 10000 ms");
+      }
+      throw new Error("quit-native-chat: launching the app failed");
+    });
+    child = running.process();
+    child.stdout?.on("data", (chunk: Buffer) => output.push(chunk.toString("utf8")));
     // The unified window is up with Native Chat's view in it: its top bar and Chat's page loaded.
-    for (;;) {
+    stage = "waiting for the top bar and Chat's page";
+    await withinStage("quit-native-chat", stage, 15_000, async () => {
       const open = await running.evaluate(({ session, webContents }) => {
         const chat = session.fromPartition("persist:lazurio-chat");
         const loaded = webContents.getAllWebContents().filter((each) => !each.isLoading());
-        return (
-          loaded.some((each) => each.getURL().includes("view=unified-topbar")) &&
-          loaded.some((each) => each.session === chat && each.getURL() !== "")
-        );
+        return {
+          pages: webContents.getAllWebContents().length,
+          topbar: loaded.some((each) => each.getURL().includes("view=unified-topbar")),
+          chat: loaded.some((each) => each.session === chat && each.getURL() !== ""),
+        };
       });
-      if (open) break;
-    }
-    // Agent Desktop's window from the View menu: the window that closes last while the program ends.
-    await running.evaluate(({ Menu }) => {
-      const items = Menu.getApplicationMenu()?.items.flatMap((item) => item.submenu?.items ?? []);
-      items?.find((item) => item.label === "Agent Desktop…")?.click();
+      seen = open;
+      return open.topbar && open.chat ? true : undefined;
     });
-    for (;;) {
-      const count = await running.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows().length);
-      if (count >= 2) break;
-    }
-    const process = running.process();
-    await running.close();
-    app = undefined;
+    // Agent Desktop's window from the View menu: the window that closes last while the program ends.
+    // A menu without the item fails here, not as a wait for a window that never comes.
+    stage = "opening Agent Desktop from the menu";
+    const menu = await withinStage("quit-native-chat", stage, 5_000, () =>
+      running.evaluate(({ Menu }) => {
+        const applicationMenu = Menu.getApplicationMenu();
+        const items = applicationMenu?.items.flatMap((item) => item.submenu?.items ?? []) ?? [];
+        const item = items.find((each) => each.label === "Agent Desktop…");
+        const state = {
+          hasMenu: applicationMenu !== null,
+          menuItems: items.length,
+          agentDesktopFound: item !== undefined,
+          agentDesktopEnabled: item?.enabled ?? false,
+          agentDesktopVisible: item?.visible ?? false,
+        };
+        if (state.agentDesktopFound && state.agentDesktopEnabled && state.agentDesktopVisible) {
+          item?.click();
+        }
+        return state;
+      }),
+    );
+    seen = { ...seen, ...menu };
+    assert.isTrue(
+      menu.agentDesktopFound && menu.agentDesktopEnabled && menu.agentDesktopVisible,
+      "quit-native-chat: opening Agent Desktop from the menu: the menu has an enabled Agent Desktop… item",
+    );
+    stage = "waiting for Agent Desktop's window";
+    await withinStage("quit-native-chat", stage, 5_000, async () => {
+      const windows = await running.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows().length);
+      seen = { ...seen, windows };
+      return windows >= 2 ? true : undefined;
+    });
+    // A close that does not end says so and the quit's steps, and fails by name.
+    stage = "closing the app";
+    await closeOrTell(running, {
+      name: `quit-native-chat (${stage})`,
+      child,
+      userData,
+      output,
+      within: 20_000,
+      onReported: () => {
+        closeReported = true;
+      },
+    });
+    stage = "checking the quit's outcome";
     // The app ended by itself, not by a crash after its own end began.
-    assert.strictEqual(process.exitCode, 0);
+    assert.strictEqual(child.exitCode, 0);
     // The quit went through the program's own end, and nothing quit a second time meanwhile.
     const restarts = NodePath.join(userData ?? "", "e2e-restarts");
     assert.include(NodeFS.readFileSync(restarts, "utf8"), "ends before-quit");
-    assert.notInclude(output.join(""), "lazurio-app-e2e quit-held");
+    assert.isFalse(output.join("").includes("lazurio-app-e2e quit-held"), "a second quit was held");
   });
 });

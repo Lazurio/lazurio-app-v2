@@ -5,14 +5,26 @@ import * as NodeFS from "node:fs";
 // @effect-diagnostics-next-line nodeBuiltinImport:off - The test's data folder on disk.
 import * as NodePath from "node:path";
 
-import { assert, describe, it } from "@effect/vitest";
+import { afterEach, assert, describe, it, vi } from "@effect/vitest";
 
-import { processTree, quitOutput, quitSteps, quitStepsMark } from "./quit-state.ts";
+import {
+  closeOrTell,
+  processTree,
+  quitOutput,
+  quitSteps,
+  quitStepsMark,
+  withinStage,
+} from "./quit-state.ts";
 import { removeUserData, temporaryUserData } from "./user-data.ts";
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
 
 describe("the quit's steps in e2e diagnostics", () => {
   it("reports helper roles and a held quit without paths or sign-in output", () => {
-    const tree = processTree(
+    const { tree, descendants } = processTree(
       80,
       [
         "  83 81 S 00:01 /Users/fixture/Private Child",
@@ -28,6 +40,7 @@ describe("the quit's steps in e2e diagnostics", () => {
       "81 80 S 00:02 lazurio-tailnet",
       "82 80 S 00:02 lazurio-device",
     ]);
+    assert.deepStrictEqual(descendants, [83, 81, 82]);
     const browser = "lazurio-app-e2e system-browser https://example.invalid/?code=fixture\n";
     assert.strictEqual(quitOutput([browser]), "");
     assert.strictEqual(
@@ -59,4 +72,123 @@ describe("the quit's steps in e2e diagnostics", () => {
       removeUserData(userData);
     }
   });
+
+  it("fails a stalled stage with its own label whether its check hangs or never settles", async () => {
+    vi.useFakeTimers();
+    const stalledAsk = withinStage(
+      "quit-native-chat",
+      "waiting for the top bar and Chat's page",
+      5_000,
+      () => new Promise<boolean | undefined>(() => undefined),
+    );
+    const stalledOutcome = stalledAsk.then(
+      () => "resolved",
+      (error: unknown) => (error instanceof Error ? error.message : String(error)),
+    );
+    await vi.advanceTimersByTimeAsync(5_000);
+    assert.strictEqual(
+      await stalledOutcome,
+      "quit-native-chat: waiting for the top bar and Chat's page did not end within 5000 ms",
+    );
+
+    let checks = 0;
+    const unsettled = withinStage(
+      "quit-native-chat",
+      "waiting for Agent Desktop's window",
+      1_000,
+      async () => {
+        checks += 1;
+        vi.advanceTimersByTime(500);
+        return undefined;
+      },
+    );
+    const unsettledOutcome = unsettled.then(
+      () => "resolved",
+      (error: unknown) => (error instanceof Error ? error.message : String(error)),
+    );
+    assert.strictEqual(
+      await unsettledOutcome,
+      "quit-native-chat: waiting for Agent Desktop's window did not end within 1000 ms",
+    );
+    assert.isAtLeast(checks, 2);
+
+    const ready = await withinStage("quit-native-chat", "opening Agent Desktop", 1_000, async () =>
+      checks > 0 ? "clicked" : undefined,
+    );
+    assert.strictEqual(ready, "clicked");
+  });
+
+  it("does not mark a close as reported if writing the report fails", async () => {
+    const onReported = vi.fn();
+    vi.spyOn(process.stderr, "write").mockImplementation(() => {
+      throw new Error("could not write report");
+    });
+    const result = await closeOrTell(
+      {
+        close: async () => {
+          throw new Error("rejected");
+        },
+      },
+      { name: "test", child: undefined, userData: undefined, output: [], onReported },
+    ).then(
+      () => "success",
+      (error: unknown) => (error instanceof Error ? error.message : "unknown failure"),
+    );
+    assert.strictEqual(result, "could not write report");
+    assert.strictEqual(onReported.mock.calls.length, 0);
+  });
+
+  it.each(["rejected", "timed out", "closed"])(
+    "reports a close exactly once on failure, after writing safe diagnostics (%s)",
+    async (outcome) => {
+      vi.useFakeTimers();
+      const writes: string[] = [];
+      vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
+        writes.push(String(chunk));
+        return true;
+      });
+      const reports: number[] = [];
+      const close = vi.fn(async () => {
+        if (outcome === "rejected") throw new Error("private-fixture");
+        if (outcome === "timed out") await new Promise<void>(() => undefined);
+      });
+      const result = closeOrTell(
+        { close },
+        {
+          name: "quit-native-chat (closing the app)",
+          child: undefined,
+          userData: undefined,
+          output: [
+            "lazurio-app-e2e system-browser private-fixture\n",
+            "lazurio-app-e2e quit-",
+            "held\n",
+          ],
+          within: 20_000,
+          onReported: () => reports.push(writes.length),
+        },
+      ).then(
+        () => "success",
+        (error: unknown) => (error instanceof Error ? error.message : "unknown failure"),
+      );
+      await vi.advanceTimersByTimeAsync(20_000);
+      const message = await result;
+      assert.strictEqual(close.mock.calls.length, 1);
+      assert.strictEqual(vi.getTimerCount(), 0);
+      if (outcome === "closed") {
+        assert.strictEqual(message, "success");
+        assert.strictEqual(writes.length, 0);
+        assert.strictEqual(reports.length, 0);
+        return;
+      }
+      const reason = outcome === "rejected" ? "failed" : "did not end within 20000 ms";
+      assert.isFalse(message.includes("private-fixture"));
+      assert.strictEqual(message, `quit-native-chat (closing the app): app.close() ${reason}`);
+      assert.deepStrictEqual(reports, [1]);
+      const report = writes.join("");
+      assert.isFalse(report.includes("private-fixture"));
+      assert.strictEqual(report.split("its processes:").length, 2);
+      assert.isTrue(report.includes("quit steps:"));
+      assert.isTrue(report.includes("stdout observed quit-held"));
+    },
+  );
 });

@@ -15,7 +15,7 @@ type AppProcess = ReturnType<ElectronApplication["process"]>;
 
 // ps can include a user's home directory even in the executable name. Emit only the numeric
 // process relationships, state, elapsed time and fixed roles. Never request command arguments.
-export const processTree = (pid: number | undefined, listing: string): string => {
+export const processTree = (pid: number | undefined, listing: string) => {
   const rows = listing.split("\n").flatMap((line) => {
     const match = /^\s*(\d+)\s+(\d+)\s+([A-Za-z+<>-]+)\s+([\d:-]+)\s+(.+)$/u.exec(line);
     if (match === null) return [];
@@ -29,7 +29,7 @@ export const processTree = (pid: number | undefined, listing: string): string =>
           : "child";
     return [{ id, parent, line: `${id} ${parent} ${state} ${elapsed} ${role}` }];
   });
-  const family = new Set([String(pid)]);
+  const family = new Set(pid === undefined ? [] : [String(pid)]);
   for (let grew = true; grew;) {
     grew = false;
     for (const { id, parent } of rows) {
@@ -39,21 +39,49 @@ export const processTree = (pid: number | undefined, listing: string): string =>
       }
     }
   }
-  return rows
-    .filter(({ id }) => id !== undefined && family.has(id))
-    .map(({ line }) => line)
-    .join("\n");
+  const members = rows.filter(({ id }) => id !== undefined && family.has(id));
+  return {
+    tree: members.map(({ line }) => line).join("\n"),
+    descendants: members.map(({ id }) => Number(id)).filter((id) => id !== pid && id > 0),
+  };
 };
 
-const processState = (child: AppProcess | undefined): string => {
-  const listed = NodeChildProcess.spawnSync("ps", ["-eo", "pid,ppid,stat,etime,comm"], {
-    encoding: "utf8",
+const snapshot = (child: AppProcess | undefined) => {
+  const running = child?.exitCode === null && child.signalCode === null;
+  const listed = running
+    ? NodeChildProcess.spawnSync("ps", ["-eo", "pid,ppid,stat,etime,comm"], { encoding: "utf8" })
+    : undefined;
+  return processTree(child?.pid, listed?.stdout ?? "");
+};
+
+// Runs a test stage up to `ms` of the test's 60 s limit; past it, whether the check stays false or
+// hangs, the stage fails by name.
+export const withinStage = async <A>(
+  name: string,
+  stage: string,
+  ms: number,
+  ask: () => Promise<A | undefined>,
+): Promise<A> => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let late = false;
+  const timedOut = () => new Error(`${name}: ${stage} did not end within ${ms} ms`);
+  const deadline = new Promise<never>((_resolve, reject) => {
+    // @effect-diagnostics-next-line globalTimers:off - A deadline for plain-promise test stages.
+    timer = setTimeout(() => {
+      late = true;
+      reject(timedOut());
+    }, ms);
   });
-  const tree = processTree(child?.pid, listed.stdout ?? "");
-  return [
-    `app process ${child?.pid}: exitCode ${child?.exitCode}, signal ${child?.signalCode}`,
-    `its processes:\n${tree || "(none, or not listed)"}`,
-  ].join("\n");
+  void deadline.catch(() => undefined);
+  try {
+    for (;;) {
+      const answer = await Promise.race([ask(), deadline]);
+      if (answer !== undefined) return answer;
+      if (late) throw timedOut();
+    }
+  } finally {
+    clearTimeout(timer);
+  }
 };
 
 const restartsFile = (userData: string | undefined) =>
@@ -89,38 +117,70 @@ export const quitReport = (
   userData: string | undefined,
   output: ReadonlyArray<string>,
   since = 0,
+  { tree } = snapshot(child),
 ): string =>
-  `${processState(child)}\nquit steps:\n${quitSteps(userData, since)}${quitOutput(output)}`;
+  [
+    `app process ${child?.pid}: exitCode ${child?.exitCode}, signal ${child?.signalCode}`,
+    `its processes:\n${tree || "(none, or not listed)"}`,
+    `quit steps:\n${quitSteps(userData, since)}${quitOutput(output)}`,
+  ].join("\n");
 
-// Closes the app as app.close() does; a close still running after `within` prints where the quit
-// stopped, sends SIGKILL to the app's process and fails.
+interface QuitDetails {
+  readonly child: AppProcess | undefined;
+  readonly userData: string | undefined;
+  readonly output: ReadonlyArray<string>;
+  // The steps file's end before this launch, when its data had a launch before.
+  readonly since?: number;
+  readonly onReported?: () => void;
+}
+
+// Take one snapshot before stopping the app. Once the parent exits its helpers can be reparented.
+export const reportAndStop = (message: string, options: QuitDetails): void => {
+  const { child, userData, output, since } = options;
+  const family = snapshot(child);
+  try {
+    process.stderr.write(`${message}\n${quitReport(child, userData, output, since, family)}`);
+    options.onReported?.();
+  } finally {
+    if (child?.exitCode === null && child.signalCode === null) {
+      child.kill("SIGKILL");
+      for (const pid of family.descendants) {
+        if (pid === process.pid) continue;
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {
+          // Already exited with its parent.
+        }
+      }
+    }
+  }
+};
+
+// Report both a rejected close and a deadline before teardown. Playwright errors can include URLs.
 export const closeOrTell = async (
-  app: ElectronApplication,
-  options: {
-    readonly name: string;
-    readonly child: AppProcess | undefined;
-    readonly userData: string | undefined;
-    readonly output: ReadonlyArray<string>;
-    readonly within?: number;
-    // The steps file's end before this launch (quitStepsMark), when its data had a launch before.
-    readonly since?: number;
-  },
+  app: Pick<ElectronApplication, "close">,
+  options: QuitDetails & { readonly name: string; readonly within?: number },
 ): Promise<void> => {
   const within = options.within ?? 45_000;
   let timer: ReturnType<typeof setTimeout> | undefined;
   // The timer ends with the race, also when the close fails.
-  const closed = await Promise.race([
-    app.close().then(() => true),
-    new Promise<false>((resolve) => {
-      // @effect-diagnostics-next-line globalTimers:off - Playwright's close, a plain promise, is bounded.
-      timer = setTimeout(() => resolve(false), within);
-    }),
-  ]).finally(() => clearTimeout(timer));
-  if (closed) return;
-  process.stderr.write(
-    `${options.name}: app.close() did not end within ${within} ms\n` +
-      quitReport(options.child, options.userData, options.output, options.since),
-  );
-  options.child?.kill("SIGKILL");
-  throw new Error(`${options.name}: app.close() did not end within ${within} ms`);
+  let reason: string;
+  try {
+    const closed = await Promise.race([
+      app.close().then(() => true),
+      new Promise<false>((resolve) => {
+        // @effect-diagnostics-next-line globalTimers:off - Playwright's close, a plain promise, is bounded.
+        timer = setTimeout(() => resolve(false), within);
+      }),
+    ]);
+    if (closed) return;
+    reason = `did not end within ${within} ms`;
+  } catch {
+    reason = "failed";
+  } finally {
+    clearTimeout(timer);
+  }
+  const message = `${options.name}: app.close() ${reason}`;
+  reportAndStop(message, options);
+  throw new Error(message);
 };

@@ -10,6 +10,8 @@ import * as NodeHttps from "node:https";
 import * as NodePath from "node:path";
 
 import { afterAll, afterEach, assert, beforeAll, beforeEach, describe, it } from "@effect/vitest";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import { _electron, type ElectronApplication, type Page } from "playwright-core";
 
 import { selfSigned } from "./certificate.ts";
@@ -329,23 +331,67 @@ const waitForCoverPage = async (problem: string): Promise<Page> => {
   throw new Error("no cover page");
 };
 
-// The step a test is at: a failure, such as a timeout, names it with the views, the requests the
-// test's server saw (no query) and the app's last lines, which carry no token, so a failure in CI
-// says which wait did not end.
+// Keep only the last decision in this step. Never echo stdout, cover URLs or errors.
+const decodeRefusal = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      frame: Schema.Literals(["main", "sub"]),
+      step: Schema.Literals(["Navigate", "Redirect", "WindowOpen"]),
+      view: Schema.Literals(["Local", "Lazurio", "unknown"]),
+      underWay: Schema.Literals(["Local", "Lazurio", "none"]),
+      destination: Schema.Literals(["Local", "Lazurio", "Blocked", "SystemBrowser", "unchecked"]),
+      reason: Schema.Literals([
+        "parse-type",
+        "parse-range",
+        "parse-error",
+        "parse-other",
+        "local-host",
+        "scheme",
+        "credentials",
+        "provider",
+        "external",
+        "unregistered",
+        "window-policy",
+        "view-mismatch",
+      ]),
+    }),
+  ),
+);
+
+const lastRefusal = (since: number) => {
+  const marker = "navigation refused ";
+  const text = output.join("");
+  const index = text.lastIndexOf(marker);
+  if (index < since) return "none";
+  const start = index + marker.length;
+  const line = text.slice(start, start + 256).split(/\r?\n/u)[0];
+  return Option.match(decodeRefusal(line), {
+    onNone: () => "unreadable",
+    onSome: (report) => JSON.stringify(report),
+  });
+};
+
+// Exact length and order, without printing a request or its expected address on failure.
+const assertRequestsSince = (from: number, expected: ReadonlyArray<string>) => {
+  assert.strictEqual(requests.length - from, expected.length);
+  for (const [index, entry] of expected.entries()) {
+    assert.isTrue(requests[from + index] === entry, `Unexpected request at position ${index + 1}`);
+  }
+};
+
 let step = "";
+let since = 0;
 beforeEach(() => {
   step = "not named";
+  since = mark();
 });
 afterEach(async (context) => {
   if (context.task.result?.state !== "fail") return;
   const views = await readViews().then(
-    (read) => `remote ${read.remoteVisible}, cover ${read.coverVisible} ${read.coverUrl}`,
-    (error: unknown) => `not read: ${String(error)}`,
+    (read) => `remote ${read.remoteVisible}, cover ${read.coverVisible}`,
+    () => "unavailable",
   );
-  const last = output.join("").split("\n").slice(-60).join("\n");
-  process.stderr.write(
-    `sign-in stopped at: ${step}\nviews: ${views}\nrequests: ${requests.slice(-12).join(", ")}\n${last}\n`,
-  );
+  process.stderr.write(`sign-in stopped at ${step}, ${views}, refusal ${lastRefusal(since)}\n`);
 });
 
 describe("Lazurio App GEN4 sign-in", () => {
@@ -535,15 +581,15 @@ describe("Lazurio App GEN4 sign-in", () => {
     const covered = await waitForCover("sign-in-callback-refused");
     assert.isFalse(covered.remoteVisible);
     assert.isTrue(covered.coverVisible);
-    assert.include(covered.coverUrl, "problem=sign-in-callback-refused");
+    assert.isTrue(covered.coverUrl.includes("problem=sign-in-callback-refused"));
 
     step = "waiting for the cover's page of the refused callback";
     const cover = await waitForCoverPage("sign-in-callback-refused");
     await cover.locator('main[data-problem="sign-in-callback-refused"]').waitFor();
     const text = await cover.locator("main").innerText();
-    assert.match(text, /Sign-in did not finish|Přihlášení se nedokončilo/u);
-    assert.include(text, "403");
-    assert.deepStrictEqual(requests.slice(requestsBeforeSubmit), [
+    assert.isTrue(/Sign-in did not finish|Přihlášení se nedokončilo/u.test(text));
+    assert.isTrue(text.includes("403"));
+    assertRequestsSince(requestsBeforeSubmit, [
       "POST github.com/session",
       "GET github.com/login/oauth/authorize",
       "GET auth.lazurio.ai/realms/workspace/broker/github/endpoint",
@@ -553,13 +599,14 @@ describe("Lazurio App GEN4 sign-in", () => {
     // Clicking Try again reloads the target Environment (not the expired /oauth2/callback) and finishes sign-in.
     const requestsBeforeRetry = requests.length;
     step = "clicking Try again";
+    since = mark();
     await cover.locator('[data-action="page-retry"]').click();
     step = "waiting for the Launchpad after Try again";
     const shown = await remoteShows(LAUNCHPAD);
     const afterRetry = await readViews();
     assert.isTrue(afterRetry.remoteVisible);
     assert.isFalse(afterRetry.coverVisible);
-    assert.deepStrictEqual(requests.slice(requestsBeforeRetry), [
+    assertRequestsSince(requestsBeforeRetry, [
       "GET launchpad.e2e.lazurio.io/",
       "GET env.e2e.lazurio.io/oauth2/start",
       "GET auth.lazurio.ai/realms/workspace/protocol/openid-connect/auth",
@@ -570,8 +617,8 @@ describe("Lazurio App GEN4 sign-in", () => {
       "GET launchpad.e2e.lazurio.io/",
     ]);
     const signInOutput = output.join("").slice(beforeSignIn);
-    assert.notInclude(signInOutput, "lazurio-app-e2e refused");
-    assert.notInclude(signInOutput, "navigation refused");
+    assert.isFalse(signInOutput.includes("lazurio-app-e2e refused"));
+    assert.isFalse(signInOutput.includes("navigation refused"));
     // The finished sign-in left no page of GitHub in the view's history.
     assert.strictEqual(shown.history, 1);
   });

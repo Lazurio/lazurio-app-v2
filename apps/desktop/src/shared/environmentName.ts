@@ -23,10 +23,14 @@ export interface EnvironmentName {
   readonly organization: string | null;
 }
 
-export const environmentName = (origin: string): EnvironmentName => {
+// Use the advertised app's own origin for the fallback label.
+export const environmentName = (
+  origin: string,
+  app: "launchpad" | "t3code" = "launchpad",
+): EnvironmentName => {
   const host = URL.parse(origin)?.hostname ?? origin;
   const labels = host.split(".");
-  if (labels[0] !== "launchpad" || !host.endsWith(".lazurio.io")) {
+  if (labels[0] !== app || !host.endsWith(".lazurio.io")) {
     return { name: host, organization: null };
   }
   const inner = labels.slice(1, -2);

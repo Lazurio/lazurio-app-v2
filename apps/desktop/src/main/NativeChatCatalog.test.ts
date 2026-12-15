@@ -214,6 +214,54 @@ describe("NativeChatCatalog", () => {
     assert.isFalse(catalog.knowsLaunchpad("https://launchpad.team-01.example.lazurio.io"));
   });
 
+  it("keeps Chat without constructing or trusting an unlisted Launchpad, even for saved names", () => {
+    const chatOnly = { ...TEAM, apps: ["t3code"] };
+    const unlisted = "https://launchpad.team-01.example.lazurio.io";
+    const savedReads: string[] = [];
+    const catalog = makeCatalog([PERSONAL, chatOnly], (origin) => {
+      savedReads.push(origin);
+      return { name: "Saved", organization: "Saved Organization" };
+    });
+    assert.deepStrictEqual(savedReads, ["https://launchpad.david.personal.lazurio.io"]);
+    assert.deepStrictEqual(Option.getOrThrow(chatTargetOf(chatOnly)), {
+      environmentId: TEAM.id,
+      kind: "team",
+      access: "own",
+      chatOrigin: "https://t3code.team-01.example.lazurio.io",
+    });
+    assert.deepStrictEqual(Option.getOrThrow(catalog.resolveTarget(TEAM.id)), {
+      environmentId: TEAM.id,
+      chatOrigin: "https://t3code.team-01.example.lazurio.io",
+    });
+    assert.isTrue(Option.isNone(catalog.launchpadOf(TEAM.id)));
+    assert.isFalse(catalog.knowsLaunchpad(unlisted));
+    let changes = 0;
+    const stop = catalog.onNamesChanged(() => {
+      changes += 1;
+    });
+    catalog.updateNames(unlisted, { name: "Visited", organization: "Other" });
+    stop();
+    assert.strictEqual(changes, 0);
+    assert.deepStrictEqual(catalog.labelOf(TEAM.id), { name: "Team 01" });
+    assert.deepStrictEqual(catalog.listAvailable().at(1), {
+      environmentId: TEAM.id,
+      name: "Team 01",
+    });
+  });
+
+  it.each([{ apps: ["launchpad"] }, { apps: ["buddy"] }, { apps: [] }])(
+    "keeps records without Chat outside this catalog ($apps)",
+    ({ apps }) => {
+      const catalog = makeCatalog([{ ...TEAM, apps }], () =>
+        assert.fail("unexpected saved names read"),
+      );
+      assert.deepStrictEqual(catalog.listAvailable(), []);
+      assert.isTrue(Option.isNone(catalog.resolveTarget(TEAM.id)));
+      assert.isTrue(Option.isNone(catalog.launchpadOf(TEAM.id)));
+      assert.isFalse(catalog.knowsLaunchpad("https://launchpad.team-01.example.lazurio.io"));
+    },
+  );
+
   it("names a listed Environment from its Launchpad, and a visited Launchpad adds none", () => {
     const catalog = makeCatalog([TEAM], (origin) =>
       origin === "https://launchpad.team-01.example.lazurio.io"

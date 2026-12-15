@@ -68,6 +68,30 @@
           }
         }
       ]
+    },
+    {
+      "name": "lazurio-network-directory",
+      "description": "The networks a person may join and their Organizations there, read by Lazurio App",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "true",
+        "display.on.consent.screen": "false"
+      },
+      "protocolMappers": [
+        {
+          "name": "audience lazurio-network-directory",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.custom.audience": "lazurio-network-directory",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "userinfo.token.claim": "false",
+            "introspection.token.claim": "true"
+          }
+        }
+      ]
     }
   ],
   "clients": [
@@ -92,7 +116,7 @@
         "post.logout.redirect.uris": ""
       },
       "defaultClientScopes": ["basic"],
-      "optionalClientScopes": ["lazurio-device-entry"]
+      "optionalClientScopes": ["lazurio-device-entry", "lazurio-network-directory"]
     }
   ],
   "users": [

@@ -36,6 +36,9 @@ const parse = (version: string): Option.Option<Version> => {
   return Option.none();
 };
 
+// Locked installations cannot use the development-build fallback in isOffered.
+export const hasReleaseVersionShape = (version: string): boolean => Option.isSome(parse(version));
+
 // The channel a build starts on: the channel of its own version.
 export const channelOfVersion = (version: string): UpdateChannel =>
   NIGHTLY.test(version) ? "nightly" : "latest";

@@ -10,9 +10,12 @@ import type * as Electron from "electron";
 import { REMOTE_PARTITION } from "./UnifiedWindow.ts";
 import {
   authorizeChatSender,
-  CHAT_PARTITION,
+  CHAT_ACCOUNT_PARTITION_PREFIX,
+  chatPartitionFor,
   chatViewOptions,
   hardenChatSession,
+  isValidChatAccountPartition,
+  LEGACY_SHARED_CHAT_PARTITION,
   NativeChatIpcRefused,
   NativeChatPartitionError,
   type ChatIpcFrame,
@@ -81,13 +84,46 @@ const makeFakeSession = (storagePath: string | null = null) => {
   return { session, recorded };
 };
 
-describe("NativeChatView partition and session isolation", () => {
-  it("uses a dedicated CHAT_PARTITION explicitly distinct from REMOTE_PARTITION with full sandbox isolation", () => {
-    assert.strictEqual(CHAT_PARTITION, "persist:lazurio-chat");
-    assert.notStrictEqual(CHAT_PARTITION, REMOTE_PARTITION);
+const ACCOUNT_A = { issuer: "https://auth-a.lazurio.io/realms/workspace", subject: "user-1" };
+const ACCOUNT_B = { issuer: "https://auth-a.lazurio.io/realms/workspace", subject: "user-2" };
+const ACCOUNT_A_OTHER_ISSUER = {
+  issuer: "https://auth-b.lazurio.io/realms/workspace",
+  subject: "user-1",
+};
 
-    const options = chatViewOptions("/app/dist-electron/chat-preload.cjs");
-    assert.strictEqual(options.webPreferences?.partition, CHAT_PARTITION);
+describe("NativeChatView partition and session isolation", () => {
+  it("derives distinct per-account partitions from exact untrimmed (issuer, sub), rejects legacy/empty partitions, and keeps full sandbox isolation", () => {
+    const partitionA = chatPartitionFor(ACCOUNT_A);
+    const partitionB = chatPartitionFor(ACCOUNT_B);
+    const partitionOtherIssuer = chatPartitionFor(ACCOUNT_A_OTHER_ISSUER);
+
+    assert.isTrue(partitionA.startsWith(CHAT_ACCOUNT_PARTITION_PREFIX));
+    assert.isTrue(isValidChatAccountPartition(partitionA));
+    assert.notStrictEqual(partitionA, REMOTE_PARTITION);
+    assert.notStrictEqual(partitionA, LEGACY_SHARED_CHAT_PARTITION);
+    assert.notStrictEqual(partitionA, partitionB);
+    // Changing ONLY issuer with the exact same `sub` must select a different partition.
+    assert.notStrictEqual(partitionA, partitionOtherIssuer);
+
+    // OIDC Core §14 / §12.2: exact string comparison without trimming ("abc" vs "abc ").
+    const plainSub = chatPartitionFor({ issuer: ACCOUNT_A.issuer, subject: "abc" });
+    const paddedSub = chatPartitionFor({ issuer: ACCOUNT_A.issuer, subject: "abc " });
+    const paddedIssuer = chatPartitionFor({ issuer: `${ACCOUNT_A.issuer} `, subject: "abc" });
+    assert.notStrictEqual(plainSub, paddedSub);
+    assert.notStrictEqual(plainSub, paddedIssuer);
+
+    // Empty or whitespace-only issuer/sub is rejected.
+    for (const invalid of [
+      { issuer: "", subject: "abc" },
+      { issuer: "   ", subject: "abc" },
+      { issuer: ACCOUNT_A.issuer, subject: "" },
+      { issuer: ACCOUNT_A.issuer, subject: "   " },
+    ]) {
+      assert.throws(() => chatPartitionFor(invalid), /invalid-partition/u);
+    }
+
+    const options = chatViewOptions("/app/dist-electron/chat-preload.cjs", partitionA);
+    assert.strictEqual(options.webPreferences?.partition, partitionA);
     assert.strictEqual(options.webPreferences?.sandbox, true);
     assert.strictEqual(options.webPreferences?.contextIsolation, true);
     assert.strictEqual(options.webPreferences?.nodeIntegration, false);
@@ -96,29 +132,49 @@ describe("NativeChatView partition and session isolation", () => {
     assert.strictEqual(options.webPreferences?.webviewTag, false);
     assert.strictEqual(options.webPreferences?.navigateOnDragDrop, false);
     assert.strictEqual(options.webPreferences?.spellcheck, false);
+
+    // Legacy shared `persist:lazurio-chat` and `REMOTE_PARTITION` are refused by chatViewOptions.
+    assert.throws(
+      () => chatViewOptions("/app/dist-electron/chat-preload.cjs", LEGACY_SHARED_CHAT_PARTITION),
+      /legacy-shared-partition/u,
+    );
+    assert.throws(
+      () => chatViewOptions("/app/dist-electron/chat-preload.cjs", REMOTE_PARTITION),
+      /shared-with-remote/u,
+    );
+    assert.throws(
+      () => chatViewOptions("/app/dist-electron/chat-preload.cjs", "persist:other"),
+      /invalid-partition/u,
+    );
   });
 
   it.effect(
-    "resolves persist:lazurio-chat authoritatively, fails closed with no Electron session, and refuses shared remote/default sessions or storage paths",
+    "resolves verified per-account partition authoritatively, fails closed without Electron, and refuses legacy, remote, default, or aliased storage paths",
     () =>
       Effect.gen(function* () {
-        // Calling with no options outside Electron fails closed with session-unavailable.
-        const noOptionsErr = yield* Effect.flip(hardenChatSession());
+        const partitionA = chatPartitionFor(ACCOUNT_A);
+        const partitionName = partitionA.replace(/^persist:/u, "");
+
+        // Calling without injected sessions outside Electron fails closed with session-unavailable.
+        const noOptionsErr = yield* Effect.flip(hardenChatSession({ partition: partitionA }));
         assert.isTrue(isPartitionError(noOptionsErr));
         assert.strictEqual(noOptionsErr.reason, "session-unavailable");
 
-        const chat = makeFakeSession("/state/Partitions/lazurio-chat");
+        const chat = makeFakeSession(`/state/Partitions/${partitionName}`);
         const remote = makeFakeSession("/state/Partitions/lazurio-remote");
         const defaultSess = makeFakeSession("/state/Default");
 
+        const requestedPartitions: Array<string> = [];
         const validProvider: ChatSessionProvider = {
-          fromPartition: (partition) =>
-            partition === CHAT_PARTITION ? chat.session : remote.session,
+          fromPartition: (partition) => {
+            requestedPartitions.push(partition);
+            return partition === partitionA ? chat.session : remote.session;
+          },
           defaultSession: defaultSess.session,
         };
         const validOptions: HardenChatSessionOptions = {
           sessions: validProvider,
-          partition: CHAT_PARTITION,
+          partition: partitionA,
         };
         const hardened = yield* hardenChatSession(validOptions);
         assert.strictEqual(hardened, chat.session);
@@ -130,9 +186,21 @@ describe("NativeChatView partition and session isolation", () => {
         assert.isFalse(remote.recorded.permissionRequestHandler);
         assert.isFalse(defaultSess.recorded.permissionRequestHandler);
 
-        // Provider returning remoteSession for CHAT_PARTITION is refused.
+        // Legacy shared `persist:lazurio-chat` is refused BEFORE touching fromPartition.
+        requestedPartitions.length = 0;
+        const legacyErr = yield* Effect.flip(
+          hardenChatSession({
+            sessions: validProvider,
+            partition: LEGACY_SHARED_CHAT_PARTITION,
+          }),
+        );
+        assert.strictEqual(legacyErr.reason, "legacy-shared-partition");
+        assert.deepStrictEqual(requestedPartitions, []);
+
+        // Provider returning remoteSession for account partition is refused.
         const sharedRemoteErr = yield* Effect.flip(
           hardenChatSession({
+            partition: partitionA,
             sessions: {
               fromPartition: () => remote.session,
               defaultSession: defaultSess.session,
@@ -142,12 +210,13 @@ describe("NativeChatView partition and session isolation", () => {
         assert.strictEqual(sharedRemoteErr.reason, "shared-with-remote");
         assert.isFalse(remote.recorded.permissionRequestHandler);
 
-        // Provider returning defaultSession for CHAT_PARTITION is refused.
+        // Provider returning defaultSession for account partition is refused.
         const sharedDefaultErr = yield* Effect.flip(
           hardenChatSession({
+            partition: partitionA,
             sessions: {
               fromPartition: (partition) =>
-                partition === CHAT_PARTITION ? defaultSess.session : remote.session,
+                partition === partitionA ? defaultSess.session : remote.session,
               defaultSession: defaultSess.session,
             },
           }),
@@ -155,13 +224,28 @@ describe("NativeChatView partition and session isolation", () => {
         assert.strictEqual(sharedDefaultErr.reason, "shared-with-default");
         assert.isFalse(defaultSess.recorded.permissionRequestHandler);
 
-        // Distinct session objects pointing to the same storage path as remote/default are refused.
+        // Distinct session objects pointing to remote, default, or legacy storage paths are refused.
+        const aliasedLegacy = makeFakeSession("/state/Partitions/lazurio-chat");
+        const aliasedLegacyErr = yield* Effect.flip(
+          hardenChatSession({
+            partition: partitionA,
+            sessions: {
+              fromPartition: (partition) =>
+                partition === partitionA ? aliasedLegacy.session : remote.session,
+              defaultSession: defaultSess.session,
+            },
+          }),
+        );
+        assert.strictEqual(aliasedLegacyErr.reason, "legacy-shared-partition");
+        assert.isFalse(aliasedLegacy.recorded.permissionRequestHandler);
+
         const aliasedRemote = makeFakeSession("/state/Partitions/lazurio-remote");
         const aliasedRemoteErr = yield* Effect.flip(
           hardenChatSession({
+            partition: partitionA,
             sessions: {
               fromPartition: (partition) =>
-                partition === CHAT_PARTITION ? aliasedRemote.session : remote.session,
+                partition === partitionA ? aliasedRemote.session : remote.session,
               defaultSession: defaultSess.session,
             },
           }),
@@ -172,9 +256,10 @@ describe("NativeChatView partition and session isolation", () => {
         const aliasedDefault = makeFakeSession("/state/Default");
         const aliasedDefaultErr = yield* Effect.flip(
           hardenChatSession({
+            partition: partitionA,
             sessions: {
               fromPartition: (partition) =>
-                partition === CHAT_PARTITION ? aliasedDefault.session : remote.session,
+                partition === partitionA ? aliasedDefault.session : remote.session,
               defaultSession: defaultSess.session,
             },
           }),
@@ -203,68 +288,161 @@ describe("NativeChatView partition and session isolation", () => {
 });
 
 describe("NativeChatView strict IPC sender authorization", () => {
-  it("authorizes only a live registered Chat webContents.id on a lazurio-app://shell/ main frame", () => {
+  it("authorizes only a live registered Chat webContents.id on the active Chat session and lazurio-app://shell/ main frame", () => {
     assert.isTrue(isIpcRefused(new NativeChatIpcRefused({ reason: "unregistered-sender" })));
-    const registered = new Set<number>([42]);
+    assert.isTrue(isIpcRefused(new NativeChatIpcRefused({ reason: "wrong-session" })));
+    const activeSession = { tag: "account-a-session" };
+    const foreignSession = { tag: "account-b-or-remote-session" };
+    const registered = new Map<number, unknown>([[42, activeSession]]);
     const localMain = makeMainFrame("lazurio-app://shell/index.html");
 
-    const okCheck: ChatSenderCheck = authorizeChatSender(registered, {
-      sender: { id: 42, isDestroyed: () => false, mainFrame: localMain },
-      senderFrame: localMain,
-    });
+    const okCheck: ChatSenderCheck = authorizeChatSender(
+      registered,
+      {
+        sender: { id: 42, session: activeSession, isDestroyed: () => false, mainFrame: localMain },
+        senderFrame: localMain,
+      },
+      activeSession,
+    );
     assert.deepStrictEqual(okCheck, { authorized: true });
+
+    // Spoofed sender with registered webContents.id and valid lazurio-app://shell/ main frame
+    // but a foreign Electron session must be refused.
+    assert.deepStrictEqual(
+      authorizeChatSender(
+        registered,
+        {
+          sender: {
+            id: 42,
+            session: foreignSession,
+            isDestroyed: () => false,
+            mainFrame: localMain,
+          },
+          senderFrame: localMain,
+        },
+        activeSession,
+      ),
+      { authorized: false, reason: "wrong-session" },
+    );
+
+    // Registered view from a previous session after activeSession switched or cleared is refused.
+    assert.deepStrictEqual(
+      authorizeChatSender(
+        registered,
+        {
+          sender: {
+            id: 42,
+            session: activeSession,
+            isDestroyed: () => false,
+            mainFrame: localMain,
+          },
+          senderFrame: localMain,
+        },
+        foreignSession,
+      ),
+      { authorized: false, reason: "wrong-session" },
+    );
+    assert.deepStrictEqual(
+      authorizeChatSender(
+        registered,
+        {
+          sender: {
+            id: 42,
+            session: activeSession,
+            isDestroyed: () => false,
+            mainFrame: localMain,
+          },
+          senderFrame: localMain,
+        },
+        undefined,
+      ),
+      { authorized: false, reason: "wrong-session" },
+    );
 
     // Stale or mismatched senderFrame (sender.mainFrame !== senderFrame) is refused.
     const otherMain = makeMainFrame("lazurio-app://shell/index.html");
     assert.deepStrictEqual(
-      authorizeChatSender(registered, {
-        sender: { id: 42, isDestroyed: () => false, mainFrame: otherMain },
-        senderFrame: localMain,
-      }),
+      authorizeChatSender(
+        registered,
+        {
+          sender: {
+            id: 42,
+            session: activeSession,
+            isDestroyed: () => false,
+            mainFrame: otherMain,
+          },
+          senderFrame: localMain,
+        },
+        activeSession,
+      ),
       { authorized: false, reason: "not-main-frame" },
     );
     assert.deepStrictEqual(
-      authorizeChatSender(registered, {
-        sender: { id: 42, isDestroyed: () => false, mainFrame: null },
-        senderFrame: localMain,
-      }),
+      authorizeChatSender(
+        registered,
+        {
+          sender: { id: 42, session: activeSession, isDestroyed: () => false, mainFrame: null },
+          senderFrame: localMain,
+        },
+        activeSession,
+      ),
       { authorized: false, reason: "not-main-frame" },
     );
 
     // Destroyed sender is refused even if its id is still registered.
     assert.deepStrictEqual(
-      authorizeChatSender(registered, {
-        sender: { id: 42, isDestroyed: () => true },
-        senderFrame: localMain,
-      }),
+      authorizeChatSender(
+        registered,
+        {
+          sender: { id: 42, session: activeSession, isDestroyed: () => true },
+          senderFrame: localMain,
+        },
+        activeSession,
+      ),
       { authorized: false, reason: "destroyed-sender" },
     );
 
-    // Unregistered webContents.id (e.g. another local view or remote tab) is refused.
+    // Unregistered / stale webContents.id (e.g. closed Chat view or another local view) is refused.
     assert.deepStrictEqual(
-      authorizeChatSender(registered, { sender: { id: 99 }, senderFrame: localMain }),
+      authorizeChatSender(
+        registered,
+        { sender: { id: 99, session: activeSession }, senderFrame: localMain },
+        activeSession,
+      ),
       { authorized: false, reason: "unregistered-sender" },
     );
 
     // Subframe inside the registered Chat view is refused even with lazurio-app://shell URL.
     assert.deepStrictEqual(
-      authorizeChatSender(registered, {
-        sender: { id: 42 },
-        senderFrame: makeSubFrame("lazurio-app://shell/index.html", localMain),
-      }),
+      authorizeChatSender(
+        registered,
+        {
+          sender: { id: 42, session: activeSession },
+          senderFrame: makeSubFrame("lazurio-app://shell/index.html", localMain),
+        },
+        activeSession,
+      ),
       { authorized: false, reason: "not-main-frame" },
     );
 
     // Detached frame (top === null) or missing senderFrame is refused.
     assert.deepStrictEqual(
-      authorizeChatSender(registered, {
-        sender: { id: 42 },
-        senderFrame: makeDetachedFrame("lazurio-app://shell/index.html"),
-      }),
+      authorizeChatSender(
+        registered,
+        {
+          sender: { id: 42, session: activeSession },
+          senderFrame: makeDetachedFrame("lazurio-app://shell/index.html"),
+        },
+        activeSession,
+      ),
       { authorized: false, reason: "not-main-frame" },
     );
     assert.deepStrictEqual(
-      authorizeChatSender(registered, { sender: { id: 42 }, senderFrame: null }),
+      authorizeChatSender(
+        registered,
+        { sender: { id: 42, session: activeSession }, senderFrame: null },
+        activeSession,
+      ),
       { authorized: false, reason: "not-main-frame" },
     );
 
@@ -279,10 +457,14 @@ describe("NativeChatView strict IPC sender authorization", () => {
       "lazurio-app://shell:8080/index.html",
     ]) {
       assert.deepStrictEqual(
-        authorizeChatSender(registered, {
-          sender: { id: 42 },
-          senderFrame: makeMainFrame(url),
-        }),
+        authorizeChatSender(
+          registered,
+          {
+            sender: { id: 42, session: activeSession },
+            senderFrame: makeMainFrame(url),
+          },
+          activeSession,
+        ),
         { authorized: false, reason: "not-local-shell" },
         url,
       );
@@ -328,7 +510,8 @@ describe("Option 1 no-local-backend and feature-flagged boundary contract", () =
           "NativeChatView",
           "lazurioChat",
           "lazurioDesktopHost",
-          CHAT_PARTITION,
+          LEGACY_SHARED_CHAT_PARTITION,
+          CHAT_ACCOUNT_PARTITION_PREFIX,
           "lazurio:chat-",
         ]) {
           assert.notInclude(preloadSource, forbidden);
@@ -356,14 +539,14 @@ describe("Option 1 no-local-backend and feature-flagged boundary contract", () =
         const mainSource = yield* fileSystem.readFileString(path.join(srcRoot, "main/main.ts"));
         const flagIndex = mainSource.indexOf("Config.Boolean(NativeChatView.NATIVE_CHAT_FLAG_ENV)");
         const gateIndex = mainSource.indexOf("if (nativeChatEnabled) {");
-        const hardenIndex = mainSource.indexOf("NativeChatView.hardenChatSession()");
         const relayIndex = mainSource.indexOf("NativeChatRelay.serveNativeChatRelay(");
+        const hardenIndex = mainSource.indexOf("NativeChatView.hardenChatSession(");
         const bundleIndex = mainSource.indexOf("LocalScheme.serveChatBundle(");
         assert.isAbove(flagIndex, 0);
         assert.isAbove(gateIndex, flagIndex);
-        assert.isAbove(hardenIndex, gateIndex);
-        assert.isAbove(relayIndex, hardenIndex);
-        assert.isAbove(bundleIndex, relayIndex);
+        assert.isAbove(relayIndex, gateIndex);
+        assert.isAbove(hardenIndex, relayIndex);
+        assert.isAbove(bundleIndex, hardenIndex);
 
         const files = yield* collectTsFiles(fileSystem, path, srcRoot);
         assert.isAbove(files.length, 20);

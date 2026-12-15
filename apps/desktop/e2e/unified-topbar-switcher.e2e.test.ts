@@ -5,15 +5,25 @@
 // @effect-diagnostics-next-line nodeBuiltinImport:off - The test resolves the app's path.
 import * as NodePath from "node:path";
 
-import { afterEach, assert, describe, it } from "@effect/vitest";
+import { afterAll, afterEach, assert, beforeAll, describe, it } from "@effect/vitest";
 import * as HostProcess from "@lazurio/app-shared/HostProcess";
 import * as Effect from "effect/Effect";
 import { _electron, type ElectronApplication } from "playwright-core";
 
+import { startFakeAuth, type FakeAuthHarness } from "./fake-auth.ts";
 import { removeUserData, temporaryUserData } from "./user-data.ts";
 
+let auth: FakeAuthHarness;
 let app: ElectronApplication | undefined;
 let userData: string | undefined;
+
+beforeAll(async () => {
+  auth = await startFakeAuth();
+});
+
+afterAll(async () => {
+  await auth.close();
+});
 
 afterEach(async () => {
   await app?.close();
@@ -30,17 +40,18 @@ const environment = (id: string, slug: string) => ({
   state: "active",
 });
 
-const launch = () => {
+const launch = async () => {
   userData = temporaryUserData();
   const env = { ...process.env };
   delete env["ELECTRON_RUN_AS_NODE"];
-  return _electron.launch({
+  const running = await _electron.launch({
     args: [NodePath.resolve(import.meta.dirname, ".."), "--show-native-chat"],
     chromiumSandbox: process.env["LAZURIO_APP_E2E_OS_SANDBOX"] === "true",
     env: {
       ...env,
       LAZURIO_APP_E2E: "true",
       LAZURIO_APP_E2E_USER_DATA: userData,
+      LAZURIO_APP_E2E_AUTH_ISSUER: auth.issuer,
       LAZURIO_APP_NATIVE_CHAT: "true",
       LAZURIO_APP_E2E_NATIVE_CHAT_ENVIRONMENTS: JSON.stringify([
         environment("00000000-0000-4000-8000-0000000e0001", "env-a"),
@@ -48,6 +59,9 @@ const launch = () => {
       ]),
     },
   });
+  const partition = await auth.signIn(running);
+  await auth.waitForChatMounted(running, partition);
+  return { running, partition };
 };
 
 // The script's result in the top bar once `ready` holds there; each ask is a round trip.
@@ -91,10 +105,11 @@ const press = (
   where: "chat" | "bar",
   keyCode: string,
   modifiers: ReadonlyArray<"control" | "meta" | "shift"> = [],
+  chatPartition?: string,
 ) =>
   running.evaluate(
-    ({ session, webContents }, [target, key, held]) => {
-      const chatSession = session.fromPartition("persist:lazurio-chat");
+    ({ session, webContents }, [target, key, held, partition]) => {
+      const chatSession = partition === undefined ? null : session.fromPartition(partition);
       const page = webContents
         .getAllWebContents()
         .find((each) =>
@@ -107,29 +122,29 @@ const press = (
       page.sendInputEvent({ type: "keyUp", keyCode: key, modifiers: [...held] });
       return true;
     },
-    [where, keyCode, modifiers] as const,
+    [where, keyCode, modifiers, chatPartition] as const,
   );
 
-const chatFocused = (running: ElectronApplication) =>
-  running.evaluate(({ session, webContents }) => {
-    const chatSession = session.fromPartition("persist:lazurio-chat");
+const chatFocused = (running: ElectronApplication, chatPartition: string) =>
+  running.evaluate(({ session, webContents }, partition) => {
+    const chatSession = session.fromPartition(partition);
     return webContents
       .getAllWebContents()
       .some((each) => each.session === chatSession && each.isFocused());
-  });
+  }, chatPartition);
 
 // Whether the window gave the keys to the top bar's page and took them from Chat's, as
 // `switcherShown` does (UnifiedWindow.ts): a page's own `document.hasFocus()` does not tell.
-const keysInBar = (running: ElectronApplication) =>
-  running.evaluate(({ session, webContents }) => {
-    const chatSession = session.fromPartition("persist:lazurio-chat");
+const keysInBar = (running: ElectronApplication, chatPartition: string) =>
+  running.evaluate(({ session, webContents }, partition) => {
+    const chatSession = session.fromPartition(partition);
     const all = webContents.getAllWebContents();
     const bar = all.find((each) => each.getURL().includes("view=unified-topbar"));
     return (
       bar?.isFocused() === true &&
       !all.some((each) => each.session === chatSession && each.isFocused())
     );
-  });
+  }, chatPartition);
 
 const DIALOG_OPEN = `document.querySelector('[data-bubble="switcher"]') !== null`;
 const SEARCH_FOCUSED = `document.hasFocus() && document.activeElement?.classList.contains("switcher__search") === true`;
@@ -143,26 +158,26 @@ describe("the unified window's Environment switcher", () => {
       Effect.flatMap(HostProcess.Platform, (platform) =>
         Effect.promise(async () => {
           const command = platform === "darwin" ? "meta" : "control";
-          const running = await launch();
+          const { running, partition } = await launch();
           app = running;
           await inBarWhen(running, `document.querySelector(".unified-switch") !== null`, "true");
           // Chat's page holds the keys, as when a person types there.
           for (;;) {
-            const pressed = await running.evaluate(({ session, webContents }) => {
+            const pressed = await running.evaluate(({ session, webContents }, chatPartition) => {
               const page = webContents
                 .getAllWebContents()
                 .find(
                   (each) =>
-                    each.session === session.fromPartition("persist:lazurio-chat") &&
+                    each.session === session.fromPartition(chatPartition) &&
                     each.getURL() !== "" &&
                     !each.isLoading(),
                 );
               page?.focus();
               return page?.isFocused() === true;
-            });
+            }, partition);
             if (pressed) break;
           }
-          while (!(await press(running, "chat", "E", [command, "shift"]))) {
+          while (!(await press(running, "chat", "E", [command, "shift"], partition))) {
             // Chat's page is not there yet.
           }
           // The dialog lists both Environments, with the keys in its search.
@@ -172,7 +187,7 @@ describe("the unified window's Environment switcher", () => {
             ROWS,
           )) as ReadonlyArray<string>;
           assert.strictEqual(rows.length, 2);
-          assert.isTrue(await keysInBar(running));
+          assert.isTrue(await keysInBar(running, partition));
           const second = rows[1] ?? "";
           // Down and Enter choose the second row: the dialog closes and the button names it.
           await press(running, "bar", "Down");
@@ -186,7 +201,7 @@ describe("the unified window's Environment switcher", () => {
             await inBarWhen(running, `!(${DIALOG_OPEN}) && (${NAME}) !== ""`, NAME),
             second,
           );
-          while (!(await chatFocused(running))) {
+          while (!(await chatFocused(running, partition))) {
             // Chat gets the keys back once the dialog closed.
           }
           // A click on the button opens it again; a search without a match says so, Escape closes.

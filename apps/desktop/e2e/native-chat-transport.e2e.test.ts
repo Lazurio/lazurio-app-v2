@@ -9,26 +9,35 @@ import * as NodeFS from "node:fs";
 // @effect-diagnostics-next-line nodeBuiltinImport:off - Resolves app and temporary probe paths.
 import * as NodePath from "node:path";
 
-import { afterAll, assert, describe, it } from "@effect/vitest";
+import { afterAll, assert, beforeAll, describe, it } from "@effect/vitest";
 import { _electron, type ElectronApplication } from "playwright-core";
 
+import { startFakeAuth, type FakeAuthHarness } from "./fake-auth.ts";
 import { columnPage } from "./local-page.ts";
 import { removeUserData, temporaryUserData } from "./user-data.ts";
 
 const ENV_ID = "00000000-0000-4000-8000-0000000e0001";
 const createdApps: Array<ElectronApplication> = [];
 const createdDirs: Array<string> = [];
+let auth: FakeAuthHarness;
+
+beforeAll(async () => {
+  auth = await startFakeAuth();
+});
 
 afterAll(async () => {
   for (const app of createdApps) {
     await app.close().catch(() => {});
   }
+  await auth?.close();
   for (const dir of createdDirs) {
     removeUserData(dir);
   }
 });
 
-const launchNativeChatApp = async (userData: string): Promise<ElectronApplication> => {
+const launchNativeChatApp = async (
+  userData: string,
+): Promise<{ readonly app: ElectronApplication; readonly chatPartition: string }> => {
   const env = { ...process.env };
   delete env["ELECTRON_RUN_AS_NODE"];
   const app = await _electron.launch({
@@ -38,6 +47,7 @@ const launchNativeChatApp = async (userData: string): Promise<ElectronApplicatio
       ...env,
       LAZURIO_APP_E2E: "true",
       LAZURIO_APP_E2E_USER_DATA: userData,
+      LAZURIO_APP_E2E_AUTH_ISSUER: auth.issuer,
       LAZURIO_APP_NATIVE_CHAT: "true",
       LAZURIO_APP_E2E_NATIVE_CHAT_ENVIRONMENTS: JSON.stringify([
         {
@@ -52,11 +62,13 @@ const launchNativeChatApp = async (userData: string): Promise<ElectronApplicatio
   });
   createdApps.push(app);
   await columnPage(app);
-  return app;
+  const chatPartition = await auth.signIn(app);
+  return { app, chatPartition };
 };
 
 const openChatAndRun = async <T>(
   app: ElectronApplication,
+  chatPartition: string,
   envId: string,
   rendererScript: string,
 ): Promise<{
@@ -66,7 +78,7 @@ const openChatAndRun = async <T>(
 }> =>
   app.evaluate(
     async ({ app: electronApp, Menu, session }, input) => {
-      const chatSession = session.fromPartition("persist:lazurio-chat");
+      const chatSession = session.fromPartition(input.chatPartition);
       const bootProxyUrls: Array<string> = [];
       const externalUrls: Array<string> = [];
       let captureBootUrls = true;
@@ -131,14 +143,14 @@ const openChatAndRun = async <T>(
       const result = (await chatContents.executeJavaScript(input.rendererScript)) as T;
       return { bootProxyUrls, externalUrls, result };
     },
-    { envId, rendererScript },
+    { chatPartition, envId, rendererScript },
   );
 
 describe("Native Chat token-free transport: 4 upstream semantic dependency E2E guards", () => {
   it("guards dependency 1: hosted Bearer registration boots with zero /api/auth/* or /oauth/* calls and proxy returns 403 on all forbidden paths", async () => {
     const userData = temporaryUserData();
     createdDirs.push(userData);
-    const app = await launchNativeChatApp(userData);
+    const { app, chatPartition } = await launchNativeChatApp(userData);
 
     const { bootProxyUrls, externalUrls, result } = await openChatAndRun<{
       readonly hasDesktopBridge: boolean;
@@ -152,6 +164,7 @@ describe("Native Chat token-free transport: 4 upstream semantic dependency E2E g
       }>;
     }>(
       app,
+      chatPartition,
       ENV_ID,
       `(async () => {
           const envId = ${JSON.stringify(ENV_ID)};
@@ -209,7 +222,7 @@ describe("Native Chat token-free transport: 4 upstream semantic dependency E2E g
   it("guards dependency 2: MessagePort socket bridge handles /ws and binary /ws/voice and refuses non-allowlisted socket paths (1008)", async () => {
     const userData = temporaryUserData();
     createdDirs.push(userData);
-    const app = await launchNativeChatApp(userData);
+    const { app, chatPartition } = await launchNativeChatApp(userData);
 
     const { externalUrls, result } = await openChatAndRun<{
       readonly deviceSocket: { gotError: boolean; code: number; reason: string };
@@ -219,6 +232,7 @@ describe("Native Chat token-free transport: 4 upstream semantic dependency E2E g
       readonly voiceSocket: { gotError: boolean; code: number; reason: string };
     }>(
       app,
+      chatPartition,
       ENV_ID,
       `(async () => {
           const envId = ${JSON.stringify(ENV_ID)};
@@ -270,13 +284,14 @@ describe("Native Chat token-free transport: 4 upstream semantic dependency E2E g
   it("guards dependency 3: direct new WebSocket features (device/stream, preview/serverBrowserStream) fail closed under CSP with zero external egress", async () => {
     const userData = temporaryUserData();
     createdDirs.push(userData);
-    const app = await launchNativeChatApp(userData);
+    const { app, chatPartition } = await launchNativeChatApp(userData);
 
     const { externalUrls, result } = await openChatAndRun<{
       readonly directDeviceWs: string;
       readonly directPreviewWs: string;
     }>(
       app,
+      chatPartition,
       ENV_ID,
       `(async () => {
           const tryDirectWs = (url) =>
@@ -307,7 +322,7 @@ describe("Native Chat token-free transport: 4 upstream semantic dependency E2E g
   it("guards dependency 4: fails closed with #boot-error and skips ./main when bridge contract version mismatches (v1 host vs v2 bundle)", async () => {
     const userData = temporaryUserData();
     createdDirs.push(userData);
-    const app = await launchNativeChatApp(userData);
+    const { app, chatPartition } = await launchNativeChatApp(userData);
 
     // Test-only preload exposes a v1 contract version before chat-preload.cjs runs.
     const mismatchPreload = NodePath.join(userData, "e2e-mismatch-host.cjs");
@@ -322,52 +337,53 @@ describe("Native Chat token-free transport: 4 upstream semantic dependency E2E g
       "utf8",
     );
 
-    const outcome = await app.evaluate(async ({ app: electronApp, Menu, session }, probePath) => {
-      const chatSession = session.fromPartition("persist:lazurio-chat");
-      const probeId = chatSession.registerPreloadScript({
-        type: "frame",
-        filePath: probePath,
-      });
+    const outcome = await app.evaluate(
+      async ({ app: electronApp, Menu, session }, [probePath, partition]) => {
+        const chatSession = session.fromPartition(partition);
+        const probeId = chatSession.registerPreloadScript({
+          type: "frame",
+          filePath: probePath,
+        });
 
-      let resolveChat!: (contents: Electron.WebContents) => void;
-      const chatCreated = new Promise<Electron.WebContents>((resolve) => {
-        resolveChat = resolve;
-      });
-      let resolveLoaded!: () => void;
-      const loaded = new Promise<void>((resolve) => {
-        resolveLoaded = resolve;
-      });
-      const onCreated = (_event: Electron.Event, contents: Electron.WebContents) => {
-        if (contents.isDestroyed() || contents.session !== chatSession) return;
-        electronApp.off("web-contents-created", onCreated);
-        contents.once("did-finish-load", () => resolveLoaded());
-        resolveChat(contents);
-      };
-      electronApp.on("web-contents-created", onCreated);
+        let resolveChat!: (contents: Electron.WebContents) => void;
+        const chatCreated = new Promise<Electron.WebContents>((resolve) => {
+          resolveChat = resolve;
+        });
+        let resolveLoaded!: () => void;
+        const loaded = new Promise<void>((resolve) => {
+          resolveLoaded = resolve;
+        });
+        const onCreated = (_event: Electron.Event, contents: Electron.WebContents) => {
+          if (contents.isDestroyed() || contents.session !== chatSession) return;
+          electronApp.off("web-contents-created", onCreated);
+          contents.once("did-finish-load", () => resolveLoaded());
+          resolveChat(contents);
+        };
+        electronApp.on("web-contents-created", onCreated);
 
-      let chatMenuItem: Electron.MenuItem | undefined;
-      const walk = (items: ReadonlyArray<Electron.MenuItem>) => {
-        for (const item of items) {
-          if (chatMenuItem === undefined && /chat/iu.test(item.label)) {
-            chatMenuItem = item;
+        let chatMenuItem: Electron.MenuItem | undefined;
+        const walk = (items: ReadonlyArray<Electron.MenuItem>) => {
+          for (const item of items) {
+            if (chatMenuItem === undefined && /chat/iu.test(item.label)) {
+              chatMenuItem = item;
+            }
+            if (item.submenu !== undefined && item.submenu !== null) walk(item.submenu.items);
           }
-          if (item.submenu !== undefined && item.submenu !== null) walk(item.submenu.items);
+        };
+        const appMenu = Menu.getApplicationMenu();
+        if (appMenu !== null) walk(appMenu.items);
+        if (chatMenuItem === undefined) throw new Error("missing Chat menu item");
+        chatMenuItem.click();
+
+        const chatContents = await chatCreated;
+        try {
+          await loaded;
+        } finally {
+          chatSession.unregisterPreloadScript(probeId);
         }
-      };
-      const appMenu = Menu.getApplicationMenu();
-      if (appMenu !== null) walk(appMenu.items);
-      if (chatMenuItem === undefined) throw new Error("missing Chat menu item");
-      chatMenuItem.click();
 
-      const chatContents = await chatCreated;
-      try {
-        await loaded;
-      } finally {
-        chatSession.unregisterPreloadScript(probeId);
-      }
-
-      return (await chatContents.executeJavaScript(
-        `(async () => {
+        return (await chatContents.executeJavaScript(
+          `(async () => {
             const start = performance.now();
             while (performance.now() - start < 5000) {
               if (document.getElementById("boot-error") !== null) break;
@@ -380,13 +396,15 @@ describe("Native Chat token-free transport: 4 upstream semantic dependency E2E g
               hostVersion: window.lazurioDesktopHost?.contractVersion ?? null,
             };
           })()`,
-      )) as {
-        hasBootError: boolean;
-        bootErrorText: string;
-        hasDesktopBridge: boolean;
-        hostVersion: string | null;
-      };
-    }, mismatchPreload);
+        )) as {
+          hasBootError: boolean;
+          bootErrorText: string;
+          hasDesktopBridge: boolean;
+          hostVersion: string | null;
+        };
+      },
+      [mismatchPreload, chatPartition] as const,
+    );
 
     assert.strictEqual(outcome.hostVersion, "lazurio.remote-desktop-bridge.v1");
     assert.isTrue(outcome.hasBootError);

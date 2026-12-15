@@ -338,6 +338,7 @@ describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252
         const invalidationListeners = new Set<(event: CredentialInvalidationEvent) => void>();
         const externalOpened: Array<string> = [];
 
+        let onHttpRequest = () => {};
         let nextHttpResponse: AuthenticatedHttpResponse = {
           status: 200,
           contentType: "application/json",
@@ -384,11 +385,13 @@ describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252
         };
 
         const { ipc, handlers, portHandlers } = makeFakeRelayIpc();
+        const chatSession = { name: "persist:lazurio-chat-account-v1-test" };
 
         yield* Effect.scoped(
           Effect.gen(function* () {
             const relay = yield* serveNativeChatRelay({
               catalog,
+              activeSession: chatSession,
               session: {
                 connect: () => Effect.die(new Error("connect not needed while grant is active")),
                 getActiveGrant: (envId) =>
@@ -408,6 +411,7 @@ describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252
                 requestAuthenticatedHttp: (_target, _token, _key, request) =>
                   Effect.sync(() => {
                     httpCalls.push(request);
+                    onHttpRequest();
                     return nextHttpResponse;
                   }),
                 issueWebSocketTicketFor: (_target, _token, _key, use) =>
@@ -534,6 +538,42 @@ describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252
             );
             assert.strictEqual(voiceTranscribe.status, 200);
 
+            // Reading the request body yields. A's request must not resume under B's grant,
+            // even if B sees the same Environment, or if Electron reuses A's session object.
+            for (const next of [{}, chatSession]) {
+              const before = httpCalls.length;
+              const pending = relay.handleEnvironmentHttpRequest(
+                new Request(`${ENV_ORIGIN}/api/projects/mutate`, { method: "POST", body: "{}" }),
+              );
+              relay.setActiveSession(undefined);
+              relay.setActiveSession(next);
+              const late = yield* Effect.promise(() => pending);
+              assert.strictEqual(httpCalls.length - before, 0);
+              assert.strictEqual(late.status, 503);
+              relay.setActiveSession(chatSession);
+            }
+
+            // The old upstream's refusal arrives after the switch. It cannot revoke B.
+            const beforeRefusals = refusals.length;
+            nextHttpResponse = { ...nextHttpResponse, status: 401 };
+            onHttpRequest = () => {
+              relay.setActiveSession(undefined);
+              relay.setActiveSession({});
+            };
+            const oldReply = yield* Effect.promise(() =>
+              relay.handleEnvironmentHttpRequest(new Request(`${ENV_ORIGIN}/api/projects`)),
+            );
+            assert.strictEqual(refusals.length, beforeRefusals);
+            assert.strictEqual(oldReply.status, 503);
+
+            onHttpRequest = () => {};
+            nextHttpResponse = { ...nextHttpResponse, status: 200 };
+            const currentReply = yield* Effect.promise(() =>
+              relay.handleEnvironmentHttpRequest(new Request(`${ENV_ORIGIN}/api/projects`)),
+            );
+            assert.strictEqual(currentReply.status, 200);
+            relay.setActiveSession(chatSession);
+
             // 6. IPC channels enforce authorizeChatSender and expose exactly 3 channels.
             assert.deepStrictEqual([...handlers.keys()].toSorted(), [
               CHAT_ENVIRONMENTS_CHANNEL,
@@ -542,18 +582,39 @@ describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252
             assert.deepStrictEqual([...portHandlers.keys()], [CHAT_SOCKET_OPEN_CHANNEL]);
 
             const localMain = makeMainFrame("lazurio-app://shell/index.html");
+            const foreignSession = { name: "persist:lazurio-remote" };
             const authorizedEvent: ChatIpcEvent = {
-              sender: { id: 55, isDestroyed: () => false, mainFrame: localMain },
+              sender: {
+                id: 55,
+                session: chatSession,
+                isDestroyed: () => false,
+                mainFrame: localMain,
+              },
+              senderFrame: localMain,
+            };
+            const spoofedSessionEvent: ChatIpcEvent = {
+              sender: {
+                id: 55,
+                session: foreignSession,
+                isDestroyed: () => false,
+                mainFrame: localMain,
+              },
               senderFrame: localMain,
             };
             const unauthorizedEvent: ChatIpcEvent = {
-              sender: { id: 99, isDestroyed: () => false, mainFrame: localMain },
+              sender: {
+                id: 99,
+                session: chatSession,
+                isDestroyed: () => false,
+                mainFrame: localMain,
+              },
               senderFrame: localMain,
             };
 
             const sentToView: Array<unknown> = [];
             relay.registerChatView({
               id: 55,
+              session: chatSession,
               isDestroyed: () => false,
               send: (_channel, payload) => sentToView.push(payload),
             });
@@ -568,6 +629,14 @@ describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252
                 organization: "Ukázková Organizace",
               },
             ]);
+            // Same registered webContents.id and valid lazurio-app://shell/ main frame, but foreign session -> refused.
+            const spoofedErr = yield* Effect.flip(
+              Effect.tryPromise({
+                try: () => envHandler(spoofedSessionEvent, undefined).then(() => "ok"),
+                catch: (cause) => String(cause),
+              }),
+            );
+            assert.include(spoofedErr, "wrong-session");
             const unauthErr = yield* Effect.flip(
               Effect.tryPromise({
                 try: () => envHandler(unauthorizedEvent, undefined).then(() => "ok"),
@@ -643,11 +712,13 @@ describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252
           () => ({ name: "Alpha Workspace", organization: "Alpha" }),
         );
         const { ipc, portHandlers } = makeFakeRelayIpc();
+        const chatSession = { name: "persist:lazurio-chat-account-v1-test-unsupported" };
 
         yield* Effect.scoped(
           Effect.gen(function* () {
             const relay = yield* serveNativeChatRelay({
               catalog,
+              activeSession: chatSession,
               session: {
                 connect: () =>
                   Effect.fail(
@@ -672,6 +743,7 @@ describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252
 
             relay.registerChatView({
               id: 7,
+              session: chatSession,
               isDestroyed: () => false,
               send: () => {},
             });
@@ -690,7 +762,7 @@ describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252
             const fakePort = makeFakePort();
             socketHandler(
               {
-                sender: { id: 7 },
+                sender: { id: 7, session: chatSession },
                 senderFrame: makeMainFrame("lazurio-app://shell/index.html"),
                 ports: [fakePort.port],
               },
@@ -740,12 +812,14 @@ describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252
           () => ({ name: "Alpha Workspace", organization: "Alpha" }),
         );
         const { ipc, portHandlers } = makeFakeRelayIpc();
+        const chatSession1 = { name: "persist:lazurio-chat-account-v1-test-clock" };
 
         // 1. gateway_proof_clock -> HTTP 401 clock-skew + localized CZ copy + retryLabel, WS 4401 clock-skew.
         yield* Effect.scoped(
           Effect.gen(function* () {
             const relay = yield* serveNativeChatRelay({
               catalog,
+              activeSession: chatSession1,
               clockSkewMessage: messages.cs.nativeChat.clockSkew,
               retryLabel: messages.cs.nativeChat.retry,
               session: {
@@ -773,6 +847,7 @@ describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252
 
             relay.registerChatView({
               id: 8,
+              session: chatSession1,
               isDestroyed: () => false,
               send: () => {},
             });
@@ -796,7 +871,7 @@ describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252
             const fakePort = makeFakePort();
             socketHandler(
               {
-                sender: { id: 8 },
+                sender: { id: 8, session: chatSession1 },
                 senderFrame: makeMainFrame("lazurio-app://shell/index.html"),
                 ports: [fakePort.port],
               },
@@ -843,11 +918,13 @@ describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252
         let repeatInvalid = false;
         const reportedRefusals: Array<{ status: 401 | 403 | 409; errorCode: string | undefined }> =
           [];
+        const chatSession2 = { name: "persist:lazurio-chat-account-v1-test-proof" };
 
         yield* Effect.scoped(
           Effect.gen(function* () {
             const relay = yield* serveNativeChatRelay({
               catalog,
+              activeSession: chatSession2,
               clockSkewMessage: messages.cs.nativeChat.clockSkew,
               retryLabel: messages.cs.nativeChat.retry,
               session: {
@@ -916,6 +993,7 @@ describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252
 
             relay.registerChatView({
               id: 9,
+              session: chatSession2,
               isDestroyed: () => false,
               send: () => {},
             });
@@ -952,7 +1030,7 @@ describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252
             const invalidPort = makeFakePort();
             socketHandler2(
               {
-                sender: { id: 9 },
+                sender: { id: 9, session: chatSession2 },
                 senderFrame: makeMainFrame("lazurio-app://shell/index.html"),
                 ports: [invalidPort.port],
               },
@@ -1133,8 +1211,10 @@ describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252
             });
 
             const { ipc, portHandlers } = makeFakeRelayIpc();
+            const chatSession = { name: "persist:lazurio-chat-account-v1-test-int" };
             const relay = yield* serveNativeChatRelay({
               catalog,
+              activeSession: chatSession,
               session,
               transport,
               clockSkewMessage: messages.cs.nativeChat.clockSkew,
@@ -1142,7 +1222,12 @@ describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252
               openExternal: async () => false,
               ipc,
             });
-            relay.registerChatView({ id: 21, isDestroyed: () => false, send: () => {} });
+            relay.registerChatView({
+              id: 21,
+              session: chatSession,
+              isDestroyed: () => false,
+              send: () => {},
+            });
             const socketHandler = portHandlers.get(CHAT_SOCKET_OPEN_CHANNEL);
             if (socketHandler === undefined) throw new Error("missing socketHandler");
 
@@ -1150,7 +1235,7 @@ describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252
               const fake = makeFakePort();
               socketHandler(
                 {
-                  sender: { id: 21 },
+                  sender: { id: 21, session: chatSession },
                   senderFrame: makeMainFrame("lazurio-app://shell/index.html"),
                   ports: [fake.port],
                 },

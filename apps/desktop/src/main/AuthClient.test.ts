@@ -43,6 +43,8 @@ import {
   type HandOver,
 } from "./AuthClient.ts";
 import { openOrOffer } from "./BrowserOpen.ts";
+import * as ChatAccountLifecycle from "./ChatAccountLifecycle.ts";
+import { chatPartitionFor } from "./NativeChatView.ts";
 import * as ChatCatalogSession from "./ChatCatalogSession.ts";
 import type { NativeChatPairingAuth } from "./NativeChatSession.ts";
 import { routed, textOf, unroutable } from "./NetworkDirectory.ts";
@@ -165,6 +167,8 @@ interface FakeAuth {
       readonly preferred_username?: string;
       readonly sub?: string;
     };
+    // Optional subject override returned on refresh access tokens (for claim-mismatch tests).
+    refreshSub: string | undefined;
     // The ID token of a sign-in: a valid one, none, an expired one, one issued later than now,
     // or one whose authorized party is another client.
     idToken: "valid" | "missing" | "expired" | "issued-later" | "other-party";
@@ -207,6 +211,7 @@ const fakeAuth = Effect.acquireRelease(
     // (TokenRevocationEndpoint.revokeClientSession), revoking one detaches the app's client
     // session, so every token of that sign-in stops working, a rotated one included.
     const signIns = new Map<string, number>();
+    const subjects = new Map<string, string>();
     let signInsSoFar = 0;
     const fake: FakeAuth = {
       issuer: "",
@@ -233,6 +238,7 @@ const fakeAuth = Effect.acquireRelease(
         returnState: undefined,
         idTokenNonce: undefined,
         idTokenNames: {},
+        refreshSub: undefined,
         idToken: "valid",
         denyAuthorization: false,
         now: () => 0,
@@ -266,6 +272,7 @@ const fakeAuth = Effect.acquireRelease(
       nonce: string | undefined,
       extraAudience = false,
       signIn = ++signInsSoFar,
+      subjectOverride?: string,
     ) => {
       // Each read's scope brings its own audience; the extra one is the other read's.
       const parts = scope.split(" ");
@@ -277,11 +284,16 @@ const fakeAuth = Effect.acquireRelease(
         NETWORK_DIRECTORY_SCOPE,
         NATIVE_CHAT_PAIRING_SCOPE,
       ].filter((audience) => parts.includes(audience) || (extraAudience && audience === extra));
+      const tokenSubject =
+        subjectOverride ??
+        (nonce === undefined
+          ? (fake.settings.refreshSub ?? fake.settings.idTokenNames.sub ?? "person-1")
+          : (fake.settings.idTokenNames.sub ?? "person-1"));
       const accessToken = unsignedJwt({
         jti: next("access"),
         iss: fake.issuer,
         azp: CLIENT_ID,
-        sub: "person-1",
+        sub: tokenSubject,
         scope,
         ...(audiences.length === 0
           ? {}
@@ -292,6 +304,7 @@ const fakeAuth = Effect.acquireRelease(
       fake.accessTokens.set(accessToken, { scope, audiences });
       refreshTokens.set(refreshToken, granted);
       signIns.set(refreshToken, signIn);
+      subjects.set(refreshToken, fake.settings.idTokenNames.sub ?? tokenSubject);
       return {
         access_token: accessToken,
         token_type: "Bearer",
@@ -415,6 +428,7 @@ const fakeAuth = Effect.acquireRelease(
             undefined,
             fake.settings.scopedRefresh === "two-audiences",
             signIns.get(presented),
+            fake.settings.refreshSub ?? subjects.get(presented),
           );
           fake.settings.onRefresh();
           if (fake.settings.refreshGate !== undefined) await fake.settings.refreshGate;
@@ -2555,6 +2569,226 @@ describe("Chat catalog across Auth sessions in one profile", () => {
           assert.deepStrictEqual(fresh.listAvailable(), []);
           yield* fresh.read(Effect.succeed([view]));
           assert.deepStrictEqual(fresh.listAvailable(), catalog.listAvailable());
+        }),
+      ),
+  );
+});
+
+describe("Verified (issuer, sub) in sealed SessionRecord and cold-start verification (K1.1)", () => {
+  it.effect("opens only B after a restart and live verification of B's sealed session", () =>
+    withHarness(({ client, fake, opened }) =>
+      Effect.gen(function* () {
+        const partitions: Array<string> = [];
+        const start = Effect.gen(function* () {
+          const auth = yield* client({ nativeChatEnabled: true });
+          const lifecycle = yield* ChatAccountLifecycle.make({
+            currentAccount: auth.chatAccount,
+            initialSnapshot: yield* auth.chatAccount,
+            initialWanted: true,
+            catalog: yield* ChatCatalogSession.make(auth.sessionId),
+            openSession: (partition) =>
+              Effect.sync(() => {
+                partitions.push(partition);
+                return Option.some({ partition });
+              }),
+            relay: { setActiveSession: () => {}, closeAllPorts: () => {} },
+            switcher: Option.none(),
+            windowControls: () => Option.none(),
+          });
+          const reconcile = Effect.flatMap(auth.chatAccount, lifecycle.reconcile);
+          yield* reconcile;
+          return { auth, lifecycle, reconcile };
+        });
+        const a = chatPartitionFor({ issuer: fake.issuer, subject: "person-a" });
+        const b = chatPartitionFor({ issuer: fake.issuer, subject: "person-b" });
+        assert.notStrictEqual(a, b);
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const { auth, lifecycle, reconcile } = yield* start;
+            fake.settings.idTokenNames = { sub: "person-a" };
+            yield* signInThroughBrowser(auth, opened);
+            yield* reconcile;
+            yield* lifecycle.signOut;
+            yield* auth.signOut;
+            yield* reconcile;
+            fake.settings.idTokenNames = { sub: "person-b" };
+            yield* signInThroughBrowser(auth, opened);
+            yield* reconcile;
+            assert.deepStrictEqual(partitions, [a, b]);
+          }),
+        );
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const { auth, lifecycle, reconcile } = yield* start;
+            fake.settings.refresh = "unavailable";
+            assert.isTrue(isUnreachable(yield* Effect.flip(auth.verifyAccount)));
+            yield* reconcile;
+            assert.isFalse(yield* lifecycle.requestChat(true));
+            assert.deepStrictEqual(partitions, [a, b]);
+            fake.settings.refresh = "ok";
+            yield* auth.verifyAccount;
+            yield* reconcile;
+            assert.deepStrictEqual(partitions, [a, b, b]);
+            assert.deepStrictEqual(yield* lifecycle.activePartition, Option.some(b));
+          }),
+        );
+      }),
+    ),
+  );
+
+  it.effect(
+    "stores exact untrimmed sub in sealed SessionRecord, requires live cold-start verification before exposing account, preserves verified state on normal rotation/transient outage, and drops delayed verification after sign-out or account switch",
+    () =>
+      withHarness(({ client, fake, opened, sessionPath }) =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+
+          // 1. Fresh sign-in with untrimmed subject `"abc "` (OIDC Core §14: exact, never trimmed).
+          fake.settings.idTokenNames = { sub: "abc ", name: "Alice" };
+          const first = yield* client({ nativeChatEnabled: true });
+          yield* signInThroughBrowser(first, opened);
+          assert.deepStrictEqual(
+            yield* first.account,
+            Option.some({ issuer: fake.issuer, subject: "abc " }),
+          );
+          assert.strictEqual((yield* first.chatAccount).status, "verified");
+
+          // Sealed SessionRecord persists exact untrimmed `sub` alongside `issuer`.
+          const keystore = fakeKeystore();
+          const sealedAfterSignIn = JSON.parse(
+            keystore.open(yield* fs.readFile(sessionPath)),
+          ) as Record<string, unknown>;
+          assert.strictEqual(sealedAfterSignIn.issuer, fake.issuer);
+          assert.strictEqual(sealedAfterSignIn.sub, "abc ");
+
+          // Normal refresh rotation and transient outage during an active verified session keep
+          // `verified` intact and preserve exact `sub`.
+          yield* first.networks;
+          assert.strictEqual((yield* first.chatAccount).status, "verified");
+          fake.settings.refresh = "unavailable";
+          assert.isTrue(isUnreachable(yield* Effect.flip(first.networks)));
+          assert.strictEqual((yield* first.chatAccount).status, "verified");
+          assert.deepStrictEqual(
+            yield* first.account,
+            Option.some({ issuer: fake.issuer, subject: "abc " }),
+          );
+
+          // 2. Cold start offline: disk record alone never proves access -> unverified, account none.
+          const coldOffline = yield* client({ nativeChatEnabled: true });
+          assert.strictEqual(yield* coldOffline.state, "signedIn");
+          assert.strictEqual((yield* coldOffline.chatAccount).status, "unverified");
+          assert.isTrue(Option.isNone(yield* coldOffline.account));
+          assert.isTrue(isUnreachable(yield* Effect.flip(coldOffline.verifyAccount)));
+          assert.strictEqual((yield* coldOffline.chatAccount).status, "unverified");
+          assert.isTrue(Option.isNone(yield* coldOffline.account));
+
+          // 3. Cold start online: verifyAccount confirms live with Auth -> verified.
+          fake.settings.refresh = "ok";
+          const verified = yield* coldOffline.verifyAccount;
+          assert.deepStrictEqual(verified, Option.some({ issuer: fake.issuer, subject: "abc " }));
+          assert.strictEqual((yield* coldOffline.chatAccount).status, "verified");
+          assert.deepStrictEqual(
+            yield* coldOffline.account,
+            Option.some({ issuer: fake.issuer, subject: "abc " }),
+          );
+
+          // dismissOtherAccount preserves sub and verified state.
+          yield* coldOffline.dismissOtherAccount;
+          assert.strictEqual((yield* coldOffline.chatAccount).status, "verified");
+
+          // 4. Delayed verification of A finishing after sign-out + sign-in of B is dropped and
+          //    never alters B's verified account.
+          const coldA = yield* client({ nativeChatEnabled: true });
+          assert.strictEqual((yield* coldA.chatAccount).status, "unverified");
+          let refreshReached!: () => void;
+          const reached = new Promise<void>((resolve) => {
+            refreshReached = resolve;
+          });
+          let releaseRefresh!: () => void;
+          fake.settings.onRefresh = () => refreshReached();
+          fake.settings.refreshGate = new Promise<void>((resolve) => {
+            releaseRefresh = resolve;
+          });
+
+          const delayedVerify = yield* Effect.forkChild(Effect.result(coldA.verifyAccount));
+          yield* Effect.promise(() => reached);
+          // Sign out A and sign in B while A's verification is still in flight.
+          yield* coldA.signOut;
+          fake.settings.idTokenNames = { sub: "person-b", name: "Bob" };
+          yield* signInThroughBrowser(coldA, opened);
+          assert.deepStrictEqual(
+            yield* coldA.account,
+            Option.some({ issuer: fake.issuer, subject: "person-b" }),
+          );
+          assert.strictEqual((yield* coldA.chatAccount).status, "verified");
+
+          releaseRefresh();
+          fake.settings.refreshGate = undefined;
+          fake.settings.onRefresh = () => {};
+          const delayedOutcome = yield* Fiber.join(delayedVerify);
+          assert.isTrue(delayedOutcome._tag === "Failure" || Option.isNone(delayedOutcome.success));
+          assert.deepStrictEqual(
+            yield* coldA.account,
+            Option.some({ issuer: fake.issuer, subject: "person-b" }),
+          );
+          assert.strictEqual((yield* coldA.chatAccount).status, "verified");
+        }),
+      ),
+  );
+
+  it.effect(
+    "rejects exact-match `sub` mismatch on cold-start verification (e.g. 'abc' vs 'abc ') and signs out",
+    () =>
+      withHarness(({ client, fake, opened }) =>
+        Effect.gen(function* () {
+          fake.settings.idTokenNames = { sub: "abc", name: "Alice" };
+          const first = yield* client({ nativeChatEnabled: true });
+          yield* signInThroughBrowser(first, opened);
+
+          const cold = yield* client({ nativeChatEnabled: true });
+          assert.strictEqual((yield* cold.chatAccount).status, "unverified");
+          // Auth returns trailing-space `"abc "` instead of exact `"abc"` -> must NOT verify.
+          fake.settings.refreshSub = "abc ";
+          const err = yield* Effect.flip(cold.verifyAccount);
+          assert.isTrue(isSignedOut(err));
+          assert.strictEqual(yield* cold.state, "signedOut");
+          assert.strictEqual((yield* cold.chatAccount).status, "signed-out");
+          assert.isTrue(Option.isNone(yield* cold.account));
+        }),
+      ),
+  );
+
+  it.effect(
+    "treats legacy SessionRecord without `sub` as needs-sign-in, never derives owner from last-account, and never calls Auth in verifyAccount",
+    () =>
+      withHarness(({ client, fake, opened, sessionPath }) =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          fake.settings.idTokenNames = { sub: "legacy-owner", name: "Legacy" };
+          const before = yield* client({ nativeChatEnabled: false });
+          yield* signInThroughBrowser(before, opened);
+
+          // Strip `sub` from sealed session to simulate a pre-K1.1 SessionRecord, while leaving
+          // `last-account` on disk untouched.
+          const keystore = fakeKeystore();
+          const decoded = JSON.parse(keystore.open(yield* fs.readFile(sessionPath))) as Record<
+            string,
+            unknown
+          >;
+          delete decoded.sub;
+          yield* fs.writeFile(sessionPath, keystore.seal(JSON.stringify(decoded)), { mode: 0o600 });
+
+          const grantsBefore = fake.grants.length;
+          const legacy = yield* client({ nativeChatEnabled: true });
+          assert.strictEqual(yield* legacy.state, "signedIn");
+          assert.strictEqual((yield* legacy.chatAccount).status, "needs-sign-in");
+          assert.isTrue(Option.isNone(yield* legacy.account));
+          // verifyAccount returns none without contacting Auth or guessing from last-account.
+          assert.isTrue(Option.isNone(yield* legacy.verifyAccount));
+          assert.strictEqual(fake.grants.length, grantsBefore);
+          assert.strictEqual((yield* legacy.chatAccount).status, "needs-sign-in");
+          assert.isTrue(Option.isNone(yield* legacy.account));
         }),
       ),
   );

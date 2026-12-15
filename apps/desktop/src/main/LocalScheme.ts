@@ -30,9 +30,10 @@ const CONTENT_SECURITY_POLICY = [
   "object-src 'none'",
 ].join("; ");
 
-// Dedicated CSP for the isolated Lazurio Chat bundle inside `persist:lazurio-chat`: pinned
-// inline script hashes plus `'wasm-unsafe-eval'` (verified in E2E). Proxy fetch/media/image
-// access allows `lazurio-app:`, while `script-src` stays strictly `'self'`.
+// Dedicated CSP for the isolated Lazurio Chat bundle inside a verified account's Chat session
+// (`persist:lazurio-chat-account-v1-*`): pinned inline script hashes plus `'wasm-unsafe-eval'`
+// (verified in E2E). Proxy fetch/media/image access allows `lazurio-app:`, while `script-src`
+// stays strictly `'self'`.
 export const chatBundleContentSecurityPolicy = (
   inlineScriptHashes: ReadonlyArray<string>,
 ): string => {
@@ -128,7 +129,8 @@ export const serveAsset = Effect.fn("LocalScheme.serveAsset")(function* (
 
 // Serves the files of assetDirectory on lazurio-app://shell for as long as the scope lives; the
 // fixture pages only with `fixtures` (an unpackaged app under its end-to-end tests). When a
-// dedicated session is passed (such as `persist:lazurio-chat`), registers strictly on that session.
+// dedicated session is passed (such as a verified account's Chat session), registers strictly on
+// that session.
 export const serve = Effect.fn("LocalScheme.serve")(function* (
   assetDirectory: string,
   options: { readonly fixtures: boolean; readonly session?: Electron.Session },
@@ -148,8 +150,9 @@ export const serve = Effect.fn("LocalScheme.serve")(function* (
   );
 });
 
-// Serves the pinned static Lazurio Chat web bundle STRICTLY on the isolated `persist:lazurio-chat`
-// session (never on `defaultSession`), with hash-routed entrypoint and pinned script-hash CSP.
+// Serves the pinned static Lazurio Chat web bundle STRICTLY on the verified account's isolated
+// Chat session (`persist:lazurio-chat-account-v1-*`, never on `defaultSession` or the closed
+// legacy shared `persist:lazurio-chat`), with hash-routed entrypoint and pinned script-hash CSP.
 // Requests to `lazurio-app://<envId>.env/...` are delegated to the token-free main-process proxy.
 export const serveChatBundle = Effect.fn("LocalScheme.serveChatBundle")(function* (
   bundleDirectory: string,

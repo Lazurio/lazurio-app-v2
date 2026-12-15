@@ -17,6 +17,7 @@ import {
   type SignInRefusal,
   type Tracked,
   type ViewKind,
+  windowOpenDecision,
   windowOpenOf,
 } from "./Navigation.ts";
 import { popUp } from "./ContextMenu.ts";
@@ -121,27 +122,33 @@ export const hostOf = (address: string): string => URL.parse(address)?.hostname 
 
 type RefusedStep = "Navigate" | "Redirect" | "WindowOpen";
 
-// Static diagnostic tags for a `navigation refused` warning: never a URL, path, query or fragment.
+// Do not parse the address again. A later parse need not reproduce the guard's decision.
 export const refusedNavigationLog = (
   tracked: Tracked | undefined,
-  address: string,
+  destination: Destination | undefined,
   frame: Frame,
   stepName: RefusedStep,
-): {
-  readonly host: string;
-  readonly frame: Frame;
-  readonly step: RefusedStep;
-  readonly view: ViewKind | "unknown";
-  readonly underWay: ViewKind | "none";
-  readonly destination: Destination["_tag"];
-} => ({
-  host: hostOf(address),
-  frame,
-  step: stepName,
-  view: tracked?.shown.kind ?? "unknown",
-  underWay: tracked?.underWay?.view.kind ?? "none",
-  destination: destinationOf(address)._tag,
-});
+  signInRefusal?: SignInRefusal,
+) => {
+  const reason = () => {
+    if (tracked === undefined) return "unregistered";
+    if (signInRefusal !== undefined) return signInRefusal;
+    if (destination?._tag === "Blocked") return destination.reason;
+    return stepName === "WindowOpen" ? "window-policy" : "view-mismatch";
+  };
+  return {
+    frame,
+    step: stepName,
+    view: tracked?.shown.kind ?? "unknown",
+    underWay: tracked?.underWay?.view.kind ?? "none",
+    destination: destination?._tag ?? "unchecked",
+    reason: reason(),
+  } as const;
+};
+
+// A single bounded record lets the sign-in test discard the rest of the process output.
+const warnRefused = (report: ReturnType<typeof refusedNavigationLog>) =>
+  Effect.runFork(Effect.logWarning(`navigation refused ${JSON.stringify(report)}`));
 
 // Local views hosted in an isolated partition (such as Native Chat) keep full Local navigation
 // hardening but never receive AppStatus / DeviceStatus broadcasts meant for the main shell views.
@@ -232,7 +239,8 @@ const guard = (observer: NavigationObserver) => (contents: Electron.WebContents)
     opener: ((address: string) => void) | undefined,
     reportRefused: boolean,
   ): void => {
-    const open = windowOpenOf(views.get(source)?.shown, url);
+    const before = views.get(source);
+    const { action: open, destination } = windowOpenDecision(before?.shown, url);
     if (open === "SystemBrowser") {
       observer.openExternally(url);
       return;
@@ -244,12 +252,7 @@ const guard = (observer: NavigationObserver) => (contents: Electron.WebContents)
         step: "WindowOpen",
         signInRefusal: "provider",
       });
-      Effect.runFork(
-        Effect.logWarning(
-          "navigation refused",
-          refusedNavigationLog(views.get(source), url, "main", "WindowOpen"),
-        ),
-      );
+      warnRefused(refusedNavigationLog(before, destination, "main", "WindowOpen", "provider"));
       return;
     }
     if (open === "Tab" && opener !== undefined && !isBlankAddress(url)) {
@@ -258,12 +261,7 @@ const guard = (observer: NavigationObserver) => (contents: Electron.WebContents)
     }
     if (open === "Refused" && reportRefused) {
       observer.refused(url, "main");
-      Effect.runFork(
-        Effect.logWarning(
-          "navigation refused",
-          refusedNavigationLog(views.get(source), url, "main", "WindowOpen"),
-        ),
-      );
+      warnRefused(refusedNavigationLog(before, destination, "main", "WindowOpen"));
     }
   };
   contents.setWindowOpenHandler(({ url }) => {
@@ -357,9 +355,9 @@ const guard = (observer: NavigationObserver) => (contents: Electron.WebContents)
   });
   const frameOf = (isMainFrame: boolean): Frame => (isMainFrame ? "main" : "sub");
   // Moves the view's state on by one of Electron's reports and says whether it may proceed.
-  const advance = (event: NavigationStep) => {
-    const tracked = views.get(contents);
-    if (tracked === undefined) return { allowed: false, signInRefusal: undefined };
+  const advance = (event: NavigationStep, tracked: Tracked | undefined) => {
+    if (tracked === undefined)
+      return { allowed: false, signInRefusal: undefined, destination: undefined } as const;
     const outcome = step(tracked, event);
     views.set(contents, outcome.tracked);
     // No page of a finished sign-in stays in the view's history, for a page's history.back().
@@ -371,7 +369,7 @@ const guard = (observer: NavigationObserver) => (contents: Electron.WebContents)
     request: Extract<NavigationStep, { readonly _tag: "Navigate" | "Redirect" }>,
   ) => {
     const before = views.get(contents);
-    const outcome = advance(request);
+    const outcome = advance(request, before);
     if (outcome.allowed) return;
     event.preventDefault();
     observer.refused(request.address, request.frame);
@@ -383,11 +381,8 @@ const guard = (observer: NavigationObserver) => (contents: Electron.WebContents)
         ...(signInRefusal === undefined ? {} : { signInRefusal }),
       });
     }
-    Effect.runFork(
-      Effect.logWarning(
-        "navigation refused",
-        refusedNavigationLog(before, request.address, request.frame, request._tag),
-      ),
+    warnRefused(
+      refusedNavigationLog(before, outcome.destination, request.frame, request._tag, signInRefusal),
     );
     // Suppress opening an external sign-in handoff URL in the system browser: its state belongs to
     // this window's session, so continuing in the browser is a dead end.
@@ -406,7 +401,10 @@ const guard = (observer: NavigationObserver) => (contents: Electron.WebContents)
     if (event.isSameDocument) return;
     // A new page starts without the last page's click or key.
     if (event.isMainFrame) lastInput.delete(contents);
-    advance({ _tag: "Start", address: event.url, frame: frameOf(event.isMainFrame) });
+    advance(
+      { _tag: "Start", address: event.url, frame: frameOf(event.isMainFrame) },
+      views.get(contents),
+    );
   });
   contents.on("will-frame-navigate", (event) => {
     const handoff = blankHandoffs.get(contents);
@@ -428,10 +426,10 @@ const guard = (observer: NavigationObserver) => (contents: Electron.WebContents)
     check(event, { _tag: "Redirect", address: event.url, frame: frameOf(event.isMainFrame) }),
   );
   contents.on("did-navigate", (_event, url) => {
-    advance({ _tag: "Show", address: url });
+    advance({ _tag: "Show", address: url }, views.get(contents));
   });
   contents.on("did-fail-provisional-load", (_event, _code, _description, url, isMainFrame) => {
-    if (isMainFrame) advance({ _tag: "ShowError", address: url });
+    if (isMainFrame) advance({ _tag: "ShowError", address: url }, views.get(contents));
   });
   contents.on("will-attach-webview", (event) => event.preventDefault());
   contents.on("input-event", (_event, input) => {

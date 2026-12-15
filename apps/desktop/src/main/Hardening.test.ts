@@ -1,5 +1,6 @@
 // Unit tests for Hardening's `navigation refused` static diagnostic fields (#32).
 import { assert, describe, it } from "@effect/vitest";
+import * as Schema from "effect/Schema";
 import type * as Electron from "electron";
 import { vi } from "vite-plus/test";
 
@@ -19,11 +20,11 @@ import {
   registerView,
   type NavigationObserver,
 } from "./Hardening.ts";
-import { step, track } from "./Navigation.ts";
+import { destinationOf, step, track } from "./Navigation.ts";
 
 const STATIC_VIEWS = new Set(["Local", "Lazurio", "unknown"]);
 const STATIC_UNDER_WAY = new Set(["Local", "Lazurio", "none"]);
-const STATIC_DESTINATIONS = new Set(["Local", "Lazurio", "SystemBrowser", "Blocked"]);
+const STATIC_DESTINATIONS = new Set(["Local", "Lazurio", "SystemBrowser", "Blocked", "unchecked"]);
 
 type Listener = (...args: Array<unknown>) => void;
 
@@ -78,6 +79,8 @@ interface CapturedWarning {
   readonly serialized: string;
 }
 
+const decodePayload = Schema.decodeSync(Schema.fromJsonString(Schema.Unknown));
+
 const captureRefusedLog = async (run: () => void): Promise<CapturedWarning> => {
   const captured = Promise.withResolvers<CapturedWarning>();
   const capture = (...args: Array<unknown>) => {
@@ -87,7 +90,9 @@ const captureRefusedLog = async (run: () => void): Promise<CapturedWarning> => {
     if (message === undefined) return;
     captured.resolve({
       message,
-      payload: args.find((arg) => typeof arg === "object" && arg !== null),
+      payload: decodePayload(
+        message.slice(message.indexOf("navigation refused ") + "navigation refused ".length),
+      ),
       serialized: args
         .map((arg) => (typeof arg === "string" ? arg : JSON.stringify(arg)))
         .join(" "),
@@ -112,6 +117,18 @@ const silentObserver: NavigationObserver = {
 };
 
 describe("Hardening.refusedNavigationLog", () => {
+  it.each([
+    { address: "invalid", reason: "parse-type" },
+    { address: "lazurio-app://other/", reason: "local-host" },
+    { address: "data:,private", reason: "scheme" },
+    { address: "https://user:private@example.invalid/", reason: "credentials" },
+  ] as const)("separates $reason without exposing the input", ({ address, reason }) => {
+    const decision = step(track("Lazurio"), { _tag: "Redirect", frame: "main", address });
+    assert.isFalse(decision.allowed);
+    if (!decision.allowed)
+      assert.deepStrictEqual(decision.destination, { _tag: "Blocked", reason });
+  });
+
   it("reports static view, underWay and destination tags without leaking any URL part", () => {
     const authUrl =
       "https://auth.lazurio.ai/realms/workspace/protocol/openid-connect/auth?client_id=e2e&state=secret-state#frag";
@@ -120,24 +137,29 @@ describe("Hardening.refusedNavigationLog", () => {
     const credUrl = "https://user:supersecret@auth.lazurio.ai/private/path?k=v#h";
     const localUrl = "lazurio-app://shell/index.html?token=local-secret#waiting";
 
-    const unregistered = refusedNavigationLog(undefined, authUrl, "main", "Redirect");
+    const unregistered = refusedNavigationLog(undefined, undefined, "main", "Redirect");
     assert.deepStrictEqual(unregistered, {
-      host: "auth.lazurio.ai",
       frame: "main",
       step: "Redirect",
       view: "unknown",
       underWay: "none",
-      destination: "Lazurio",
+      destination: "unchecked",
+      reason: "unregistered",
     });
 
-    const localView = refusedNavigationLog(track("Local"), authUrl, "main", "Navigate");
+    const localView = refusedNavigationLog(
+      track("Local"),
+      destinationOf(authUrl),
+      "main",
+      "Navigate",
+    );
     assert.deepStrictEqual(localView, {
-      host: "auth.lazurio.ai",
       frame: "main",
       step: "Navigate",
       view: "Local",
       underWay: "none",
       destination: "Lazurio",
+      reason: "view-mismatch",
     });
 
     const started = step(track("Lazurio"), {
@@ -145,34 +167,44 @@ describe("Hardening.refusedNavigationLog", () => {
       address: underWayUrl,
       frame: "main",
     }).tracked;
-    const withUnderWay = refusedNavigationLog(started, ssoUrl, "main", "Redirect");
+    const withUnderWay = refusedNavigationLog(started, destinationOf(ssoUrl), "main", "Redirect");
     assert.deepStrictEqual(withUnderWay, {
-      host: "sso.corp.example",
       frame: "main",
       step: "Redirect",
       view: "Lazurio",
       underWay: "Lazurio",
       destination: "SystemBrowser",
+      reason: "view-mismatch",
     });
 
-    const blocked = refusedNavigationLog(track("Lazurio"), credUrl, "sub", "Navigate");
+    const blocked = refusedNavigationLog(
+      track("Lazurio"),
+      destinationOf(credUrl),
+      "sub",
+      "Navigate",
+    );
     assert.deepStrictEqual(blocked, {
-      host: "auth.lazurio.ai",
       frame: "sub",
       step: "Navigate",
       view: "Lazurio",
       underWay: "none",
       destination: "Blocked",
+      reason: "credentials",
     });
 
-    const localDest = refusedNavigationLog(track("Lazurio"), localUrl, "main", "WindowOpen");
+    const localDest = refusedNavigationLog(
+      track("Lazurio"),
+      destinationOf(localUrl),
+      "main",
+      "WindowOpen",
+    );
     assert.deepStrictEqual(localDest, {
-      host: "shell",
       frame: "main",
       step: "WindowOpen",
       view: "Lazurio",
       underWay: "none",
       destination: "Local",
+      reason: "window-policy",
     });
 
     for (const entry of [unregistered, localView, withUnderWay, blocked, localDest]) {
@@ -231,12 +263,12 @@ describe("Hardening.guardWebContents refusal logging", () => {
     assert.isTrue(prevented);
     assert.include(logged.message, "navigation refused");
     assert.deepStrictEqual(logged.payload, {
-      host: "sso.corp.example",
       frame: "main",
       step: "Redirect",
       view: "Lazurio",
       underWay: "Lazurio",
       destination: "SystemBrowser",
+      reason: "view-mismatch",
     });
     assert.notInclude(logged.serialized, "https://");
     assert.notInclude(logged.serialized, "oauth2");
@@ -246,7 +278,7 @@ describe("Hardening.guardWebContents refusal logging", () => {
     assert.notInclude(logged.serialized, "env.e2e.lazurio.io");
   });
 
-  it("logs view: 'unknown' and destination: 'Lazurio' when an unregistered WebContents redirects", async () => {
+  it("reports an unregistered redirect without inferring a destination", async () => {
     const fake = makeFakeContents();
     guardWebContents(silentObserver)(fake.contents);
 
@@ -264,12 +296,12 @@ describe("Hardening.guardWebContents refusal logging", () => {
     assert.isTrue(prevented);
     assert.include(logged.message, "navigation refused");
     assert.deepStrictEqual(logged.payload, {
-      host: "auth.lazurio.ai",
       frame: "main",
       step: "Redirect",
       view: "unknown",
       underWay: "none",
-      destination: "Lazurio",
+      destination: "unchecked",
+      reason: "unregistered",
     });
     assert.notInclude(logged.serialized, "realms");
     assert.notInclude(logged.serialized, "secret-state");
@@ -300,12 +332,12 @@ describe("Hardening.guardWebContents refusal logging", () => {
 
     assert.include(logged.message, "navigation refused");
     assert.deepStrictEqual(logged.payload, {
-      host: "accounts.google.com",
       frame: "main",
       step: "WindowOpen",
       view: "Lazurio",
       underWay: "none",
-      destination: "SystemBrowser",
+      destination: "unchecked",
+      reason: "provider",
     });
     assert.notInclude(logged.serialized, "secret-google");
     assert.notInclude(logged.serialized, "/o/oauth2");
@@ -331,12 +363,12 @@ describe("Hardening.guardWebContents refusal logging", () => {
     assert.isTrue(prevented);
     assert.include(logged.message, "navigation refused");
     assert.deepStrictEqual(logged.payload, {
-      host: "auth.lazurio.ai",
       frame: "main",
       step: "Navigate",
       view: "Local",
       underWay: "none",
       destination: "Lazurio",
+      reason: "view-mismatch",
     });
     assert.notInclude(logged.serialized, "realms");
     assert.notInclude(logged.serialized, "secret-nav");
@@ -373,16 +405,112 @@ describe("Hardening.guardWebContents refusal logging", () => {
     assert.isTrue(prevented);
     assert.include(logged.message, "navigation refused");
     assert.deepStrictEqual(logged.payload, {
-      host: "shell",
       frame: "main",
       step: "WindowOpen",
       view: "Lazurio",
       underWay: "none",
       destination: "Local",
+      reason: "window-policy",
     });
     assert.notInclude(logged.serialized, "lazurio-app://");
     assert.notInclude(logged.serialized, "index.html");
     assert.notInclude(logged.serialized, "secret-local");
     assert.notInclude(logged.serialized, "#w");
   });
+});
+
+describe("the redirect decision for an Environment sign-in", () => {
+  const auth = "https://auth.lazurio.ai/realms/workspace?state=synthetic#private";
+  it("reads the event address once and allows an ordinary Auth redirect", () => {
+    const fake = makeFakeContents();
+    registerView(fake.contents, "Lazurio");
+    guardWebContents(silentObserver)(fake.contents);
+    let reads = 0;
+    let prevented = false;
+    fake.emit("will-redirect", {
+      get url() {
+        reads++;
+        return reads === 1 ? auth : "about:blank";
+      },
+      isMainFrame: true,
+      preventDefault: () => {
+        prevented = true;
+      },
+    });
+    assert.strictEqual(reads, 1);
+    assert.isFalse(prevented);
+  });
+
+  it.each([
+    { reason: "parse-type", failure: new TypeError("private") },
+    { reason: "parse-range", failure: new RangeError("private") },
+    { reason: "parse-error", failure: new Error("private") },
+    { reason: "parse-other", failure: "private" },
+  ])(
+    "keeps the original $reason refusal even when later parsing succeeds",
+    async ({ reason, failure }) => {
+      const fake = makeFakeContents();
+      registerView(fake.contents, "Lazurio");
+      let prevented = 0;
+      let opened = 0;
+      let refused = 0;
+      let reads = 0;
+      guardWebContents({
+        openExternally: () => {
+          opened++;
+        },
+        refused: () => {
+          refused++;
+        },
+      })(fake.contents);
+      fake.emit("did-start-navigation", {
+        isMainFrame: true,
+        isSameDocument: false,
+        url: "https://launchpad.example.lazurio.io/",
+      });
+      let parses = 0;
+      // A one-shot parser fault models a possible discrepancy, not the cause of the CI failure.
+      const nativeURL = URL;
+      const logged = await captureRefusedLog(() => {
+        vi.stubGlobal(
+          "URL",
+          new Proxy(nativeURL, {
+            construct(target, args) {
+              if (args[0] === auth && ++parses === 1) throw failure;
+              return Reflect.construct(target, args);
+            },
+          }),
+        );
+        try {
+          fake.emit("will-redirect", {
+            get url() {
+              reads++;
+              return auth;
+            },
+            isMainFrame: true,
+            preventDefault: () => {
+              prevented++;
+            },
+          });
+        } finally {
+          vi.unstubAllGlobals();
+        }
+      });
+      assert.strictEqual(reads, 1);
+      assert.strictEqual(prevented, 1);
+      assert.strictEqual(refused, 1);
+      assert.strictEqual(opened, 0);
+      // Only the existing external-browser policy checks the target again.
+      assert.strictEqual(parses, 2);
+      assert.isFalse(logged.serialized.includes("private"));
+      assert.deepStrictEqual(logged.payload, {
+        frame: "main",
+        step: "Redirect",
+        view: "Lazurio",
+        underWay: "Lazurio",
+        destination: "Blocked",
+        reason,
+      });
+    },
+  );
 });

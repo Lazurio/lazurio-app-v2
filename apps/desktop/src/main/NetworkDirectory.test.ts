@@ -122,6 +122,7 @@ const fakeAuth = (
         reads += 1;
         return answer();
       }),
+      environmentDirectory: () => Effect.die("unexpected Environment directory read"),
       nativeChatPairingToken: Effect.fail(
         new NativeChatPairingAuthError({ reason: "scope-not-granted" }),
       ),

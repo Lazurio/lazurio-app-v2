@@ -8,6 +8,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Base64Url from "effect/encoding/Base64Url";
 import * as FileSystem from "effect/FileSystem";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import type * as HttpClientResponse from "effect/http/HttpClientResponse";
@@ -22,6 +23,7 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import type { Locale } from "../ui/messages.ts";
+import { classifyDirectory } from "./AppEnvironmentDirectory.ts";
 import { LAZURIO_AUTH_ISSUER } from "./Navigation.ts";
 import { NO_KEYSTORE, type Keystore } from "./NodeKeys.ts";
 import { SIGN_IN_PAGE_HEADERS, signInPage, type SignInOutcome } from "./SignInPage.ts";
@@ -40,6 +42,7 @@ export const NETWORK_DIRECTORY_SCOPE = "lazurio-network-directory";
 // The optional scope whose access token Lazurio Auth issues for native Chat pairing with an
 // Environment's Launchpad. Requested only when nativeChatEnabled is true; kept in main process.
 export const NATIVE_CHAT_PAIRING_SCOPE = "lazurio-native-chat-pairing";
+const ENVIRONMENT_DIRECTORY_SCOPE = "lazurio-environment-directory";
 const NETWORK_DIRECTORY_SCHEMA = "lazurio.network-directory.v1";
 
 const DEFAULT_SIGN_IN_TIMEOUT = Duration.minutes(5);
@@ -312,6 +315,10 @@ export interface AuthClientShape {
     ReadonlyArray<DirectoryNetwork>,
     NetworkDirectoryError | SignedOutError | AuthUnreachableError
   >;
+  // Main-process diagnostics only. Requires an explicit scope and a verified session.
+  readonly environmentDirectory: (
+    sessionId: string,
+  ) => Effect.Effect<ReturnType<typeof classifyDirectory>>;
   // Refreshes a single-scope, single-audience access token for native Chat pairing, kept strictly
   // in the main process. Fails with scope-not-granted without signing out when disabled or absent.
   readonly nativeChatPairingToken: Effect.Effect<
@@ -342,6 +349,8 @@ const TokenResponse = Schema.Struct({
 });
 type TokenResponse = typeof TokenResponse.Type;
 const decodeTokenResponse = Schema.decodeUnknownOption(TokenResponse);
+// Only for disposing of a rotation when the rest of the response cannot be trusted.
+const decodeRotation = Schema.decodeUnknownOption(Schema.Struct({ refresh_token: Schema.String }));
 const decodeTokenError = Schema.decodeUnknownOption(Schema.Struct({ error: Schema.String }));
 
 const IdTokenClaims = Schema.Struct({
@@ -393,6 +402,9 @@ const decodeHandOverRefusal = Schema.decodeUnknownOption(
 // An access token's audiences and identity claims, read only to check what Lazurio Auth answered;
 // the token is verified by Auth, which takes it.
 const AccessTokenClaims = Schema.Struct({
+  azp: Schema.optional(Schema.Unknown),
+  iat: Schema.optional(Schema.Unknown),
+  exp: Schema.optional(Schema.Unknown),
   iss: Schema.optional(Schema.String),
   sub: Schema.optional(Schema.String),
   aud: Schema.optional(Schema.Union([Schema.String, Schema.Array(Schema.String)])),
@@ -923,16 +935,52 @@ export const layer = (options: AuthClientOptions) =>
           return yield* new SignedOutError();
         }
         if (response.status !== 200) return yield* unreachable(response.status);
-        const tokens = decodeTokenResponse(yield* jsonOf(response));
-        if (Option.isNone(tokens) || tokens.value.token_type.toLowerCase() !== "bearer") {
-          return yield* unreachable(200);
-        }
-        const rotated = tokens.value.refresh_token;
-        // A sign-out while the refresh waited wins: its rotated token is revoked too.
+        const directory = scope === ENVIRONMENT_DIRECTORY_SCOPE;
+        const body = yield* jsonOf(response);
+        const tokens = Option.filter(
+          decodeTokenResponse(body),
+          (token) => token.token_type.toLowerCase() === "bearer",
+        );
+        if (!directory && Option.isNone(tokens)) return yield* unreachable(200);
+        const claims = Option.flatMap(tokens, (token) =>
+          decodeAccessTokenClaims(
+            Result.getOrElse(
+              Base64Url.decodeString(token.access_token.split(".")[1] ?? ""),
+              () => "",
+            ),
+          ),
+        );
+        const owner = Option.getOrUndefined(claims);
+        const rotated = Option.isSome(tokens)
+          ? tokens.value.refresh_token
+          : Option.getOrUndefined(decodeRotation(body))?.refresh_token;
+        // A successful refresh may have spent the old credential even when its
+        // access token is unusable. Settle the rotation before rejecting the read.
         const stillSignedIn = yield* files.withPermits(1)(
           Effect.gen(function* () {
             if (!stillCurrent()) {
-              if (rotated !== undefined) yield* leaveToRevoke(rotated);
+              // Never revoke the replacement's own credential on a late answer.
+              if (
+                rotated !== undefined &&
+                (!directory ||
+                  Option.isNone(session) ||
+                  rotated !== Redacted.value(session.value.refreshToken))
+              ) {
+                yield* leaveToRevoke(rotated);
+              }
+              return false;
+            }
+            if (
+              directory &&
+              (owner?.iss !== issuer || owner.sub !== current.subject || owner.azp !== CLIENT_ID)
+            ) {
+              // No trusted owner. The returned credential is only for the existing
+              // revocation queue. Its HTTP work runs outside both locks.
+              yield* Effect.uninterruptible(
+                leaveToRevoke(rotated ?? Redacted.value(current.refreshToken)).pipe(
+                  Effect.andThen(endSession),
+                ),
+              );
               return false;
             }
             if (rotated !== undefined && Option.isSome(session)) {
@@ -943,13 +991,26 @@ export const layer = (options: AuthClientOptions) =>
             return true;
           }),
         );
-        if (!stillSignedIn) return yield* new SignedOutError();
-        const claims = decodeAccessTokenClaims(
-          Result.getOrElse(
-            Base64Url.decodeString(tokens.value.access_token.split(".")[1] ?? ""),
-            () => "",
-          ),
-        );
+        if (!stillSignedIn || Option.isNone(tokens)) return yield* new SignedOutError();
+        if (directory) {
+          // Auth bounds both age and lifetime. A bad time bars this GET, but
+          // does not invalidate a rotation from the same verified owner.
+          const now = Math.floor((yield* Clock.currentTimeMillis) / 1000);
+          const iat = owner?.iat;
+          const exp = owner?.exp;
+          if (
+            typeof iat !== "number" ||
+            !Number.isSafeInteger(iat) ||
+            iat > now ||
+            now - iat > 300 ||
+            typeof exp !== "number" ||
+            !Number.isSafeInteger(exp) ||
+            exp <= now ||
+            exp <= iat ||
+            exp - iat > 300
+          )
+            return yield* unreachable(200);
+        }
         const audience = Option.map(claims, ({ aud }) =>
           aud === undefined ? [] : typeof aud === "string" ? [aud] : aud,
         );
@@ -1535,6 +1596,71 @@ export const layer = (options: AuthClientOptions) =>
             handOver: Redacted.make(answer.value.handOver, { label: "handOver" }),
             expiresIn: Duration.seconds(answer.value.expiresIn),
           } satisfies HandOver;
+        }),
+        // Only a diagnostic for the caller's verified sign-in. A queued read must never
+        // adopt a replacement session, even when the new subject is identical.
+        environmentDirectory: Effect.fn("AuthClient.environmentDirectory")(function* (
+          sessionId: string,
+        ) {
+          const started = generation;
+          const active = () =>
+            generation === started &&
+            !signingIn &&
+            Option.isSome(session) &&
+            session.value.sessionId === sessionId &&
+            session.value.verified &&
+            session.value.subject !== undefined;
+          const unauthorized = classifyDirectory(401, null);
+          const denied = classifyDirectory(403, null);
+          const unavailable = classifyDirectory(503, null);
+          if (!active()) return unauthorized;
+          if (!requestedScopes.includes(ENVIRONMENT_DIRECTORY_SCOPE)) return denied;
+
+          // Check again at the actual fetch boundary, including after discovery.
+          const fetch = yield* FetchHttpClient.Fetch;
+          const guardedFetch: typeof globalThis.fetch = (input, init) =>
+            active() ? fetch(input, init) : Promise.reject(new Error("session changed"));
+          const read = Effect.gen(function* () {
+            const refreshed = yield* lock.withPermits(1)(
+              Effect.gen(function* () {
+                // A sign-out can already be sealing the revocation while its session is
+                // still in memory. Sample the latest rotation after that write, never
+                // holding the file lock over HTTP.
+                const current = yield* files.withPermits(1)(Effect.sync(() => session));
+                if (!active() || Option.isNone(current)) return yield* new SignedOutError();
+                if (!scopesOf(current.value.scope).has(ENVIRONMENT_DIRECTORY_SCOPE))
+                  return Option.none();
+                return yield* refresh(current.value, ENVIRONMENT_DIRECTORY_SCOPE);
+              }),
+            );
+            if (!active()) return unauthorized;
+            if (Option.isNone(refreshed)) return denied;
+            const grant = refreshed.value;
+            if (
+              grant.scope !== ENVIRONMENT_DIRECTORY_SCOPE ||
+              Option.getOrUndefined(grant.jwtScope) !== ENVIRONMENT_DIRECTORY_SCOPE ||
+              grant.audiences.length !== 1 ||
+              grant.audiences[0] !== ENVIRONMENT_DIRECTORY_SCOPE
+            )
+              return denied;
+            const response = yield* send(
+              HttpClientRequest.get(`${issuer}/lazurio-environment-directory/environments`).pipe(
+                HttpClientRequest.bearerToken(grant.token),
+              ),
+            );
+            if (!active()) return unauthorized;
+            return classifyDirectory(response.status, yield* jsonOf(response));
+          });
+          const result = yield* read.pipe(
+            Effect.provideService(FetchHttpClient.RequestInit, {
+              redirect: "error",
+              credentials: "omit",
+              cache: "no-store",
+            }),
+            Effect.provideService(FetchHttpClient.Fetch, guardedFetch),
+            Effect.orElseSucceed(() => unavailable),
+          );
+          return active() ? result : unauthorized;
         }),
         networks: Effect.gen(function* () {
           if (Option.isNone(session)) return yield* new SignedOutError();

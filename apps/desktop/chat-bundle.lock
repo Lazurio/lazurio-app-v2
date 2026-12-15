@@ -1,10 +1,10 @@
 {
   "schema": "lazurio.chat-bundle-lock.v1",
   "repository": "Lazurio/t3code",
-  "commit": "d3ec23feb33f25e61824b226dcced707ecb3a5ad",
+  "commit": "327c170cb5953c7606e250bd4edb319fbe8fee9d",
   "bundleSchema": "lazurio.chat-bundle.v1",
   "bridgeContract": "lazurio.remote-desktop-bridge.v2",
-  "manifestSha256": "362148199b1e118e5a7828c82e63691b87b184f91b422a5f91c719a587b44719",
+  "manifestSha256": "eba16ab14b22fbef4ccf42f49948256ca0a3072c3cf206fb1bd1cfb8088e2da2",
   "inlineScriptHashes": [
     "sha256-kQQukOWY52YTDT9vVm/Fa2ynB5Tblvn2R/MIUVyyt+Y=",
     "sha256-x5+4NvzyVMgn7/N/JAsse02vaxf3BFR+Lxrb8Mez7Do=",

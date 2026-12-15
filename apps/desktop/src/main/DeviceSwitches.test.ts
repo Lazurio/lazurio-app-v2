@@ -83,6 +83,7 @@ const fakeAuth = (initial: AuthState) =>
       dismissOtherAccount: Effect.void,
       finishElsewhere: () => Effect.void,
       networks: Effect.succeed([]),
+      environmentDirectory: () => Effect.die("unexpected Environment directory read"),
       nativeChatPairingToken: Effect.fail(
         new NativeChatPairingAuthError({ reason: "scope-not-granted" }),
       ),

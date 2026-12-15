@@ -10,7 +10,7 @@ import * as NodeHttp from "node:http";
 // @effect-diagnostics-next-line nodeBuiltinImport:off - The test resolves the app and its fixture on disk.
 import * as NodePath from "node:path";
 
-import { afterAll, assert, beforeAll, describe, it } from "@effect/vitest";
+import { afterAll, assert, beforeAll, describe, it, onTestFinished } from "@effect/vitest";
 import { _electron, type ElectronApplication } from "playwright-core";
 
 import { localPage } from "./local-page.ts";
@@ -28,9 +28,29 @@ let child: ReturnType<ElectronApplication["process"]>;
 const output: Array<string> = [];
 let signIns = 0;
 let revocationCount = 0;
-let revokedSignIn: number | undefined;
-let revocationAsked = Promise.withResolvers<void>();
-let revocationAnswer = Promise.withResolvers<void>();
+
+interface Revocation {
+  readonly signIn: number;
+  readonly asked: PromiseWithResolvers<void>;
+  readonly answer: PromiseWithResolvers<void>;
+  matchedSignIn?: number;
+  answered: boolean;
+}
+
+let pendingRevocation: Revocation | undefined;
+
+const release = (revocation: Revocation) => {
+  if (pendingRevocation !== revocation) return;
+  pendingRevocation = undefined;
+  revocation.answer.resolve();
+};
+
+const assertHeld = (revocation: Revocation) => {
+  assert.strictEqual(signIns, revocation.signIn);
+  assert.isTrue(pendingRevocation === revocation);
+  assert.isTrue(revocation.matchedSignIn === revocation.signIn);
+  assert.isFalse(revocation.answered);
+};
 
 const segment = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
 const nonces = new Map<string, string>();
@@ -121,13 +141,18 @@ const serveAuth = async (request: NodeHttp.IncomingMessage, response: NodeHttp.S
       revocationCount += 1;
       const requestNumber = revocationCount;
       note(`auth revocation asked #${requestNumber}`);
-      // Only the latest sign-in's token waits for the test. One an earlier test's quit cut off is
-      // sent again at the start (AuthClient.revokeLeftOver) and answered at once, so it neither
-      // stands in for the sign-out's own request nor holds its revocations.
-      if (token === `refresh-${signIns}`) {
-        revokedSignIn = signIns;
-        revocationAsked.resolve();
-        await revocationAnswer.promise;
+      // A startup retry can arrive before the next sign-in, while signIns still names the
+      // previous session. Only the sign-out under test can hold a request, and only once.
+      const revocation = pendingRevocation;
+      if (
+        revocation !== undefined &&
+        revocation.matchedSignIn === undefined &&
+        token === `refresh-${revocation.signIn}`
+      ) {
+        revocation.matchedSignIn = signIns;
+        revocation.asked.resolve();
+        await revocation.answer.promise;
+        revocation.answered = true;
         restartsAtAnswer.push(restarts());
         note(`auth answers #${requestNumber}`);
       }
@@ -225,7 +250,6 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  revocationAnswer.resolve();
   if (child?.exitCode === null && child.signalCode === null) await app.close();
   removeUserData(userData);
   auth?.closeAllConnections();
@@ -256,6 +280,7 @@ const signOutWhileARestartWaits = async () => {
   await strip.locator('[data-strip-label="agent"]').waitFor();
   // The sign-in brings a new list, whose restart waits for the agent.
   const from = output.join("").length;
+  const expectedSignIn = signIns + 1;
   void strip.evaluate(() => window.lazurio.signIn());
   await printed("lazurio-app-e2e system-browser ", from);
   const address = /lazurio-app-e2e system-browser (\S+)/u.exec(output.join("").slice(from))?.[1];
@@ -263,23 +288,34 @@ const signOutWhileARestartWaits = async () => {
   // @effect-diagnostics-next-line globalFetch:off - The person's browser, outside the app and Effect.
   await fetch(address);
   await printed("network directory saved", from);
+  assert.strictEqual(signIns, expectedSignIn);
   assert.strictEqual(count("lazurio-app-e2e restart app"), 0);
   // The sign-out: Lazurio Auth holds its answer to the revocation, and the agent stops meanwhile.
   const ended = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+  const revocation: Revocation = {
+    signIn: expectedSignIn,
+    asked: Promise.withResolvers<void>(),
+    answer: Promise.withResolvers<void>(),
+    answered: false,
+  };
+  assert.isTrue(pendingRevocation === undefined);
+  onTestFinished(() => release(revocation));
+  pendingRevocation = revocation;
   note("test signs out");
   void strip.evaluate(() => window.lazurio.signOut()).catch(() => undefined);
-  await revocationAsked.promise;
+  await revocation.asked.promise;
   await strip.evaluate(() => window.lazurio.device.stop()).catch(() => undefined);
   await printed("a restart waits for the sign-out to end", from);
   note("app says a restart waits for the sign-out");
   assert.strictEqual(count("lazurio-app-e2e restart app"), 0);
-  return { from, ended };
+  return { from, ended, revocation };
 };
 
 describe("Lazurio App GEN4's restarts during a sign-out", () => {
   it("holds the new list's restart until the sign-out's revocation answered, then restarts once", async () => {
-    const { from, ended } = await signOutWhileARestartWaits();
-    revocationAnswer.resolve();
+    const { from, ended, revocation } = await signOutWhileARestartWaits();
+    assertHeld(revocation);
+    release(revocation);
     await ended;
     // No restart before Lazurio Auth answered, and exactly one after it.
     assert.strictEqual(restartsAtAnswer.length, 1);
@@ -314,14 +350,13 @@ describe("Lazurio App GEN4's restarts during a sign-out", () => {
     "starts nothing again when $name during the sign-out ($index)",
     async ({ name, end }) => {
       await launch();
-      revocationAsked = Promise.withResolvers<void>();
-      revocationAnswer = Promise.withResolvers<void>();
-      const { from, ended } = await signOutWhileARestartWaits();
+      const { from, ended, revocation } = await signOutWhileARestartWaits();
       // The app ends first; only then does Lazurio Auth answer the revocation.
       note(`test ends the app: ${name}`);
+      assertHeld(revocation);
       await end();
       note("test lets Auth answer");
-      revocationAnswer.resolve();
+      release(revocation);
       await ended;
       note("app process exited");
       process.stdout.write(`timeline of "${name}":\n${timeline()}\n`);
@@ -329,7 +364,7 @@ describe("Lazurio App GEN4's restarts during a sign-out", () => {
       assert.isFalse(output.join("").slice(from).includes("lazurio-app-e2e restart app"));
       // This sign-out's token was revoked. One a quit cut off is sent again at the next start
       // (AuthClient.revokeLeftOver), so the count alone says nothing.
-      assert.isTrue(revokedSignIn === signIns);
+      assert.isTrue(revocation.matchedSignIn === signIns);
     },
   );
 });

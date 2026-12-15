@@ -14,7 +14,17 @@ export type Destination =
   // Anything else on the web, which the system's browser opens.
   | { readonly _tag: "SystemBrowser" }
   // An address the app never opens anywhere (credentials, file:, javascript:, data:, unknown).
-  | { readonly _tag: "Blocked" };
+  | {
+      readonly _tag: "Blocked";
+      readonly reason:
+        | "parse-type"
+        | "parse-range"
+        | "parse-error"
+        | "parse-other"
+        | "local-host"
+        | "scheme"
+        | "credentials";
+    };
 
 // What a view of the app shows, fixed when the app creates the view.
 export type ViewKind = "Local" | "Lazurio";
@@ -106,14 +116,19 @@ export const destinationOf = (address: string): Destination => {
   let url: URL;
   try {
     url = new URL(address);
-  } catch {
-    return { _tag: "Blocked" };
+  } catch (error) {
+    // Keep only a fixed category. A parser error can contain the entire input.
+    if (!Error.isError(error)) return { _tag: "Blocked", reason: "parse-other" };
+    if (error instanceof TypeError) return { _tag: "Blocked", reason: "parse-type" };
+    if (error instanceof RangeError) return { _tag: "Blocked", reason: "parse-range" };
+    return { _tag: "Blocked", reason: "parse-error" };
   }
   if (url.protocol === `${LOCAL_SCHEME}:`) {
-    return url.host === LOCAL_HOST ? { _tag: "Local" } : { _tag: "Blocked" };
+    return url.host === LOCAL_HOST ? { _tag: "Local" } : { _tag: "Blocked", reason: "local-host" };
   }
-  if (url.protocol !== "https:" && url.protocol !== "http:") return { _tag: "Blocked" };
-  if (url.username !== "" || url.password !== "") return { _tag: "Blocked" };
+  if (url.protocol !== "https:" && url.protocol !== "http:")
+    return { _tag: "Blocked", reason: "scheme" };
+  if (url.username !== "" || url.password !== "") return { _tag: "Blocked", reason: "credentials" };
   if (url.protocol === "https:" && isLazurioHost(url.hostname)) return { _tag: "Lazurio" };
   return { _tag: "SystemBrowser" };
 };
@@ -176,16 +191,27 @@ export const isSignInTarget = (address: string): boolean => {
 const isEmptyFrame = (address: string): boolean =>
   address === "about:blank" || address === "about:srcdoc";
 
+type LoadDecision =
+  | { readonly allowed: true }
+  | { readonly allowed: false; readonly destination: Destination };
+
+const allowed = { allowed: true } as const;
+
 // Whether a frame of a view may load the address: only what the view is for, in every frame. A
 // subframe may also be an empty frame of its page. The main frame of a Lazurio view may also show
 // GitHub's sign-in pages, but only inside a sign-in of Lazurio Auth. Everything else is refused,
 // in the main frame and in every subframe alike.
-export const mayLoad = (view: ViewState | undefined, address: string, frame: Frame): boolean => {
-  if (view === undefined) return false;
-  if (frame === "sub" && isEmptyFrame(address)) return true;
-  if (destinationOf(address)._tag === view.kind) return true;
-  return frame === "main" && view.kind === "Lazurio" && view.signingIn && isGitHubSignIn(address);
+const decideLoad = (view: ViewState, address: string, frame: Frame): LoadDecision => {
+  if (frame === "sub" && isEmptyFrame(address)) return allowed;
+  const destination = destinationOf(address);
+  if (destination._tag === view.kind) return allowed;
+  if (frame === "main" && view.kind === "Lazurio" && view.signingIn && isGitHubSignIn(address))
+    return allowed;
+  return { allowed: false, destination };
 };
+
+export const mayLoad = (view: ViewState | undefined, address: string, frame: Frame): boolean =>
+  view !== undefined && decideLoad(view, address, frame).allowed;
 
 const GOOGLE_SIGN_IN_HOST = "accounts.google.com";
 const APPLE_SIGN_IN_HOST = "appleid.apple.com";
@@ -242,15 +268,27 @@ const isExternalSignInRedirect = (
 // Inside a sign-in no page opens a tab (ADR 0002).
 export type WindowOpen = "Tab" | "SystemBrowser" | "SignInProvider" | "Refused";
 
-export const windowOpenOf = (opener: ViewState | undefined, address: string): WindowOpen => {
+export const windowOpenDecision = (
+  opener: ViewState | undefined,
+  address: string,
+): {
+  readonly action: WindowOpen;
+  readonly destination: Destination | undefined;
+} => {
   if (opener?.kind === "Lazurio" && opener.signingIn && isExternalSignInProvider(address)) {
-    return "SignInProvider";
+    return { action: "SignInProvider", destination: undefined };
   }
-  const destination = destinationOf(address)._tag;
-  if (destination === "SystemBrowser") return "SystemBrowser";
-  if (opener?.kind !== "Lazurio" || opener.signingIn) return "Refused";
-  return destination === "Lazurio" || address === "about:blank" ? "Tab" : "Refused";
+  const destination = destinationOf(address);
+  if (destination._tag === "SystemBrowser") return { action: "SystemBrowser", destination };
+  if (opener?.kind !== "Lazurio" || opener.signingIn) return { action: "Refused", destination };
+  return {
+    action: destination._tag === "Lazurio" || address === "about:blank" ? "Tab" : "Refused",
+    destination,
+  };
 };
+
+export const windowOpenOf = (opener: ViewState | undefined, address: string): WindowOpen =>
+  windowOpenDecision(opener, address).action;
 
 // The view after its main frame was allowed to go to the address. A sign-in starts on Lazurio
 // Auth, continues on GitHub's sign-in pages and ends on any other page.
@@ -293,31 +331,30 @@ export type NavigationStep =
 // - "external": server redirect from GitHub's sign-in to another foreign HTTP(S) domain
 export type SignInRefusal = "provider" | "external";
 
-export interface StepOutcome {
-  readonly allowed: boolean;
+export type StepOutcome = LoadDecision & {
   readonly tracked: Tracked;
   // The main frame left a sign-in for another page; the view forgets the sign-in's pages.
   readonly signInEnded: boolean;
   // Set when the main frame was refused while leaving an in-window sign-in for another domain.
   readonly signInRefusal: SignInRefusal | undefined;
-}
+};
 
 export const step = (tracked: Tracked, event: NavigationStep): StepOutcome => {
   const outcome = (
-    allowed: boolean,
+    decision: LoadDecision,
     next: Tracked,
     signInEnded = false,
     signInRefusal?: SignInRefusal,
   ): StepOutcome => ({
-    allowed,
+    ...decision,
     tracked: next,
     signInEnded,
     signInRefusal,
   });
   switch (event._tag) {
     case "Start":
-      if (event.frame === "sub") return outcome(true, tracked);
-      return outcome(true, {
+      if (event.frame === "sub") return outcome(allowed, tracked);
+      return outcome(allowed, {
         ...tracked,
         underWay: {
           address: event.address,
@@ -326,11 +363,12 @@ export const step = (tracked: Tracked, event: NavigationStep): StepOutcome => {
       });
     case "Navigate": {
       // A page navigates from the page its view shows, never from a navigation under way.
-      if (mayLoad(tracked.shown, event.address, event.frame)) return outcome(true, tracked);
+      const decision = decideLoad(tracked.shown, event.address, event.frame);
+      if (decision.allowed) return outcome(decision, tracked);
       // Its Start came just before; a refused navigation never runs.
       const refusedStart = event.frame === "main" && tracked.underWay?.address === event.address;
       return outcome(
-        false,
+        decision,
         refusedStart ? { ...tracked, underWay: undefined } : tracked,
         false,
         event.frame === "main" && tracked.shown.signingIn && isExternalSignInProvider(event.address)
@@ -340,10 +378,11 @@ export const step = (tracked: Tracked, event: NavigationStep): StepOutcome => {
     }
     case "Redirect": {
       if (event.frame === "sub")
-        return outcome(mayLoad(tracked.shown, event.address, "sub"), tracked);
+        return outcome(decideLoad(tracked.shown, event.address, "sub"), tracked);
       // A redirect continues the navigation under way. Without one, no sign-in carries over.
       const from = tracked.underWay?.view ?? notSigningIn(tracked.shown);
-      if (!mayLoad(from, event.address, "main")) {
+      const decision = decideLoad(from, event.address, "main");
+      if (!decision.allowed) {
         const refusal: SignInRefusal | undefined = !from.signingIn
           ? undefined
           : isExternalSignInProvider(event.address)
@@ -351,9 +390,9 @@ export const step = (tracked: Tracked, event: NavigationStep): StepOutcome => {
             : isExternalSignInRedirect(tracked.underWay?.address, event.address)
               ? "external"
               : undefined;
-        return outcome(false, { ...tracked, underWay: undefined }, false, refusal);
+        return outcome(decision, { ...tracked, underWay: undefined }, false, refusal);
       }
-      return outcome(true, {
+      return outcome(allowed, {
         ...tracked,
         underWay: { address: event.address, view: afterNavigation(from, event.address, "main") },
       });
@@ -365,14 +404,14 @@ export const step = (tracked: Tracked, event: NavigationStep): StepOutcome => {
           ? tracked.underWay.view
           : afterNavigation(notSigningIn(tracked.shown), event.address, "main");
       return outcome(
-        true,
+        allowed,
         { shown: view, underWay: undefined },
         tracked.shown.signingIn && !view.signingIn,
       );
     }
     case "ShowError":
       return outcome(
-        true,
+        allowed,
         {
           shown: notSigningIn(tracked.shown),
           underWay: tracked.underWay?.address === event.address ? undefined : tracked.underWay,

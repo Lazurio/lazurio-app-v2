@@ -20,6 +20,7 @@ import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
+import type { ChatAccountSnapshot } from "./AuthClient.ts";
 import {
   type ExchangeInput,
   isHostedId,
@@ -2017,9 +2018,7 @@ const beginPairingV1 = Effect.fn("NativeChatTransport.pairNativeChatV1")(
         ([name, value]) => Reflect.get(attempt.selection, name) === value,
       );
     let last = start;
-    const timeBefore = Effect.fn("NativeChatTransport.timeBefore")(function* (deadline: number) {
-      if (!live()) return undefined;
-      const now = yield* nowMs;
+    const checkTime = (now: number, deadline: number) => {
       if (
         !live() ||
         !Number.isSafeInteger(now) ||
@@ -2030,6 +2029,10 @@ const beginPairingV1 = Effect.fn("NativeChatTransport.pairNativeChatV1")(
         return undefined;
       last = now;
       return now;
+    };
+    const timeBefore = Effect.fn("NativeChatTransport.timeBefore")(function* (deadline: number) {
+      if (!live()) return undefined;
+      return checkTime(yield* nowMs, deadline);
     });
     if (!live()) return yield* invalidV1();
     const validated = yield* validateEnvironmentTarget(
@@ -2105,6 +2108,7 @@ const beginPairingV1 = Effect.fn("NativeChatTransport.pairNativeChatV1")(
       signer,
       chatHost: validated.chatHost,
       live,
+      checkTime,
       timeBefore,
       previous,
       pairing: {
@@ -2191,10 +2195,13 @@ export const exchangeNativeChatV1 = Effect.fn("NativeChatTransport.exchangeNativ
     options: NativeChatTransportOptions,
     attempt: ExchangeAttempt,
     current: () => ExchangeAttempt | undefined,
+    currentAccount: AccountRead,
   ) {
     if (!attempt || usedAttempts.has(attempt) || attempt.previous === undefined)
       return yield* invalidV1();
     usedAttempts.add(attempt);
+    const issuer = issuerFor(yield* currentAccount, attempt.selection);
+    if (!issuer) return yield* invalidV1();
     const result = yield* beginPairingV1(options, attempt, current);
     const {
       host: binding,
@@ -2202,6 +2209,7 @@ export const exchangeNativeChatV1 = Effect.fn("NativeChatTransport.exchangeNativ
       signer,
       chatHost,
       live,
+      checkTime,
       timeBefore,
       previous,
     } = Redacted.value(result);
@@ -2312,15 +2320,130 @@ export const exchangeNativeChatV1 = Effect.fn("NativeChatTransport.exchangeNativ
     )
       return yield* invalidV1();
     // Digesting and validating the response cannot extend the usable window.
-    if ((yield* timeBefore(validUntilMs)) === undefined) return yield* invalidV1();
-    return Redacted.make({
-      host,
-      installationId,
-      validUntilMs,
-      authorization: pairing.authorization,
+    if (
+      issuerFor(yield* currentAccount, host) !== issuer ||
+      (yield* timeBefore(validUntilMs)) === undefined
+    )
+      return yield* invalidV1();
+    const receipt = Redacted.make(
+      Object.freeze({
+        host: Object.freeze(host),
+        installationId,
+        validUntilMs,
+        authorization: Object.freeze(pairing.authorization),
+      }),
+    );
+    confirmedExchanges.set(receipt, {
+      included: reads.get(currentAccount)?.completed,
+      issuer,
+      currentAccount,
+      current: (now) => checkTime(now, validUntilMs) !== undefined,
+      binding: Redacted.make(Object.freeze({ environmentId: host.environmentId, installationId })),
     });
+    return receipt;
   },
   sanitizeV1Error,
+);
+
+type AccountRead = Effect.Effect<ChatAccountSnapshot>;
+type ConfirmedExchange = Effect.Success<ReturnType<typeof exchangeNativeChatV1>>;
+type ChatBinding = Redacted.Redacted<{
+  readonly environmentId: string;
+  readonly installationId: string;
+}>;
+
+// Only this module can associate a receipt with its original attempt. Keep the
+// live check private, including when a caller unwraps or copies the result.
+const confirmedExchanges = new WeakMap<
+  object,
+  {
+    readonly currentAccount: AccountRead;
+    readonly issuer: string;
+    readonly current: (now: number) => boolean;
+    readonly binding: ChatBinding;
+    included: object | undefined;
+  }
+>();
+
+// One stable AuthClient.chatAccount effect per owner. Only keep ordering markers:
+// a missed complete read retires a receipt, and an older read cannot overwrite
+// a newer selection. Neither marker identifies a target or grants access.
+const reads = new WeakMap<AccountRead, { completed: object | undefined }>();
+
+const issuerFor = (snapshot: ChatAccountSnapshot, selection: PairingSelection) => {
+  if (
+    !selection ||
+    snapshot.status !== "verified" ||
+    Option.isNone(snapshot.account) ||
+    snapshot.account.value.subject !== selection.subject ||
+    !Option.contains(snapshot.sessionId, selection.authSessionId)
+  )
+    return undefined;
+  return snapshot.account.value.issuer;
+};
+
+const readExchange = Option.liftThrowable((receipt: ConfirmedExchange) => Redacted.value(receipt));
+
+// Read the entire host selection after the last wait. The result is a snapshot
+// for immediate translation only. Repeat with the original receipt after any
+// wait. The owner must retire withdrawn attempts even between two reads.
+export const selectNativeChatBindings = Effect.fn("NativeChatTransport.selectNativeChatBindings")(
+  function* (
+    currentAccount: AccountRead,
+    read: () => {
+      readonly exchanges: readonly ConfirmedExchange[];
+      readonly registered: readonly string[];
+    },
+  ) {
+    const clock = yield* Clock.Clock;
+    const previous = reads.get(currentAccount)?.completed;
+    const batch = { completed: previous };
+    reads.set(currentAccount, batch);
+    const account = yield* currentAccount;
+    if (reads.get(currentAccount) !== batch) return [];
+    const { exchanges, registered } = read();
+    batch.completed = {};
+    const now = clock.currentTimeMillisUnsafe();
+    const seen = new Set(registered.map((id) => "installation:" + id));
+    const collisions = new Set<string>();
+    const candidates = [];
+    for (const receipt of exchanges) {
+      const proof = confirmedExchanges.get(receipt);
+      if (!proof) continue;
+      const result = Option.getOrUndefined(readExchange(receipt));
+      if (
+        !result ||
+        proof.currentAccount !== currentAccount ||
+        proof.included !== previous ||
+        issuerFor(account, result.host) !== proof.issuer ||
+        !proof.current(now)
+      ) {
+        confirmedExchanges.delete(receipt);
+        continue;
+      }
+      // D and T are separate namespaces. Only T competes with other registrations.
+      const keys = [
+        "directory:" + result.host.environmentId,
+        "installation:" + result.installationId,
+        result.host.origin,
+      ];
+      for (const key of keys) {
+        if (seen.has(key)) collisions.add(key);
+        seen.add(key);
+      }
+      candidates.push({ receipt, keys, proof, id: result.host.environmentId });
+    }
+    const selected: ChatBinding[] = [];
+    for (const candidate of candidates.sort((a, b) => a.id.localeCompare(b.id))) {
+      if (candidate.keys.some((key) => collisions.has(key))) {
+        confirmedExchanges.delete(candidate.receipt);
+      } else {
+        candidate.proof.included = batch.completed;
+        selected.push(candidate.proof.binding);
+      }
+    }
+    return selected;
+  },
 );
 
 export const makeTransport = (options: NativeChatTransportOptions): NativeChatTransportShape => {

@@ -13,6 +13,7 @@ import * as NodePath from "node:path";
 import { create } from "@bufbuild/protobuf";
 import { ProxyEndpointSchema, type ProxyEndpoint } from "@lazurio/app-contracts/tailnet/v1";
 import { assert, describe, it } from "@effect/vitest";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -26,6 +27,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import { selfSigned } from "../../e2e/certificate.ts";
+import type { ChatAccountSnapshot } from "./AuthClient.ts";
 import {
   ACCESS_TOKEN_TYPE,
   BOOTSTRAP_TOKEN_TYPE,
@@ -34,6 +36,7 @@ import {
   encodeOlderSettledThreadsRpcRequest,
   EnvironmentChatTargetSchema,
   exchangeNativeChatV1,
+  selectNativeChatBindings,
   generateDpopKeyPair,
   importDpopKeyPair,
   isGatewayClockSkewErrorCode,
@@ -815,13 +818,16 @@ const answerFor = (proof: string) => ({
   },
 });
 
+const otherHost = "t3code.env-02.example.lazurio.io";
+const thirdHost = "t3code.env-03.example.lazurio.io";
 const pairingFixture = Effect.gen(function* () {
-  const upstream = yield* startUpstreamTlsServer([CHAT_HOST]);
+  const hosts = [CHAT_HOST, otherHost, thirdHost];
+  const upstream = yield* startUpstreamTlsServer(hosts);
   const proxy = yield* startConnectProxy({
     username: "test",
     password: "synthetic",
     upstreamPort: upstream.port,
-    allowedHosts: new Set([CHAT_HOST]),
+    allowedHosts: new Set(hosts),
   });
   const options = {
     proxyFor: (host: string) => proxyForHost(TAILNETS, proxy.endpoint, host),
@@ -1215,11 +1221,20 @@ const description = {
 };
 
 type Previous = { installationId: string; sessionExpiresAtMs: number } | null;
+const verified: ChatAccountSnapshot = {
+  status: "verified",
+  account: Option.some({ issuer: "https://issuer.example", subject: selection.subject }),
+  sessionId: Option.some(selection.authSessionId),
+};
 const exchangeFixture = Effect.gen(function* () {
   const { upstream, proxy, options, attempt } = yield* pairingFixture;
   const state = {
     now: FIXED_NOW_MS,
     t: installation,
+    d: String(selection.environmentId),
+    origin: selection.origin,
+    account: Effect.succeed(verified),
+    retiredD: undefined as string | undefined,
     previous: null as Previous,
     seconds: 230,
     changeField: -1,
@@ -1235,6 +1250,7 @@ const exchangeFixture = Effect.gen(function* () {
   let confirmation = "";
   upstream.settings.pairingReply = (proof, response) => {
     const base = answerFor(proof);
+    base.authorization.origin = state.origin;
     const a = state.personal
       ? {
           ...base.authorization,
@@ -1279,16 +1295,31 @@ const exchangeFixture = Effect.gen(function* () {
       response.end(JSON.stringify({ ...description, environmentId: state.t }));
     }
   };
+  const currentAccount = Effect.suspend(() => state.account);
   const make = () => {
     const fresh = {
       ...attempt,
       previous: state.previous,
-      selection: state.personal ? { ...selection, organization: null } : selection,
+      selection: {
+        ...selection,
+        environmentId: state.d,
+        origin: state.origin,
+        organization: state.personal ? null : selection.organization,
+      },
     };
-    return exchangeNativeChatV1({ ...options, nowMs: Effect.sync(() => state.now) }, fresh, () => {
-      state.onCheck();
-      return !state.active ? undefined : state.replace ? { ...fresh } : fresh;
-    });
+    return exchangeNativeChatV1(
+      { ...options, nowMs: Effect.sync(() => state.now) },
+      fresh,
+      () => {
+        state.onCheck();
+        return !state.active || state.retiredD === fresh.selection.environmentId
+          ? undefined
+          : state.replace
+            ? { ...fresh }
+            : fresh;
+      },
+      currentAccount,
+    );
   };
   const requests = upstream.requests;
   const checkRequests = (start: number, count: number) => {
@@ -1367,7 +1398,280 @@ const exchangeFixture = Effect.gen(function* () {
       hidden(error);
       checkRequests(start, count);
     });
-  return { upstream, proxy, attempt, state, make, checkRequests, hidden, refuse };
+  const clock = yield* Clock.Clock;
+  const select = (
+    exchanges: readonly Effect.Success<ReturnType<typeof make>>[],
+    registered: readonly string[] = [],
+  ) =>
+    selectNativeChatBindings(currentAccount, () => ({ exchanges, registered })).pipe(
+      Effect.provideService(Clock.Clock, {
+        currentTimeMillisUnsafe: () => state.now,
+        currentTimeMillis: Effect.sync(() => state.now),
+        currentTimeNanosUnsafe: () => clock.currentTimeNanosUnsafe(),
+        currentTimeNanos: clock.currentTimeNanos,
+        monotonicTimeNanosUnsafe: () => clock.monotonicTimeNanosUnsafe(),
+        monotonicTimeNanos: clock.monotonicTimeNanos,
+        sleep: (duration) => clock.sleep(duration),
+      }),
+    );
+  return { upstream, proxy, attempt, state, make, checkRequests, hidden, refuse, select };
+});
+
+describe("selection of confirmed native Chat bindings", () => {
+  it.live("selects only the original exchange and returns only the two IDs", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { state, make, select, hidden, checkRequests } = yield* exchangeFixture;
+        for (const personal of [false, true]) {
+          state.personal = personal;
+          const receipt = yield* make();
+          checkRequests(personal ? 3 : 0, 3);
+          const copy = Redacted.make({ ...Redacted.value(receipt) });
+          const selected = yield* select([copy, receipt]);
+          assert.strictEqual(selected.length, 1);
+          hidden(selected);
+          assert.isTrue(
+            selected.every((item) => {
+              const pair = Redacted.value(item);
+              return (
+                pair.environmentId === selection.environmentId &&
+                pair.installationId === installation &&
+                Object.keys(pair).length === 2
+              );
+            }),
+          );
+          Redacted.wipeUnsafe(receipt);
+          assert.strictEqual((yield* select([receipt, copy])).length, 0);
+        }
+      }),
+    ),
+  );
+
+  it.live("retires every collider in either order, retaining the independent target", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { state, make, select } = yield* exchangeFixture;
+        for (const conflict of [
+          "directory",
+          "installation",
+          "origin",
+          "registration",
+          "repeated",
+        ]) {
+          for (const reverse of [false, true]) {
+            state.d = selection.environmentId;
+            state.t = installation;
+            state.origin = selection.origin;
+            const x = yield* make();
+            state.d =
+              conflict === "directory"
+                ? selection.environmentId
+                : "55555555-5555-4555-8555-555555555555";
+            state.t = conflict === "installation" ? installation : "other";
+            state.origin = conflict === "origin" ? selection.origin : "https://" + otherHost;
+            const colliders =
+              conflict === "registration" ? [x] : [x, conflict === "repeated" ? x : yield* make()];
+            state.d = "66666666-6666-4666-8666-666666666666";
+            const yId = state.d;
+            state.t = yId;
+            state.origin = "https://" + thirdHost;
+            const y = yield* make();
+            const input = [...colliders, y];
+            const selected = yield* select(
+              reverse ? input.toReversed() : input,
+              conflict === "registration" ? [installation] : [],
+            );
+            assert.strictEqual(selected.length, 1);
+            assert.isTrue(
+              selected.every(
+                (item) =>
+                  Redacted.value(item).environmentId === state.d &&
+                  Redacted.value(item).installationId === state.t,
+              ),
+            );
+            for (const retired of colliders) {
+              const remaining = yield* select([retired, y]);
+              assert.isTrue(remaining.length === 1 && remaining[0] === selected[0]);
+            }
+            state.d = selection.environmentId;
+            state.t = installation;
+            state.origin = selection.origin;
+            const fresh = yield* make();
+            assert.strictEqual((yield* select([x, y, fresh])).length, 2);
+            const ordered = yield* select([fresh, y]);
+            assert.isTrue(
+              ordered.length === 2 &&
+                ordered.every(
+                  (item, index) =>
+                    Redacted.value(item).installationId === [installation, yId][index],
+                ),
+            );
+          }
+        }
+      }),
+    ),
+  );
+
+  it.live("cannot reintroduce a previously selected receipt missing from a complete read", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { make, select } = yield* exchangeFixture;
+        const x = yield* make();
+        assert.strictEqual((yield* select([x])).length, 1);
+        assert.strictEqual((yield* select([])).length, 0);
+        assert.strictEqual((yield* select([x])).length, 0);
+        assert.strictEqual((yield* select([yield* make()])).length, 1);
+      }),
+    ),
+  );
+
+  it.live(
+    "checks the original attempt after the account read and keeps Y across replacement of X",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const { state, make, select } = yield* exchangeFixture;
+          const x = yield* make();
+          state.d = "55555555-5555-4555-8555-555555555555";
+          state.t = "other";
+          state.origin = "https://" + otherHost;
+          const y = yield* make();
+          const before = yield* select([x, y]);
+          assert.strictEqual(before.length, 2);
+          const waiting = Promise.withResolvers<void>();
+          const resume = Promise.withResolvers<ChatAccountSnapshot>();
+          state.account = Effect.promise(() => {
+            waiting.resolve();
+            return resume.promise;
+          });
+          const pending = yield* select([x, y]).pipe(Effect.forkChild);
+          yield* Effect.promise(() => waiting.promise);
+          state.retiredD = selection.environmentId;
+          resume.resolve(verified);
+          const remaining = yield* Fiber.join(pending);
+          assert.strictEqual(remaining.length, 1);
+          assert.isTrue(remaining[0] === before[1]);
+          state.account = Effect.succeed(verified);
+          state.retiredD = undefined;
+          state.d = selection.environmentId;
+          state.t = installation;
+          state.origin = selection.origin;
+          const replacement = yield* make();
+          const after = yield* select([replacement, x, y]);
+          assert.strictEqual(after.length, 2);
+          assert.isTrue(after[0] !== before[0] && after[1] === before[1]);
+          assert.strictEqual((yield* select([x])).length, 0);
+        }),
+      ),
+  );
+
+  it.live("discards a late complete read without retiring the replacement", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { state, make, select } = yield* exchangeFixture;
+        const old = yield* make();
+        const waiting = Promise.withResolvers<void>();
+        const resume = Promise.withResolvers<ChatAccountSnapshot>();
+        state.account = Effect.promise(() => {
+          waiting.resolve();
+          return resume.promise;
+        });
+        const late = yield* select([old]).pipe(Effect.forkChild);
+        yield* Effect.promise(() => waiting.promise);
+        state.account = Effect.succeed(verified);
+        const fresh = yield* make();
+        assert.strictEqual((yield* select([fresh])).length, 1);
+        resume.resolve(verified);
+        assert.strictEqual((yield* Fiber.join(late)).length, 0);
+        assert.strictEqual((yield* select([old, fresh])).length, 1);
+      }),
+    ),
+  );
+
+  it.live("requires the same verified sign-in at exchange and on every selection", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { state, make, select, refuse } = yield* exchangeFixture;
+        for (const account of [
+          { ...verified, status: "unverified", account: Option.none() },
+          { status: "signed-out", account: Option.none(), sessionId: Option.none() },
+          { ...verified, sessionId: Option.some("another-session") },
+          {
+            ...verified,
+            account: Option.some({ issuer: "https://issuer.example", subject: installation }),
+          },
+          {
+            ...verified,
+            account: Option.some({ issuer: "https://another.example", subject: selection.subject }),
+          },
+        ] satisfies ChatAccountSnapshot[]) {
+          const receipt = yield* make();
+          state.account = Effect.succeed(account);
+          assert.strictEqual((yield* select([receipt])).length, 0);
+          state.account = Effect.succeed(verified);
+          assert.strictEqual((yield* select([receipt])).length, 0);
+        }
+        state.account = Effect.succeed({ ...verified, status: "unverified" });
+        yield* refuse(0);
+        state.account = Effect.succeed(verified);
+        state.describe = (response) => {
+          state.account = Effect.succeed({ ...verified, status: "signed-out" });
+          response.end(JSON.stringify(description));
+        };
+        yield* refuse(3);
+      }),
+    ),
+  );
+
+  it.live("never resets token, lease or shorter predecessor deadlines on selection", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { state, make, select } = yield* exchangeFixture;
+        for (const end of [80_000, 230_000, 240_000]) {
+          state.now = FIXED_NOW_MS;
+          state.previous =
+            end === 80_000
+              ? { installationId: installation, sessionExpiresAtMs: FIXED_NOW_MS + end }
+              : null;
+          state.seconds = end === 240_000 ? 300 : 230;
+          const receipt = yield* make();
+          state.now += end - 1;
+          assert.strictEqual((yield* select([receipt])).length, 1);
+          state.account = Effect.sync(() => {
+            state.now++;
+            return verified;
+          });
+          assert.strictEqual((yield* select([receipt])).length, 0);
+          state.account = Effect.succeed(verified);
+          state.now--;
+          assert.strictEqual((yield* select([receipt])).length, 0);
+        }
+      }),
+    ),
+  );
+
+  it.live("retires results on cancellation, replacement, wipe, destruction or clock rollback", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        for (const action of ["cancel", "replace", "wipe", "destroy", "rollback"]) {
+          const { state, make, select, attempt } = yield* exchangeFixture;
+          const receipt = yield* make();
+          state.now++;
+          assert.strictEqual((yield* select([receipt])).length, 1);
+          if (action === "cancel") state.active = false;
+          if (action === "replace") state.replace = true;
+          if (action === "wipe") Redacted.wipeUnsafe(attempt.pairingToken);
+          if (action === "destroy") attempt.key.destroy();
+          if (action === "rollback") state.now--;
+          assert.strictEqual((yield* select([receipt])).length, 0);
+          state.active = true;
+          state.replace = false;
+          state.now++;
+          assert.strictEqual((yield* select([receipt])).length, 0);
+        }
+      }),
+    ),
+  );
 });
 
 describe("isolated native v1 exchange", () => {

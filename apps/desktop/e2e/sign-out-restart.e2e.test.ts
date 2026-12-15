@@ -27,7 +27,8 @@ let app: ElectronApplication;
 let child: ReturnType<ElectronApplication["process"]>;
 const output: Array<string> = [];
 let signIns = 0;
-const revocations: Array<string> = [];
+let revocationCount = 0;
+let revokedSignIn: number | undefined;
 let revocationAsked = Promise.withResolvers<void>();
 let revocationAnswer = Promise.withResolvers<void>();
 
@@ -117,16 +118,18 @@ const serveAuth = async (request: NodeHttp.IncomingMessage, response: NodeHttp.S
     // The revocation waits until the test lets it answer.
     case "POST /protocol/openid-connect/revoke": {
       const token = new URLSearchParams(body).get("token") ?? "";
-      revocations.push(token);
-      note(`auth revocation asked for ${token}`);
+      revocationCount += 1;
+      const requestNumber = revocationCount;
+      note(`auth revocation asked #${requestNumber}`);
       // Only the latest sign-in's token waits for the test. One an earlier test's quit cut off is
       // sent again at the start (AuthClient.revokeLeftOver) and answered at once, so it neither
       // stands in for the sign-out's own request nor holds its revocations.
       if (token === `refresh-${signIns}`) {
+        revokedSignIn = signIns;
         revocationAsked.resolve();
         await revocationAnswer.promise;
         restartsAtAnswer.push(restarts());
-        note(`auth answers ${token}`);
+        note(`auth answers #${requestNumber}`);
       }
       response.writeHead(200);
       response.end();
@@ -169,7 +172,7 @@ const restarts = () =>
         .filter((line) => line.startsWith("restart")).length
     : 0;
 const restartsAtAnswer: Array<number> = [];
-// What happened in which order, for a failure's message: the test's steps and the fake Auth's
+// What happened in which order: the test's steps and the fake Auth's
 // requests go to the same file as the hook's restarts, so the file's lines keep their order.
 const note = (what: string) => NodeFS.appendFileSync(restartsFile(), `note ${what}\n`);
 const timeline = () =>
@@ -279,9 +282,10 @@ describe("Lazurio App GEN4's restarts during a sign-out", () => {
     revocationAnswer.resolve();
     await ended;
     // No restart before Lazurio Auth answered, and exactly one after it.
-    assert.deepStrictEqual(restartsAtAnswer, [0]);
+    assert.strictEqual(restartsAtAnswer.length, 1);
+    assert.strictEqual(restartsAtAnswer[0], 0);
     assert.strictEqual(restarts(), 1);
-    assert.lengthOf(revocations, 1);
+    assert.strictEqual(revocationCount, 1);
     // The log says the same when the quit left it whole.
     const log = output.join("").slice(from);
     if (revocationResult(log) > -1 && log.includes("lazurio-app-e2e restart app")) {
@@ -321,11 +325,11 @@ describe("Lazurio App GEN4's restarts during a sign-out", () => {
       await ended;
       note("app process exited");
       process.stdout.write(`timeline of "${name}":\n${timeline()}\n`);
-      assert.strictEqual(restarts(), 0, timeline());
-      assert.notInclude(output.join("").slice(from), "lazurio-app-e2e restart app");
+      assert.strictEqual(restarts(), 0);
+      assert.isFalse(output.join("").slice(from).includes("lazurio-app-e2e restart app"));
       // This sign-out's token was revoked. One a quit cut off is sent again at the next start
       // (AuthClient.revokeLeftOver), so the count alone says nothing.
-      assert.include(revocations, `refresh-${signIns}`);
+      assert.isTrue(revokedSignIn === signIns);
     },
   );
 });

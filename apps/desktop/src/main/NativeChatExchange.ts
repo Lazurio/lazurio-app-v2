@@ -9,6 +9,8 @@ const confirmation = "x-lazurio-native-chat-confirmation";
 const digest = (text: string) => NodeCrypto.hash("sha256", text, "base64url");
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 const hostedId = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u;
+export const isHostedId = (id: unknown): id is string =>
+  typeof id === "string" && hostedId.test(id);
 const sha256 = /^[\w-]{42}[AEIMQUYcgkosw048]$/u;
 const Grant = Schema.Literals(["assignee", "service", "team-member"]);
 const decodeAuthorization = Schema.decodeUnknownOption(
@@ -100,13 +102,16 @@ export interface ExchangeInput {
 }
 
 const isRawHeaders = Schema.is(Schema.Array(Schema.String));
-const singleConfirmation = (fields: unknown) => {
+export const singleConfirmation = (fields: unknown) => {
   if (!isRawHeaders(fields) || fields.length % 2 !== 0) return undefined;
-  let found: string | undefined;
+  let found: readonly [string, string] | undefined;
   for (let i = 0; i < fields.length; i += 2) {
     if (fields[i]?.toLowerCase() !== confirmation) continue;
     if (found !== undefined) return undefined;
-    found = fields[i + 1];
+    const name = fields[i];
+    const value = fields[i + 1];
+    if (!name || !value?.startsWith("v2.") || !sha256.test(value.slice(3))) return undefined;
+    found = [name, value];
   }
   return found;
 };
@@ -174,8 +179,7 @@ export const matchesNativeChatExchange = ({
     host !== current ||
     host.operation !== "native-v1" ||
     !pairingSelection(host) ||
-    typeof installationId !== "string" ||
-    !hostedId.test(installationId) ||
+    !isHostedId(installationId) ||
     response.status !== 200 ||
     response.tokenType !== "DPoP"
   )
@@ -234,5 +238,5 @@ export const matchesNativeChatExchange = ({
     e,
     installationId,
   ];
-  return received === "v2." + digest(JSON.stringify(fields));
+  return received[1] === "v2." + digest(JSON.stringify(fields));
 };

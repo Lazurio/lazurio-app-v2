@@ -2,12 +2,12 @@ import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-import { runsAtLeast } from "./UpdateChannel.ts";
+import { channelOfVersion, runsAtLeast, UpdateChannel } from "./UpdateChannel.ts";
 
-// Strict subset of GenericServerOptions and parsed UpdateInfo for one full Mac ZIP.
+// Strict subset of GenericServerOptions and merged Mac metadata.
 // Refuse extra fields (including packages, sha2 and block map overrides) instead of
 // validating a projection that could differ from what electron-updater consumes.
-const Zip = Schema.Struct({
+const Artifact = Schema.Struct({
   url: Schema.String,
   // Canonical base64 of 64 bytes, including zero padding bits in the last sextet.
   sha512: Schema.String.check(Schema.isPattern(/^[A-Za-z0-9+/]{85}[AQgw]==$/u)),
@@ -19,7 +19,7 @@ const decode = Schema.decodeUnknownOption(
       source: Schema.Struct({
         provider: Schema.Literal("generic"),
         url: Schema.String,
-        channel: Schema.String,
+        channel: UpdateChannel,
       }),
       arch: Schema.Literals(["arm64", "x64"]),
       running: Schema.String,
@@ -28,10 +28,14 @@ const decode = Schema.decodeUnknownOption(
     info: Schema.Struct({
       version: Schema.String,
       releaseDate: Schema.String,
-      files: Schema.Tuple([Zip]),
-      path: Schema.optionalKey(Schema.String),
-      sha512: Schema.optionalKey(Schema.String),
+      // The merger strips legacy path/sha512 aliases. Each architecture contributes
+      // one ZIP and, for DMG + ZIP builds, one companion disk image.
+      files: Schema.Union([
+        Schema.Tuple([Artifact, Artifact]),
+        Schema.Tuple([Artifact, Artifact, Artifact, Artifact]),
+      ]),
     }),
+    selected: Schema.Struct({ url: Schema.URL, info: Artifact }),
   }),
   { onExcessProperty: "error" },
 );
@@ -52,7 +56,7 @@ const canonicalNumbers = (version: string): boolean => {
   );
 };
 
-const validBase = (value: string, arch: "arm64" | "x64"): boolean => {
+const validBase = (value: string): boolean => {
   const base = URL.parse(value);
   return (
     base !== null &&
@@ -66,49 +70,58 @@ const validBase = (value: string, arch: "arm64" | "x64"): boolean => {
     !/(?:^|\.)(?:github\.com|githubusercontent\.com|github\.io|localhost)$/u.test(base.hostname) &&
     /^\/(?:[A-Za-z0-9_-]+\/)*$/u.test(base.pathname) &&
     // MacUpdater also searches the entire resolved pathname for "arm64".
-    (arch !== "x64" || !base.pathname.includes("arm64"))
+    !base.pathname.includes("arm64")
   );
 };
 
-// The host supplies the approved source and target architecture independently of UpdateInfo.
-// A transport must supply the actual manifest URL and redirect history. This checks only
-// metadata consistency, never entitlement, downloaded bytes or the native signature.
-export const acceptsBetaUpdate = (host: unknown, response: unknown, info: unknown): boolean => {
-  const decoded = decode({ host, response, info });
+// The approved source and target architecture come from the host, independently of
+// the offer. Compare the updater's actual ResolvedUpdateFileInfo before download.
+// This cannot establish entitlement, redirect history, file contents or signature.
+export const acceptsBetaUpdate = (
+  host: unknown,
+  response: unknown,
+  info: unknown,
+  selected: unknown,
+): boolean => {
+  const decoded = decode({ host, response, info, selected });
   if (Option.isNone(decoded)) return false;
   const {
     host: { source, arch, running },
     response: manifest,
-    info: offer,
+    info: { version, files, releaseDate },
+    selected: choice,
   } = decoded.value;
   const { url, channel } = source;
   if (
-    !validBase(url, arch) ||
-    !/^[a-z][a-z0-9-]*$/u.test(channel) ||
-    ["latest", "stable", "nightly"].includes(channel) ||
-    manifest.url !== `${url}${channel}-mac.yml`
-  ) {
-    return false;
-  }
-
-  const {
-    version,
-    files: [file],
-    path,
-    sha512,
-  } = offer;
-  if (
+    !validBase(url) ||
+    // GenericProvider may append Date.now().toString(32) to the manifest only.
+    manifest.url.replace(/\?noCache=[1-9a-v][0-9a-v]{0,10}$/u, "") !== `${url}${channel}-mac.yml` ||
+    channelOfVersion(running) !== channel ||
+    channelOfVersion(version) !== channel ||
     !runsAtLeast(version, running) ||
     runsAtLeast(running, version) ||
     !canonicalNumbers(running) ||
     !canonicalNumbers(version) ||
-    !canonicalInstant(offer.releaseDate)
+    !canonicalInstant(releaseDate)
   ) {
     return false;
   }
 
+  const prefix = `Lazurio-App-Beta-${version}-`;
+  const expected = new Set([`${prefix}arm64-mac.zip`, `${prefix}x64-mac.zip`]);
+  if (files.length === 4) {
+    expected.add(`${prefix}arm64.dmg`);
+    expected.add(`${prefix}x64.dmg`);
+  }
+  if (!files.every((file) => expected.delete(file.url))) return false;
+
+  const name = `${prefix}${arch}-mac.zip`;
+  const zip = files.find((file) => file.url === name);
   return (
-    file.url === `Lazurio-App-Beta-${version}-${arch}-mac.zip` &&
-    ((path === undefined && sha512 === undefined) || (path === file.url && sha512 === file.sha512))
+    zip !== undefined &&
+    choice.url.href === url + name &&
+    choice.info.url === name &&
+    choice.info.size === zip.size &&
+    choice.info.sha512 === zip.sha512
   );
 };

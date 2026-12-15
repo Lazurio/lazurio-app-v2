@@ -9,7 +9,8 @@ import {
   parseUpdateManifest,
   serializeUpdateManifest,
 } from "../../../../scripts/lib/update-manifest.ts";
-import { acceptsBetaUpdate } from "./BetaUpdatePolicy.ts";
+import { MACOS_BETA_IDENTITY, STANDARD_IDENTITY } from "./AppIdentity.ts";
+import { acceptsBetaUpdate, acceptsBetaUpdateConfig } from "./BetaUpdatePolicy.ts";
 
 const source = {
   provider: "generic",
@@ -74,6 +75,98 @@ const providerFor = (channel: string, isAddNoCacheQuery = false) =>
     { channel, isAddNoCacheQuery } as AppUpdater & { readonly isAddNoCacheQuery: boolean },
     { platform: "darwin", isUseMultipleRangeRequest: false } as ProviderRuntimeOptions,
   );
+
+describe("packaged macOS Beta update configuration", () => {
+  const beta = MACOS_BETA_IDENTITY;
+  const config = {
+    provider: "generic",
+    url: source.url,
+    updaterCacheDirName: beta.updaterCacheDirName,
+  };
+  const nightlyHost = { ...host, running: nightly, source: { ...source, channel: "nightly" } };
+  const nightlyConfig = { ...config, channel: "nightly" };
+
+  it("allows builder's implicit latest only on stable and requires an explicit matching nightly", () => {
+    assert.isTrue(acceptsBetaUpdateConfig(beta, host, config));
+    assert.isTrue(acceptsBetaUpdateConfig(beta, host, { ...config, channel: "latest" }));
+    assert.isTrue(acceptsBetaUpdateConfig(beta, nightlyHost, nightlyConfig));
+    assert.isFalse(acceptsBetaUpdateConfig(beta, nightlyHost, config));
+    assert.isFalse(acceptsBetaUpdateConfig(beta, nightlyHost, { ...config, channel: "latest" }));
+    assert.isFalse(acceptsBetaUpdateConfig(beta, host, nightlyConfig));
+    assert.isFalse(acceptsBetaUpdateConfig(beta, { ...host, running: nightly }, config));
+    assert.isFalse(
+      acceptsBetaUpdateConfig(beta, { ...nightlyHost, running: version }, nightlyConfig),
+    );
+  });
+
+  it("requires the resolved identity and independent host inputs even with a valid offer", () => {
+    assert.isTrue(acceptsBetaUpdate(host, response, info, selected));
+    for (const id of [undefined, STANDARD_IDENTITY, { ...beta }]) {
+      assert.isFalse(acceptsBetaUpdateConfig(id, host, config));
+    }
+    for (const bad of [
+      null,
+      { ...host, source: undefined },
+      { ...host, source: config },
+      { ...host, source: { ...source, provider: "github" } },
+      { ...host, source: { ...source, url: "https://other.invalid/mac/" } },
+      { ...host, source: { ...source, channel: undefined } },
+      { ...host, arch: "ia32" },
+      { ...host, offer: info },
+    ]) {
+      assert.isFalse(acceptsBetaUpdateConfig(beta, bad, config));
+    }
+    for (const running of ["", "dev", "1.2", "1.0.0-preview.1", "1.0.01", "1.0.9007199254740992"]) {
+      assert.isFalse(acceptsBetaUpdateConfig(beta, { ...host, running }, config), running);
+    }
+    for (const running of ["1.0.0-nightly.20260229.1", "1.0.0-nightly.20261215.01"]) {
+      assert.isFalse(
+        acceptsBetaUpdateConfig(beta, { ...nightlyHost, running }, nightlyConfig),
+        running,
+      );
+    }
+  });
+
+  it("refuses inherited providers, alternative locations, fallback caches and extra fields", () => {
+    for (const bad of [
+      undefined,
+      null,
+      {},
+      source,
+      { updaterCacheDirName: beta.updaterCacheDirName },
+      { ...config, provider: "github" },
+      { ...config, owner: "example", repo: "example" },
+      { ...config, url: "https://other.invalid/mac/" },
+      { ...config, url: source.url + "sub/" },
+      { ...config, channel: "stable" },
+      { ...config, channel: null },
+      { ...config, channel: undefined },
+      { ...config, requestHeaders: {} },
+    ]) {
+      assert.isFalse(acceptsBetaUpdateConfig(beta, host, bad));
+    }
+    for (const updaterCacheDirName of [
+      undefined,
+      "",
+      beta.productName,
+      STANDARD_IDENTITY.updaterCacheDirName,
+      "../" + beta.updaterCacheDirName,
+      beta.updaterCacheDirName + "/",
+    ]) {
+      assert.isFalse(acceptsBetaUpdateConfig(beta, host, { ...config, updaterCacheDirName }));
+    }
+    for (const url of [
+      "https://github.com/example/releases/",
+      source.url + "arm64/",
+      source.url + "../",
+      source.url + "?x",
+    ]) {
+      assert.isFalse(
+        acceptsBetaUpdateConfig(beta, { ...host, source: { ...source, url } }, { ...config, url }),
+      );
+    }
+  });
+});
 
 describe("private macOS Beta update metadata", () => {
   it.each([

@@ -2,6 +2,7 @@ import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+import { MACOS_BETA_IDENTITY } from "./AppIdentity.ts";
 import { channelOfVersion, runsAtLeast, UpdateChannel } from "./UpdateChannel.ts";
 
 // Strict subset of GenericServerOptions and merged Mac metadata.
@@ -13,17 +14,29 @@ const Artifact = Schema.Struct({
   sha512: Schema.String.check(Schema.isPattern(/^[A-Za-z0-9+/]{85}[AQgw]==$/u)),
   size: Schema.Number.check(Schema.isInt(), Schema.isGreaterThan(0)),
 });
+const GenericSource = Schema.Struct({
+  provider: Schema.Literal("generic"),
+  url: Schema.String,
+});
+const Host = Schema.Struct({
+  source: Schema.Struct({ ...GenericSource.fields, channel: UpdateChannel }),
+  arch: Schema.Literals(["arm64", "x64"]),
+  running: Schema.String,
+});
+const decodeConfig = Schema.decodeUnknownOption(
+  Schema.Struct({
+    host: Host,
+    config: Schema.Struct({
+      ...GenericSource.fields,
+      channel: Schema.optionalKey(UpdateChannel),
+      updaterCacheDirName: Schema.Literal(MACOS_BETA_IDENTITY.updaterCacheDirName),
+    }),
+  }),
+  { onExcessProperty: "error" },
+);
 const decode = Schema.decodeUnknownOption(
   Schema.Struct({
-    host: Schema.Struct({
-      source: Schema.Struct({
-        provider: Schema.Literal("generic"),
-        url: Schema.String,
-        channel: UpdateChannel,
-      }),
-      arch: Schema.Literals(["arm64", "x64"]),
-      running: Schema.String,
-    }),
+    host: Host,
     response: Schema.Struct({ url: Schema.String, redirected: Schema.Literal(false) }),
     info: Schema.Struct({
       version: Schema.String,
@@ -74,6 +87,31 @@ const validBase = (value: string): boolean => {
   );
 };
 
+const validHost = ({ source, running }: typeof Host.Type): boolean =>
+  validBase(source.url) &&
+  channelOfVersion(running) === source.channel &&
+  canonicalNumbers(running);
+
+// resolveAppIdentity returns the canonical object. The host must approve the source
+// independently. Matching decoded app-update.yml proves neither origin nor access.
+export const acceptsBetaUpdateConfig = (
+  identity: unknown,
+  host: unknown,
+  config: unknown,
+): boolean => {
+  if (identity !== MACOS_BETA_IDENTITY) return false;
+  const decoded = decodeConfig({ host, config });
+  if (Option.isNone(decoded)) return false;
+  const { host: target, config: disk } = decoded.value;
+  return (
+    validHost(target) &&
+    // Before an offer exists, use the same ADR parser to reject unknown running builds.
+    runsAtLeast(target.running, target.running) &&
+    disk.url === target.source.url &&
+    (disk.channel ?? "latest") === target.source.channel
+  );
+};
+
 // The approved source and target architecture come from the host, independently of
 // the offer. Compare the updater's actual ResolvedUpdateFileInfo before download.
 // This cannot establish entitlement, redirect history, file contents or signature.
@@ -93,14 +131,12 @@ export const acceptsBetaUpdate = (
   } = decoded.value;
   const { url, channel } = source;
   if (
-    !validBase(url) ||
+    !validHost(decoded.value.host) ||
     // GenericProvider may append Date.now().toString(32) to the manifest only.
     manifest.url.replace(/\?noCache=[1-9a-v][0-9a-v]{0,10}$/u, "") !== `${url}${channel}-mac.yml` ||
-    channelOfVersion(running) !== channel ||
     channelOfVersion(version) !== channel ||
     !runsAtLeast(version, running) ||
     runsAtLeast(running, version) ||
-    !canonicalNumbers(running) ||
     !canonicalNumbers(version) ||
     !canonicalInstant(releaseDate)
   ) {

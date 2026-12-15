@@ -160,97 +160,162 @@ const unifiedWaitingCount = (target: ElectronApplication = app) =>
       .filter((view) => view.getVisible() && view.webContents.getURL().includes("#waiting")).length;
   });
 
-// Keep the event history on the original view. A replacement can show the same address.
-const observeReturn = (target: ElectronApplication) =>
+// Toggle creates the view asynchronously. Bind it at attachment, before loadRemote and even
+// before the first poll. A blank popup is never attached and must not become the staged target.
+const observePanel = (target: ElectronApplication) =>
   target.evaluateHandle(
-    ({ BaseWindow, session }, { launchpad, overview }) => {
-      // Inspect attached sessions only. Never open the retired shared Chat partition.
+    ({ BaseWindow, session }, { launchpad, staging, overview }) => {
       const chatPartition = /[/\\]lazurio-chat(?:-account-v1-[0-9a-f]{64})?[/\\]*$/u;
-      const locate = () => {
-        const views = BaseWindow.getAllWindows()
-          .map((window) =>
-            window.contentView.children.filter(
-              (child): child is Electron.WebContentsView =>
-                "webContents" in child &&
-                !(child as Electron.WebContentsView).webContents.isDestroyed(),
-            ),
-          )
-          .find((children) =>
-            children.some((view) => view.webContents.getURL().includes("view=unified-topbar")),
-          );
-        const panels = views?.filter(
-          ({ webContents }) =>
-            webContents.session !== session.defaultSession &&
-            !chatPartition.test(webContents.session.getStoragePath() ?? ""),
+      const viewsOf = (window: Electron.BaseWindow) =>
+        window.contentView.children.filter(
+          (child): child is Electron.WebContentsView =>
+            "webContents" in child &&
+            !(child as Electron.WebContentsView).webContents.isDestroyed(),
         );
-        const covers = views?.filter(
-          (view) => view.getVisible() && view.webContents.getURL().includes("#waiting"),
-        ).length;
-        return { panels, covers };
+      const isTopbar = (view: Electron.WebContentsView) =>
+        view.webContents.session === session.defaultSession &&
+        view.webContents.getURL().includes("view=unified-topbar");
+      const host = BaseWindow.getAllWindows().find((window) => viewsOf(window).some(isTopbar));
+      if (!host) throw new Error("No unified window before Toggle");
+      const root = host.contentView;
+      const isPanel = ({ webContents }: Electron.WebContentsView) =>
+        webContents.session !== session.defaultSession &&
+        !chatPartition.test(webContents.session.getStoragePath() ?? "");
+      const classify = (url: string) => {
+        if (url === launchpad) return "launchpad";
+        if (url === staging) return "staging";
+        if (url.startsWith(overview)) return "overview";
+        return url === "" ? "empty" : "other";
       };
-      const initial = locate().panels;
-      const original = initial?.[0];
-      if (original === undefined || initial?.length !== 1)
-        throw new Error("Expected one Environment panel before First");
-      const contents = original.webContents;
-      const partition = contents.session;
       const events = new Set<string>();
-      const start = ({ isMainFrame }: Electron.WebContentsDidStartNavigationEventParams) => {
-        if (isMainFrame) events.add("start");
+      let failed = false;
+      const start = (event: Electron.WebContentsDidStartNavigationEventParams) => {
+        if (!event.isMainFrame) return;
+        failed = false;
+        events.add("start-" + classify(event.url));
       };
       const fail = (
         _event: unknown,
         _code: number,
         _message: string,
-        _url: string,
+        url: string,
         main: boolean,
       ) => {
-        if (main) events.add("fail");
+        if (!main) return;
+        failed = true;
+        events.add("fail-" + classify(url));
       };
       const commit = () => events.add("commit");
       const finish = () => events.add("finish");
       const stop = () => events.add("stop");
-      contents.on("did-start-navigation", start);
-      contents.on("did-navigate", commit);
-      contents.on("did-finish-load", finish);
-      contents.on("did-stop-loading", stop);
-      contents.on("did-fail-load", fail);
+      let original: Electron.WebContentsView | undefined;
+      let contents: Electron.WebContents | undefined;
+      let partition: Electron.Session | undefined;
+      // As in coverIs, intercept this instance only and restore the original method.
+      const add = root.addChildView;
+      const descriptor = Object.getOwnPropertyDescriptor(root, "addChildView");
+      const restore = () => {
+        if (descriptor) Object.defineProperty(root, "addChildView", descriptor);
+        else Reflect.deleteProperty(root, "addChildView");
+      };
+      root.addChildView = (...args) => {
+        add.apply(root, args);
+        const panel = viewsOf(host).find((view) => view === args[0] && isPanel(view));
+        if (!panel) return;
+        restore();
+        original = panel;
+        contents = panel.webContents;
+        partition = contents.session;
+        contents.on("did-start-navigation", start);
+        contents.on("did-navigate", commit);
+        contents.on("did-finish-load", finish);
+        contents.on("did-stop-loading", stop);
+        contents.on("did-fail-load", fail);
+      };
+
+      const read = () => {
+        const attached =
+          BaseWindow.getAllWindows().includes(host) &&
+          !host.isDestroyed() &&
+          host.contentView === root
+            ? viewsOf(host)
+            : [];
+        const views = attached.some(isTopbar) ? attached : undefined;
+        const panels = views?.filter(isPanel);
+        const panel = panels?.[0];
+        return {
+          events: [...events],
+          failed,
+          attached: original !== undefined,
+          destroyed: contents?.isDestroyed(),
+          covers: views?.filter(
+            (view) => view.getVisible() && view.webContents.getURL().includes("#waiting"),
+          ).length,
+          panels: panels?.length ?? "no-window",
+          sameView: panel !== undefined && panel === original && panel.webContents === contents,
+          sameSession: panel !== undefined && panel.webContents.session === partition,
+          visible: panel?.getVisible(),
+          loading: panel?.webContents.isLoadingMainFrame(),
+          destination: classify(panel?.webContents.getURL() ?? ""),
+        };
+      };
+      const current = () => {
+        const state = read();
+        if (!contents || state.panels !== 1 || !state.sameView || !state.sameSession)
+          throw new Error(JSON.stringify(state));
+        events.clear();
+        failed = false;
+        return contents;
+      };
       return {
-        read: () => {
-          const { panels, covers } = locate();
-          const panel = panels?.[0];
-          const address = panel?.webContents.getURL() ?? "";
-          const destination =
-            address === launchpad
-              ? "launchpad"
-              : address.startsWith(overview)
-                ? "overview"
-                : address === ""
-                  ? "empty"
-                  : "other";
-          return {
-            events: [...events],
-            destroyed: contents.isDestroyed(),
-            covers,
-            panels: panels?.length ?? "no-window",
-            sameView: panel === original && panel.webContents === contents,
-            sameSession: panel?.webContents.session === partition,
-            visible: panel?.getVisible(),
-            loading: panel?.webContents.isLoadingMainFrame(),
-            destination,
-          };
-        },
+        read,
+        current,
         detach: () => {
-          contents.off("did-start-navigation", start);
-          contents.off("did-navigate", commit);
-          contents.off("did-finish-load", finish);
-          contents.off("did-stop-loading", stop);
-          contents.off("did-fail-load", fail);
+          if (!original) restore();
+          contents?.off("did-start-navigation", start);
+          contents?.off("did-navigate", commit);
+          contents?.off("did-finish-load", finish);
+          contents?.off("did-stop-loading", stop);
+          contents?.off("did-fail-load", fail);
         },
       };
     },
-    { launchpad: ENV_LAUNCHPAD, overview: OVERVIEW },
+    { launchpad: ENV_LAUNCHPAD, staging: ENV_STAGING, overview: OVERVIEW },
   );
+
+const expectPanel = async (
+  probe: Awaited<ReturnType<typeof observePanel>>,
+  transition: "toggle" | "staged" | "back" | "first",
+  before: number,
+) => {
+  const expected = transition === "staged" ? "staging" : "launchpad";
+  await expect
+    .poll(async () => {
+      const sample = await probe.evaluate((observer) => observer.read());
+      if (
+        sample.panels === 1 &&
+        sample.sameView &&
+        sample.sameSession &&
+        sample.visible &&
+        !sample.failed &&
+        !sample.loading &&
+        sample.destination === expected
+      )
+        return "settled";
+      const hits = (url: string) => {
+        const prefix = new URL(url).host + "/";
+        return requests.slice(before).filter((entry) => entry.startsWith(prefix)).length;
+      };
+      return JSON.stringify({
+        transition,
+        ...sample,
+        launchpadHits: hits(ENV_LAUNCHPAD),
+        stagingHits: hits(ENV_STAGING),
+        overviewHits: hits(OVERVIEW),
+      });
+    })
+    .toBe("settled");
+};
 
 describe("unified right panel host (Round 7.2)", () => {
   it("keeps the right panel closed and never loads Overview when the catalog is empty", async () => {
@@ -316,37 +381,16 @@ describe("unified right panel host (Round 7.2)", () => {
           ]),
         },
       });
-      const panelUrl = () =>
-        envApp.evaluate(({ BaseWindow, session }) => {
-          const window = BaseWindow.getAllWindows().find((each) =>
-            each.contentView.children.some(
-              (child) =>
-                "webContents" in child &&
-                (child as Electron.WebContentsView).webContents
-                  .getURL()
-                  .includes("view=unified-topbar"),
-            ),
-          );
-          if (window === undefined) return "";
-          const chat = session.fromPartition("persist:lazurio-chat");
-          const panel = window.contentView.children
-            .filter((child): child is Electron.WebContentsView => "webContents" in child)
-            .find(
-              (view) =>
-                view.webContents.session !== session.defaultSession &&
-                view.webContents.session !== chat,
-            );
-          return panel !== undefined && !panel.webContents.isLoadingMainFrame()
-            ? panel.webContents.getURL()
-            : "";
-        });
+      let probe: Awaited<ReturnType<typeof observePanel>> | undefined;
       try {
         const bar = await localPage(envApp, "view=unified-topbar");
         await expect
           .poll(() => bar.locator(".unified-topbar").getAttribute("data-frame"))
           .toBe(expectedFrame);
+        probe = await observePanel(envApp);
+        const beforeToggle = requests.length;
         await bar.evaluate(() => window.lazurio.shell.command({ _tag: "PanelToggle" }));
-        await expect.poll(panelUrl).toBe(ENV_LAUNCHPAD);
+        await expectPanel(probe, "toggle", beforeToggle);
 
         // Opening an Environment in the right panel must not overwrite the main addable state.
         assert.isNull((await bar.evaluate(() => window.lazurio.device.getState())).addable);
@@ -355,80 +399,34 @@ describe("unified right panel host (Round 7.2)", () => {
         ).length;
 
         // Async window.open("about:blank") + location.href stays inside the panel with its cookie.
-        const opened = await envApp.evaluate(async ({ BaseWindow, session }, target) => {
-          const window = BaseWindow.getAllWindows().find((each) =>
-            each.contentView.children.some(
-              (child) =>
-                "webContents" in child &&
-                (child as Electron.WebContentsView).webContents
-                  .getURL()
-                  .includes("view=unified-topbar"),
-            ),
-          );
-          const chat = session.fromPartition("persist:lazurio-chat");
-          const panel = window?.contentView.children
-            .filter((child): child is Electron.WebContentsView => "webContents" in child)
-            .find(
-              (view) =>
-                view.webContents.session !== session.defaultSession &&
-                view.webContents.session !== chat,
-            );
-          return (await panel?.webContents.executeJavaScript(
-            `window.startThenOpen(${JSON.stringify(target)}, 50)`,
-            true,
-          )) as string;
-        }, ENV_STAGING);
-        assert.strictEqual(opened, "opened");
-        await expect.poll(panelUrl).toBe(ENV_STAGING);
-        assert.include(requests, `notes.env-work-01.example.lazurio.io/ ${COOKIE}`);
+        const beforeStaged = requests.length;
+        const opened = await probe.evaluate(
+          async (panel, target) =>
+            (await panel
+              .current()
+              .executeJavaScript(`window.startThenOpen(${JSON.stringify(target)}, 50)`, true)) ===
+            "opened",
+          ENV_STAGING,
+        );
+        assert.isTrue(opened);
+        await expectPanel(probe, "staged", beforeStaged);
+        assert.isTrue(requests.includes(`notes.env-work-01.example.lazurio.io/ ${COOKIE}`));
 
         // Back navigation returns to the Environment's Launchpad.
-        await envApp.evaluate(({ BaseWindow, session }) => {
-          const window = BaseWindow.getAllWindows().find((each) =>
-            each.contentView.children.some(
-              (child) =>
-                "webContents" in child &&
-                (child as Electron.WebContentsView).webContents
-                  .getURL()
-                  .includes("view=unified-topbar"),
-            ),
-          );
-          const chat = session.fromPartition("persist:lazurio-chat");
-          const panel = window?.contentView.children
-            .filter((child): child is Electron.WebContentsView => "webContents" in child)
-            .find(
-              (view) =>
-                view.webContents.session !== session.defaultSession &&
-                view.webContents.session !== chat,
-            );
-          panel?.webContents.navigationHistory.goBack();
-        });
-        await expect.poll(panelUrl).toBe(ENV_LAUNCHPAD);
+        const beforeBack = requests.length;
+        await probe.evaluate((panel) => panel.current().navigationHistory.goBack());
+        await expectPanel(probe, "back", beforeBack);
 
-        const clickedBroken = await envApp.evaluate(async ({ BaseWindow, session }) => {
-          const window = BaseWindow.getAllWindows().find((each) =>
-            each.contentView.children.some(
-              (child) =>
-                "webContents" in child &&
-                (child as Electron.WebContentsView).webContents
-                  .getURL()
-                  .includes("view=unified-topbar"),
-            ),
-          );
-          const chat = session.fromPartition("persist:lazurio-chat");
-          const panel = window?.contentView.children
-            .filter((child): child is Electron.WebContentsView => "webContents" in child)
-            .find(
-              (view) =>
-                view.webContents.session !== session.defaultSession &&
-                view.webContents.session !== chat,
-            );
-          return (await panel?.webContents.executeJavaScript(
-            `(() => { const link = document.getElementById("broken"); if (link === null) return "missing"; link.click(); return "clicked"; })()`,
-            true,
-          )) as string;
-        });
-        assert.strictEqual(clickedBroken, "clicked");
+        const clickedBroken = await probe.evaluate(
+          async (panel) =>
+            (await panel
+              .current()
+              .executeJavaScript(
+                `(() => { const link = document.getElementById("broken"); if (link === null) return "missing"; link.click(); return "clicked"; })()`,
+                true,
+              )) === "clicked",
+        );
+        assert.isTrue(clickedBroken);
         await expect.poll(() => unifiedWaitingCount(envApp), { timeout: 10_000 }).toBe(1);
 
         const cover = await localPage(envApp, "problem=failed");
@@ -444,63 +442,20 @@ describe("unified right panel host (Round 7.2)", () => {
           "failed",
         );
 
-        const probe = await observeReturn(envApp);
-        try {
-          const before = requests.length;
-          await firstButton.click();
-          await expect
-            .poll(async () => {
-              const sample = await probe.evaluate((observer) => observer.read());
-              if (
-                sample.panels === 1 &&
-                sample.sameView &&
-                sample.sameSession &&
-                sample.visible &&
-                !sample.loading &&
-                sample.destination === "launchpad"
-              )
-                return "returned";
-              const hits = (url: string) => {
-                const prefix = new URL(url).host + "/";
-                return requests.slice(before).filter((entry) => entry.startsWith(prefix)).length;
-              };
-              return JSON.stringify({
-                ...sample,
-                launchpadHits: hits(ENV_LAUNCHPAD),
-                overviewHits: hits(OVERVIEW),
-              });
-            })
-            .toBe("returned");
-        } finally {
-          await probe.evaluate((observer) => observer.detach());
-          await probe.dispose();
-        }
+        await probe.evaluate((panel) => {
+          panel.current();
+        });
+        const beforeFirst = requests.length;
+        await firstButton.click();
+        await expectPanel(probe, "first", beforeFirst);
         await expect.poll(() => unifiedWaitingCount(envApp)).toBe(0);
         assert.strictEqual(
           requests.filter((entry) => entry.startsWith("overview.example.lazurio.io/")).length,
           overviewHitsBefore,
         );
         // The Environment panel's session must never hold Overview cookies.
-        const cookieAudit = await envApp.evaluate(async ({ BaseWindow, session }, cookieName) => {
-          const window = BaseWindow.getAllWindows().find((each) =>
-            each.contentView.children.some(
-              (child) =>
-                "webContents" in child &&
-                (child as Electron.WebContentsView).webContents
-                  .getURL()
-                  .includes("view=unified-topbar"),
-            ),
-          );
-          const chat = session.fromPartition("persist:lazurio-chat");
-          const panel = window?.contentView.children
-            .filter((child): child is Electron.WebContentsView => "webContents" in child)
-            .find(
-              (view) =>
-                view.webContents.session !== session.defaultSession &&
-                view.webContents.session !== chat,
-            );
-          const panelCookies =
-            panel === undefined ? [] : await panel.webContents.session.cookies.get({});
+        const cookieAudit = await probe.evaluate(async (panel, cookieName) => {
+          const panelCookies = await panel.current().session.cookies.get({});
           return {
             panelHasOverviewCookie: panelCookies.some(
               (cookie) =>
@@ -511,8 +466,13 @@ describe("unified right panel host (Round 7.2)", () => {
         }, OVERVIEW_COOKIE_NAME);
         assert.isFalse(cookieAudit.panelHasOverviewCookie);
       } finally {
-        await envApp.close();
-        removeUserData(envUserData);
+        try {
+          await probe?.evaluate((panel) => panel.detach());
+          await probe?.dispose();
+        } finally {
+          await envApp.close();
+          removeUserData(envUserData);
+        }
       }
     },
   );

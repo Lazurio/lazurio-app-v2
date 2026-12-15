@@ -338,6 +338,7 @@ describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252
         const invalidationListeners = new Set<(event: CredentialInvalidationEvent) => void>();
         const externalOpened: Array<string> = [];
 
+        let onHttpRequest = () => {};
         let nextHttpResponse: AuthenticatedHttpResponse = {
           status: 200,
           contentType: "application/json",
@@ -410,6 +411,7 @@ describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252
                 requestAuthenticatedHttp: (_target, _token, _key, request) =>
                   Effect.sync(() => {
                     httpCalls.push(request);
+                    onHttpRequest();
                     return nextHttpResponse;
                   }),
                 issueWebSocketTicketFor: (_target, _token, _key, use) =>
@@ -535,6 +537,42 @@ describe("NativeChatRelay live HTTP proxy, binary MessagePort WS relay, and 0252
               ),
             );
             assert.strictEqual(voiceTranscribe.status, 200);
+
+            // Reading the request body yields. A's request must not resume under B's grant,
+            // even if B sees the same Environment, or if Electron reuses A's session object.
+            for (const next of [{}, chatSession]) {
+              const before = httpCalls.length;
+              const pending = relay.handleEnvironmentHttpRequest(
+                new Request(`${ENV_ORIGIN}/api/projects/mutate`, { method: "POST", body: "{}" }),
+              );
+              relay.setActiveSession(undefined);
+              relay.setActiveSession(next);
+              const late = yield* Effect.promise(() => pending);
+              assert.strictEqual(httpCalls.length - before, 0);
+              assert.strictEqual(late.status, 503);
+              relay.setActiveSession(chatSession);
+            }
+
+            // The old upstream's refusal arrives after the switch. It cannot revoke B.
+            const beforeRefusals = refusals.length;
+            nextHttpResponse = { ...nextHttpResponse, status: 401 };
+            onHttpRequest = () => {
+              relay.setActiveSession(undefined);
+              relay.setActiveSession({});
+            };
+            const oldReply = yield* Effect.promise(() =>
+              relay.handleEnvironmentHttpRequest(new Request(`${ENV_ORIGIN}/api/projects`)),
+            );
+            assert.strictEqual(refusals.length, beforeRefusals);
+            assert.strictEqual(oldReply.status, 503);
+
+            onHttpRequest = () => {};
+            nextHttpResponse = { ...nextHttpResponse, status: 200 };
+            const currentReply = yield* Effect.promise(() =>
+              relay.handleEnvironmentHttpRequest(new Request(`${ENV_ORIGIN}/api/projects`)),
+            );
+            assert.strictEqual(currentReply.status, 200);
+            relay.setActiveSession(chatSession);
 
             // 6. IPC channels enforce authorizeChatSender and expose exactly 3 channels.
             assert.deepStrictEqual([...handlers.keys()].toSorted(), [

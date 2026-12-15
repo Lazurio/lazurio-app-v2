@@ -1,7 +1,11 @@
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-import { namedEnvironment, type EnvironmentNames } from "../shared/environmentName.ts";
+import {
+  environmentName,
+  namedEnvironment,
+  type EnvironmentNames,
+} from "../shared/environmentName.ts";
 
 import type { EnvironmentChatTarget } from "./NativeChatTransport.ts";
 
@@ -55,8 +59,8 @@ interface CatalogEntry {
   readonly kind: EnvironmentKind;
   readonly access: EnvironmentAccess;
   readonly chatOrigin: string;
-  // The Environment's Launchpad, only to read its human names (ShellNames); never a target.
-  readonly launchpadOrigin: string;
+  // Only an advertised Launchpad can supply the panel page or human names.
+  readonly launchpadOrigin?: string;
   readonly name: string;
   readonly organization?: string;
 }
@@ -77,7 +81,7 @@ export const chatTargetOf = (
   readonly kind: EnvironmentKind;
   readonly access: EnvironmentAccess;
   readonly chatOrigin: string;
-  readonly launchpadOrigin: string;
+  readonly launchpadOrigin?: string;
 }> =>
   Option.flatMap(decodeEnvironmentView(view), (record) =>
     record.state === "active" &&
@@ -90,7 +94,9 @@ export const chatTargetOf = (
           kind: record.kind,
           access: accessOf(record.access),
           chatOrigin: `https://${CHAT_APP}.${record.baseHost}`,
-          launchpadOrigin: `https://${NAMES_APP}.${record.baseHost}`,
+          ...(record.apps.includes(NAMES_APP)
+            ? { launchpadOrigin: `https://${NAMES_APP}.${record.baseHost}` }
+            : {}),
         })
       : Option.none(),
   );
@@ -114,8 +120,7 @@ export interface NativeChatCatalog {
   readonly kindOf: (environmentId: string) => Option.Option<EnvironmentKind>;
   // Whose the Environment is (accessOf), for the switcher, the right panel and the 0248 frame.
   readonly accessOfEnvironment: (environmentId: string) => Option.Option<EnvironmentAccess>;
-  // The Environment's Launchpad, `https://launchpad.<baseHost>` by Auth's rule 0146, which the
-  // unified window's right panel shows.
+  // The unified window's panel can open only a Launchpad listed by this Environment.
   readonly launchpadOf: (environmentId: string) => Option.Option<string>;
   // The Launchpad origin of a known Environment, whose human names the app may read.
   readonly knowsLaunchpad: (launchpadOrigin: string) => boolean;
@@ -157,7 +162,9 @@ export const makeCatalog = (
       if (counts.get(target.environmentId) !== 1) continue;
       entries.set(target.environmentId, {
         ...target,
-        ...labelFor(target.launchpadOrigin, namesOf(target.launchpadOrigin)),
+        ...(target.launchpadOrigin === undefined
+          ? { name: environmentName(target.chatOrigin, CHAT_APP).name }
+          : labelFor(target.launchpadOrigin, namesOf(target.launchpadOrigin))),
       });
     }
   }
@@ -193,10 +200,7 @@ export const makeCatalog = (
     accessOfEnvironment: (environmentId) =>
       Option.map(Option.fromUndefinedOr(entries.get(environmentId)), (entry) => entry.access),
     launchpadOf: (environmentId) =>
-      Option.map(
-        Option.fromUndefinedOr(entries.get(environmentId)),
-        (entry) => entry.launchpadOrigin,
-      ),
+      Option.fromUndefinedOr(entries.get(environmentId)?.launchpadOrigin),
     knowsLaunchpad: (launchpadOrigin) => byLaunchpad(launchpadOrigin) !== undefined,
     updateNames: (launchpadOrigin, names) => {
       const entry = byLaunchpad(launchpadOrigin);

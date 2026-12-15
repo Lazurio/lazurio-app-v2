@@ -1,8 +1,8 @@
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
-import type { EnvironmentSwitcher } from "./EnvironmentSwitcher.ts";
-import { makeCatalog } from "./NativeChatCatalog.ts";
+import type { EnvironmentSwitcher, SwitcherEnvironment } from "./EnvironmentSwitcher.ts";
+import { type EnvironmentAccess, makeCatalog } from "./NativeChatCatalog.ts";
 import type { PanelSessions } from "./PanelSessions.ts";
 import * as ShellNames from "./ShellNames.ts";
 import type { UnifiedWindowControls } from "./UnifiedWindow.ts";
@@ -12,11 +12,73 @@ import type { UnifiedWindowControls } from "./UnifiedWindow.ts";
 export const make = Effect.fn("ChatCatalogSession.make")(function* (
   sessionId: Effect.Effect<Option.Option<string>>,
   initialFixtures: ReadonlyArray<unknown> = [],
+  clearPanel: () => void = () => undefined,
 ) {
   let owner = Option.getOrUndefined(yield* sessionId);
   let latest = 0;
   // Device names are stored by origin only. They cannot establish whose label it is.
   let current = makeCatalog(initialFixtures);
+  // Keep a host-only identity for each uninterrupted advertisement. Check every
+  // replacement, even when two reads complete before the switcher sees either one.
+  type Target = {
+    environmentId: string;
+    chatOrigin: string;
+    panelOrigin: string | undefined;
+    access: EnvironmentAccess;
+    key: symbol;
+  };
+  let panelAvailable = true;
+  const targets = new Map<string, Target>();
+  const targetFor = (environmentId: string) => {
+    const known = targets.get(environmentId);
+    if (known) return known;
+    const chat = current.resolveTarget(environmentId);
+    const access = current.accessOfEnvironment(environmentId);
+    if (Option.isNone(chat) || Option.isNone(access)) return undefined;
+    const target = {
+      environmentId,
+      chatOrigin: chat.value.chatOrigin,
+      panelOrigin: Option.getOrUndefined(current.launchpadOf(environmentId)),
+      access: access.value,
+      key: Symbol(),
+    };
+    targets.set(environmentId, target);
+    return target;
+  };
+  let panel: Target | undefined;
+  const dropPanel = () => {
+    if (!panel) return;
+    panel = undefined;
+    clearPanel();
+  };
+  const bindPanel = (environmentId: string) => {
+    const target = targetFor(environmentId);
+    // A row identity alone never authorizes an Apps opening.
+    if (!panelAvailable || target?.panelOrigin === undefined) return Option.none();
+    // Two openings for the same target are still distinct requests.
+    const request = { ...target };
+    panel = request;
+    return Option.some({
+      environmentId,
+      origin: target.panelOrigin,
+      access: target.access,
+      valid: () => panel === request,
+    });
+  };
+  const switcherEnvironments = (): ReadonlyArray<SwitcherEnvironment> =>
+    current.listAvailable().flatMap((choice) =>
+      Option.toArray(
+        Option.map(current.kindOf(choice.environmentId), (kind) => ({
+          ...choice,
+          kind,
+          access: Option.getOrElse(
+            current.accessOfEnvironment(choice.environmentId),
+            () => "service" as const,
+          ),
+          targetKey: targetFor(choice.environmentId)?.key,
+        })),
+      ),
+    );
   const named = new Set<string>();
   const listeners = new Set<() => void>();
   const changed = () => {
@@ -24,6 +86,19 @@ export const make = Effect.fn("ChatCatalogSession.make")(function* (
   };
   const replace = (views: ReadonlyArray<unknown>) => {
     current = makeCatalog(views);
+    // Choices made while the directory was unavailable cannot carry over to recovery.
+    if (!panelAvailable) targets.clear();
+    panelAvailable = true;
+    for (const [id, target] of targets) {
+      if (
+        Option.getOrUndefined(current.resolveTarget(id))?.chatOrigin !== target.chatOrigin ||
+        Option.getOrUndefined(current.launchpadOf(id)) !== target.panelOrigin ||
+        !Option.contains(current.accessOfEnvironment(id), target.access)
+      ) {
+        targets.delete(id);
+      }
+    }
+    if (panel && targets.get(panel.environmentId)?.key !== panel.key) dropPanel();
     named.clear();
     changed();
   };
@@ -44,7 +119,17 @@ export const make = Effect.fn("ChatCatalogSession.make")(function* (
     const started = owner;
     if (started === undefined || !Option.contains(yield* sessionId, started)) return false;
     const request = ++latest;
-    const views = yield* source;
+    const views = yield* source.pipe(
+      Effect.tapError(() =>
+        Effect.sync(() => {
+          // An unavailable directory cannot confirm Apps. Leave Chat and its draft alone.
+          if (request !== latest) return;
+          panelAvailable = false;
+          targets.clear();
+          dropPanel();
+        }),
+      ),
+    );
     const now = yield* sessionId;
     if (request !== latest || !Option.contains(now, started)) return false;
     replace(views);
@@ -68,6 +153,8 @@ export const make = Effect.fn("ChatCatalogSession.make")(function* (
   });
   return {
     sync,
+    bindPanel,
+    switcherEnvironments,
     signOut: () => clear(undefined),
     read,
     readNames,
@@ -98,31 +185,12 @@ export const panelPage = Effect.fn("ChatCatalogSession.panelPage")(function* (
   environmentSwitcher: Option.Option<EnvironmentSwitcher>,
   panelSessions: Option.Option<PanelSessions>,
 ) {
-  const snapshot = catalog.current();
-  const picked = yield* Option.match(environmentSwitcher, {
-    onNone: () => Effect.succeedNone,
-    onSome: (switcher) => Effect.map(switcher.state, (state) => state.current),
-  });
-  const environmentId = Option.orElse(picked, () =>
-    Option.map(Option.fromUndefinedOr(snapshot.listAvailable()[0]), (first) => first.environmentId),
-  );
-  if (Option.isSome(environmentId) && Option.isSome(panelSessions)) {
-    const address = snapshot.launchpadOf(environmentId.value);
-    if (Option.isSome(address)) {
-      const session = yield* panelSessions.value.sessionFor({
-        environmentId: environmentId.value,
-        access: Option.getOrElse(
-          snapshot.accessOfEnvironment(environmentId.value),
-          () => "service" as const,
-        ),
-      });
-      if (snapshot !== catalog.current()) return Option.none();
-      return Option.some({
-        session,
-        address: `${address.value}/`,
-        firstTarget: "environment" as const,
-      });
-    }
-  }
-  return Option.none();
+  if (Option.isNone(panelSessions) || Option.isNone(environmentSwitcher)) return Option.none();
+  const id = yield* environmentSwitcher.value.panelEnvironment;
+  const target = Option.flatMap(id, catalog.bindPanel);
+  if (Option.isNone(target)) return Option.none();
+  const { environmentId, access, origin, valid } = target.value;
+  const session = yield* panelSessions.value.sessionFor({ environmentId, access });
+  if (!valid()) return Option.none();
+  return Option.some({ session, address: `${origin}/`, firstTarget: "environment" as const });
 });

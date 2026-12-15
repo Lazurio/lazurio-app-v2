@@ -157,6 +157,7 @@ export interface UnifiedWindowControls {
   readonly togglePanel: () => void;
   readonly setFrame: (tone: "blue" | "red" | null) => void;
   readonly environmentChanged: () => void;
+  readonly clearPanel: () => void;
   // The Environment switcher's dialog opened or closed: the top bar takes the keys while it is
   // open, also from Chat, where its shortcut came from; Chat gets them back once it closes.
   readonly switcherShown: (open: boolean) => void;
@@ -834,6 +835,7 @@ export const open = Effect.fn("UnifiedWindow.open")(function* (options: UnifiedW
     togglePanel: () => openings?.toggle(),
     setFrame,
     environmentChanged: () => openings?.environmentChanged(),
+    clearPanel: () => openings?.clear(),
     switcherShown,
     clearChatAccount: () => {
       openings?.clear();

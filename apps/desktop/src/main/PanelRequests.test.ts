@@ -2,6 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 
 import * as Option from "effect/Option";
 
+import { makeCatalog } from "./NativeChatCatalog.ts";
 import { makePanelOpenings, makePanelRequests } from "./PanelRequests.ts";
 
 describe("the right panel's openings", () => {
@@ -68,7 +69,7 @@ describe("the right panel's openings", () => {
 });
 
 // A panel whose pages answer when the test says: each ask holds the Environment chosen at the time.
-const heldPanel = () => {
+const heldPanel = (pageOf: (choice: string) => Option.Option<string> = Option.some) => {
   let chosen = "A";
   let shown: string | undefined;
   const asked: Array<{
@@ -91,7 +92,7 @@ const heldPanel = () => {
         },
         // Answers, then lets the panel's own reaction to the answer run first.
         answer: async () => {
-          resolve(Option.some(environment));
+          resolve(pageOf(environment));
           await promise;
         },
       });
@@ -147,6 +148,45 @@ describe("the right panel when another Environment is chosen while it opens", ()
     await panel.asked("B")?.answer();
     assert.deepStrictEqual(panel.showings, ["A", "B"]);
   });
+
+  it.each(["shown", "pending"])(
+    "drops a %s page when switching to Chat without a Launchpad",
+    async (phase) => {
+      const a = {
+        id: "00000000-0000-4000-8000-000000000001",
+        kind: "work",
+        state: "active",
+        baseHost: "a.example.lazurio.io",
+        apps: ["launchpad", "t3code"],
+      };
+      const b = {
+        ...a,
+        id: "00000000-0000-4000-8000-000000000002",
+        baseHost: "b.example.lazurio.io",
+        apps: ["t3code"],
+      };
+      const catalog = makeCatalog([a, b]);
+      const panel = heldPanel((choice) => catalog.launchpadOf(choice === "A" ? a.id : b.id));
+      panel.openings.toggle();
+      const first = panel.asked("A");
+      assert.isDefined(first);
+      if (phase === "shown") {
+        await first?.answer();
+        assert.strictEqual(panel.shown(), "https://launchpad.a.example.lazurio.io");
+      }
+      panel.choose("B");
+      assert.isUndefined(panel.shown());
+      const next = panel.asked("B");
+      assert.isDefined(next);
+      await next?.answer();
+      if (phase === "pending") await first?.answer();
+      assert.isUndefined(panel.shown());
+      assert.deepStrictEqual(
+        panel.showings,
+        phase === "shown" ? ["https://launchpad.a.example.lazurio.io"] : [],
+      );
+    },
+  );
 
   it("stays closed on B when the panel was closed", () => {
     const panel = heldPanel();

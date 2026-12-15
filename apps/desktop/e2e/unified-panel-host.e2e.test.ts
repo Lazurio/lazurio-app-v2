@@ -160,11 +160,13 @@ const unifiedWaitingCount = (target: ElectronApplication = app) =>
       .filter((view) => view.getVisible() && view.webContents.getURL().includes("#waiting")).length;
   });
 
+type PanelStep = "toggle" | "staged" | "back" | "first";
+
 // Toggle creates the view asynchronously. Bind it at attachment, before loadRemote and even
 // before the first poll. A blank popup is never attached and must not become the staged target.
 const observePanel = (target: ElectronApplication) =>
   target.evaluateHandle(
-    ({ BaseWindow, session }, { launchpad, staging, overview }) => {
+    ({ BaseWindow, session }, { launchpad, staging, overview, broken }) => {
       const chatPartition = /[/\\]lazurio-chat(?:-account-v1-[0-9a-f]{64})?[/\\]*$/u;
       const viewsOf = (window: Electron.BaseWindow) =>
         window.contentView.children.filter(
@@ -184,14 +186,15 @@ const observePanel = (target: ElectronApplication) =>
       const classify = (url: string) => {
         if (url === launchpad) return "launchpad";
         if (url === staging) return "staging";
+        if (url === broken) return "broken";
         if (url.startsWith(overview)) return "overview";
         return url === "" ? "empty" : "other";
       };
+      // A new navigation start must not erase a main-frame failure in this step.
       const events = new Set<string>();
-      let failed = false;
+      let failure: "broken" | "unexpected" | undefined;
       const start = (event: Electron.WebContentsDidStartNavigationEventParams) => {
         if (!event.isMainFrame) return;
-        failed = false;
         events.add("start-" + classify(event.url));
       };
       const fail = (
@@ -202,7 +205,7 @@ const observePanel = (target: ElectronApplication) =>
         main: boolean,
       ) => {
         if (!main) return;
-        failed = true;
+        failure = url === broken && failure === undefined ? "broken" : "unexpected";
         events.add("fail-" + classify(url));
       };
       const commit = () => events.add("commit");
@@ -245,7 +248,8 @@ const observePanel = (target: ElectronApplication) =>
         const panel = panels?.[0];
         return {
           events: [...events],
-          failed,
+          failed: failure !== undefined,
+          failure,
           attached: original !== undefined,
           destroyed: contents?.isDestroyed(),
           covers: views?.filter(
@@ -259,16 +263,40 @@ const observePanel = (target: ElectronApplication) =>
           destination: classify(panel?.webContents.getURL() ?? ""),
         };
       };
-      const current = () => {
+      const reason = (state: ReturnType<typeof read>, step: PanelStep | "broken") => {
+        if (state.panels !== 1) return "panel-count";
+        if (!state.sameView) return "view-changed";
+        if (!state.sameSession) return "session-changed";
+        if (step === "broken") {
+          // A failed navigation need not commit. Check the failed request, not getURL().
+          if (state.failure !== "broken") return "unexpected-failure";
+          if (state.covers !== 1) return "missing-cover";
+          return state.visible ? "panel-not-hidden" : "settled";
+        }
+        if (state.failed) return "main-frame-failed";
+        if (!state.visible) return "hidden";
+        if (state.loading) return "loading";
+        const expected = step === "staged" ? "staging" : "launchpad";
+        return state.destination === expected ? "settled" : "wrong-target";
+      };
+      const inspect = (step: PanelStep | "broken") => {
         const state = read();
-        if (!contents || state.panels !== 1 || !state.sameView || !state.sameSession)
-          throw new Error(JSON.stringify(state));
-        events.clear();
-        failed = false;
+        return { ...state, transition: step, reason: reason(state, step) };
+      };
+      const current = (step: PanelStep | "broken") => {
+        const state = inspect(step);
+        if (!contents || state.reason !== "settled") throw new Error(JSON.stringify(state));
+        if (step === "first" && state.covers !== 0)
+          throw new Error(JSON.stringify({ ...state, reason: "still-covered" }));
+        // First is audited on both sides of the asynchronous cookie read. Never reset it.
+        if (step !== "first") {
+          events.clear();
+          failure = undefined;
+        }
         return contents;
       };
       return {
-        read,
+        inspect,
         current,
         detach: () => {
           if (!original) restore();
@@ -280,34 +308,23 @@ const observePanel = (target: ElectronApplication) =>
         },
       };
     },
-    { launchpad: ENV_LAUNCHPAD, staging: ENV_STAGING, overview: OVERVIEW },
+    { launchpad: ENV_LAUNCHPAD, staging: ENV_STAGING, overview: OVERVIEW, broken: BROKEN },
   );
 
 const expectPanel = async (
   probe: Awaited<ReturnType<typeof observePanel>>,
-  transition: "toggle" | "staged" | "back" | "first",
+  transition: PanelStep,
   before: number,
 ) => {
-  const expected = transition === "staged" ? "staging" : "launchpad";
   await expect
     .poll(async () => {
-      const sample = await probe.evaluate((observer) => observer.read());
-      if (
-        sample.panels === 1 &&
-        sample.sameView &&
-        sample.sameSession &&
-        sample.visible &&
-        !sample.failed &&
-        !sample.loading &&
-        sample.destination === expected
-      )
-        return "settled";
+      const sample = await probe.evaluate((observer, step) => observer.inspect(step), transition);
+      if (sample.reason === "settled") return "settled";
       const hits = (url: string) => {
         const prefix = new URL(url).host + "/";
         return requests.slice(before).filter((entry) => entry.startsWith(prefix)).length;
       };
       return JSON.stringify({
-        transition,
         ...sample,
         launchpadHits: hits(ENV_LAUNCHPAD),
         stagingHits: hits(ENV_STAGING),
@@ -403,7 +420,7 @@ describe("unified right panel host (Round 7.2)", () => {
         const opened = await probe.evaluate(
           async (panel, target) =>
             (await panel
-              .current()
+              .current("toggle")
               .executeJavaScript(`window.startThenOpen(${JSON.stringify(target)}, 50)`, true)) ===
             "opened",
           ENV_STAGING,
@@ -414,13 +431,13 @@ describe("unified right panel host (Round 7.2)", () => {
 
         // Back navigation returns to the Environment's Launchpad.
         const beforeBack = requests.length;
-        await probe.evaluate((panel) => panel.current().navigationHistory.goBack());
+        await probe.evaluate((panel) => panel.current("staged").navigationHistory.goBack());
         await expectPanel(probe, "back", beforeBack);
 
         const clickedBroken = await probe.evaluate(
           async (panel) =>
             (await panel
-              .current()
+              .current("back")
               .executeJavaScript(
                 `(() => { const link = document.getElementById("broken"); if (link === null) return "missing"; link.click(); return "clicked"; })()`,
                 true,
@@ -443,7 +460,7 @@ describe("unified right panel host (Round 7.2)", () => {
         );
 
         await probe.evaluate((panel) => {
-          panel.current();
+          panel.current("broken");
         });
         const beforeFirst = requests.length;
         await firstButton.click();
@@ -455,7 +472,8 @@ describe("unified right panel host (Round 7.2)", () => {
         );
         // The Environment panel's session must never hold Overview cookies.
         const cookieAudit = await probe.evaluate(async (panel, cookieName) => {
-          const panelCookies = await panel.current().session.cookies.get({});
+          const panelCookies = await panel.current("first").session.cookies.get({});
+          panel.current("first");
           return {
             panelHasOverviewCookie: panelCookies.some(
               (cookie) =>

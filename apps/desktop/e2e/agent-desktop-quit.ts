@@ -24,19 +24,34 @@ interface Start {
   observe: (chunk: string) => void;
   snapshot: () => string;
   failure: (error: unknown) => Error;
-  seal: () => () => string;
+  seal: (exited: boolean) => void;
+  asPrevious: () => string;
 }
 
-export const agentDesktopStart = (
+// One registry per temporary profile. Register before awaiting Playwright. A rejected launch
+// with no child handle is still a possible writer, even after a later process has exited.
+export const agentDesktopStarts = (profile: string | undefined) => {
+  const writers = new Set<Start>();
+  let generation = 0;
+  return (attached?: Start): Start => {
+    for (const writer of writers) {
+      const child = writer.child;
+      const exited = child !== undefined && (child.exitCode !== null || child.signalCode !== null);
+      writer.seal(exited);
+      if (exited) writers.delete(writer);
+    }
+    const start = agentDesktopStart(profile, ++generation, writers.size > 0, attached);
+    writers.add(start);
+    return start;
+  };
+};
+
+const agentDesktopStart = (
   profile: string | undefined,
   generation: number,
+  overlap: boolean,
   previous?: Start,
 ): Start => {
-  // Freeze the previous file slice before this start can append. Keep observing the previous
-  // process itself: a returned close is not proof of exit.
-  const prior = previous?.seal();
-  const old = previous?.child;
-  const overlap = old?.exitCode === null && old.signalCode === null;
   let mark: number | undefined;
   try {
     if (!overlap) mark = quitStepsMark(profile);
@@ -83,17 +98,19 @@ export const agentDesktopStart = (
       locked = lines.some((line) => refused.test(line.replace(color, "")));
     },
     snapshot: () =>
-      `generation=${generation} phase=${start.phase} ${details()}${prior ? "; " + prior() : ""}`,
+      `generation=${generation} phase=${start.phase} ${details()}${previous ? "; " + previous.asPrevious() : ""}`,
     failure(error) {
+      if (start.child === undefined) frozen = "ambiguous";
       if (error instanceof Error && refused.test(error.message.replace(color, ""))) locked = true;
       const reason =
         error instanceof Error && error.name === "TimeoutError" ? "timed out" : "failed";
       return new Error(`agent-desktop: ${start.phase} ${reason}; ${start.snapshot()}`);
     },
-    seal() {
-      frozen = steps();
-      return () => `previous=${generation} ${details()}`;
+    // Never reclassify a shared interval as exclusive when the other writer exits.
+    seal(exited) {
+      frozen = exited ? steps() : "ambiguous";
     },
+    asPrevious: () => `previous=${generation} ${details()}`,
   };
   return start;
 };

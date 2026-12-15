@@ -18,7 +18,7 @@ import * as NodePath from "node:path";
 import { afterAll, assert, beforeAll, beforeEach, describe, expect, it } from "@effect/vitest";
 import { _electron, type ElectronApplication, type Page } from "playwright-core";
 
-import { agentDesktopStart } from "./agent-desktop-quit.ts";
+import { agentDesktopStarts } from "./agent-desktop-quit.ts";
 import { selfSigned } from "./certificate.ts";
 import { columnPage, localPage } from "./local-page.ts";
 import { removeUserData, temporaryUserData } from "./user-data.ts";
@@ -181,8 +181,8 @@ const serveAuth = async (request: NodeHttp.IncomingMessage, response: NodeHttp.S
   }
 };
 
-let generation = 0;
-let current: ReturnType<typeof agentDesktopStart>;
+let registerStart: ReturnType<typeof agentDesktopStarts>;
+let current: ReturnType<typeof registerStart>;
 // A rejected launch leaves app pointing at the last process Playwright returned.
 let attached: typeof current;
 
@@ -245,7 +245,7 @@ const startApp = (fakeHelperSettings: Record<string, string>) => {
 };
 
 const launch = async (fakeHelperSettings: Record<string, string> = {}) => {
-  const start = agentDesktopStart(userData, ++generation, attached);
+  const start = registerStart(attached);
   current = start;
   output.length = 0;
   try {
@@ -325,6 +325,7 @@ beforeAll(async () => {
   issuer = `http://127.0.0.1:${authAddress.port}/realms/workspace`;
 
   userData = temporaryUserData();
+  registerStart = agentDesktopStarts(userData);
   await launch();
 });
 

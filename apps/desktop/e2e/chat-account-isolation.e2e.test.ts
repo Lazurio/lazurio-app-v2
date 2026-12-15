@@ -13,7 +13,7 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import { afterAll, afterEach, assert, beforeAll, describe, expect, it } from "@effect/vitest";
-import { _electron, type ElectronApplication } from "playwright-core";
+import { _electron, type ElectronApplication, type Page } from "playwright-core";
 
 import { startFakeAuth, type FakeAuthHarness } from "./fake-auth.ts";
 import { columnPage, localPage } from "./local-page.ts";
@@ -87,8 +87,18 @@ const noRecoveryPrompt = async (running: ElectronApplication) => {
   assert.strictEqual(await shell.locator("[data-chat-sign-in]").count(), 0);
 };
 
-const statusOf = async (running: ElectronApplication) =>
-  (await bar(running)).evaluate(() => window.lazurio.status());
+const accountOf = (page: Page) =>
+  page.evaluate(async () => (await window.lazurio.status()).account);
+
+const expectAccount = async (
+  running: ElectronApplication,
+  expected: "signed-in" | "signed-out",
+) => {
+  // Loading the top bar and attaching Playwright can take longer than the account poll.
+  // Wait only for that local page here, never for Chat or account verification.
+  const page = await bar(running);
+  await expect.poll(() => accountOf(page)).toBe(expected);
+};
 
 // Runs in the Chat page the window shows now: the local page outside the default session, its
 // document whatever verified per-account partition it is in.
@@ -198,7 +208,7 @@ describe("Chat's local data and the Lazurio account (Q23 K1.1)", () => {
 
     let running = await launch({ userData, issuer: authPrimary.issuer });
     // Before sign-in, no Chat document may be mounted.
-    await expect.poll(async () => (await statusOf(running)).account).toBe("signed-out");
+    await expectAccount(running, "signed-out");
     assert.isFalse(await authPrimary.hasChatView(running));
 
     const partitionA = await authPrimary.signIn(running, "q23-a");
@@ -224,7 +234,7 @@ describe("Chat's local data and the Lazurio account (Q23 K1.1)", () => {
     await running.close();
     app = undefined;
     running = await launch({ userData, issuer: authPrimary.issuer });
-    await expect.poll(async () => (await statusOf(running)).account).toBe("signed-in");
+    await expectAccount(running, "signed-in");
     await authPrimary.waitForChatMounted(running, partitionB);
     await chatWhen<boolean>(running, `${SEARCH} !== null`, Boolean);
     assert.notInclude((await inChat(running, HISTORY)) as ReadonlyArray<string>, MARK);
@@ -257,7 +267,7 @@ describe("Chat's local data and the Lazurio account (Q23 K1.1)", () => {
     // 2. Cold start offline (Auth returns 503 on refresh): Chat must stay closed.
     authPrimary.setRefreshStatus(503);
     running = await launch({ userData, issuer: authPrimary.issuer });
-    await expect.poll(async () => (await statusOf(running)).account).toBe("signed-in");
+    await expectAccount(running, "signed-in");
     assert.isFalse(await authPrimary.hasChatView(running));
     await noRecoveryPrompt(running);
     await running.close();
@@ -309,7 +319,7 @@ describe("Chat's local data and the Lazurio account (Q23 K1.1)", () => {
       issuer: authPrimary.issuer,
       nativeChat: false,
     });
-    assert.strictEqual((await statusOf(running)).account, "signed-in");
+    assert.strictEqual(await accountOf(await bar(running)), "signed-in");
     assert.isFalse(await authPrimary.hasChatView(running));
     await noRecoveryPrompt(running);
     await running.close();
@@ -321,7 +331,7 @@ describe("Chat's local data and the Lazurio account (Q23 K1.1)", () => {
       issuer: authPrimary.issuer,
       nativeChat: true,
     });
-    await expect.poll(async () => (await statusOf(running)).account).toBe("signed-in");
+    await expectAccount(running, "signed-in");
     assert.isFalse(await authPrimary.hasChatView(running));
     const entriesAfterLegacyOn = NodeFS.existsSync(partitionsDir)
       ? NodeFS.readdirSync(partitionsDir)
@@ -340,7 +350,7 @@ describe("Chat's local data and the Lazurio account (Q23 K1.1)", () => {
     await shell.keyboard.press("Tab");
     assert.isTrue(await signOut.evaluate((button) => button.matches(":focus-visible")));
     await shell.keyboard.press("Enter");
-    await expect.poll(async () => (await statusOf(running)).account).toBe("signed-out");
+    await expectAccount(running, "signed-out");
     await prompt.waitFor({ state: "detached" });
     assert.isFalse(await authPrimary.hasChatView(running));
 
@@ -351,7 +361,7 @@ describe("Chat's local data and the Lazurio account (Q23 K1.1)", () => {
         await input.fill("https://invalid.example/");
         await input.press("Enter");
         await shell.locator("[data-return-wrong]").waitFor();
-        assert.strictEqual((await statusOf(running)).account, "signed-out");
+        assert.strictEqual(await accountOf(await bar(running)), "signed-out");
         assert.isFalse(await authPrimary.hasChatView(running));
         await input.fill(address);
         await input.press("Enter");

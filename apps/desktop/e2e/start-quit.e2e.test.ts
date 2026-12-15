@@ -13,7 +13,7 @@ import * as NodePath from "node:path";
 
 import { afterAll, assert, describe, it } from "@effect/vitest";
 
-import { outputLine } from "./start-quit-output.ts";
+import { captureOutput, outputLine, waitForExit } from "./start-quit-output.ts";
 import { removeUserData, temporaryUserData } from "./user-data.ts";
 
 const APP_DIRECTORY = NodePath.resolve(import.meta.dirname, "..");
@@ -25,12 +25,11 @@ const gate = NodePath.join(userData, "start-gate");
 
 interface Started {
   readonly child: NodeChildProcess.ChildProcess;
-  readonly output: Array<string>;
+  readonly output: ReturnType<typeof captureOutput>;
   readonly exit: Promise<number | null>;
 }
 
 const start = (args: ReadonlyArray<string>): Started => {
-  const output: Array<string> = [];
   const child = NodeChildProcess.spawn(ELECTRON, [APP_DIRECTORY, ...SANDBOX, ...args], {
     env: {
       ...process.env,
@@ -41,7 +40,7 @@ const start = (args: ReadonlyArray<string>): Started => {
     // Electron stderr can contain command lines and profile paths. Report fixed phases only.
     stdio: ["ignore", "pipe", "ignore"],
   });
-  child.stdout?.on("data", (chunk: Buffer) => output.push(chunk.toString("utf8")));
+  const output = captureOutput(child.stdout, args.length === 0 ? "startup" : "quit request");
   const exit = new Promise<number | null>((resolve) => {
     child.once("exit", resolve);
     // A failed spawn may never emit exit. Do not forward its error with the launch arguments.
@@ -88,14 +87,14 @@ describe("Lazurio App quit while it starts", () => {
     for (const pid of pids) assert.isTrue(isAlive(pid));
 
     const second = start(["--quit"]);
-    assert.strictEqual(await second.exit, 0);
+    assert.strictEqual(await waitForExit(second, first.output), 0);
     await outputLine(first, "lazurio-app-e2e quit-held");
     // Held: the app and its helpers still run.
     assert.isNull(first.child.exitCode);
     for (const pid of pids) assert.isTrue(isAlive(pid));
 
     NodeFS.writeFileSync(gate, "");
-    assert.strictEqual(await first.exit, 0);
+    assert.strictEqual(await waitForExit(first), 0);
     for (const pid of pids) assert.isFalse(isAlive(pid));
   });
 });

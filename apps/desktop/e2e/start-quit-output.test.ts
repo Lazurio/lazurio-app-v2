@@ -3,15 +3,14 @@ import * as NodeStream from "node:stream";
 
 import { assert, it } from "@effect/vitest";
 
-import { outputLine } from "./start-quit-output.ts";
+import { captureOutput, outputLine, waitForExit } from "./start-quit-output.ts";
 
 const gate = "lazurio-app-e2e start-gated";
 const held = "lazurio-app-e2e quit-held";
 const failed = "lazurio-app-e2e start-watch-failed";
-const setup = () => {
+const setup = (role: "startup" | "quit request" = "startup") => {
   const stdout = new NodeStream.PassThrough();
-  const output: string[] = [];
-  stdout.on("data", (chunk: Buffer) => output.push(chunk.toString("utf8")));
+  const output = captureOutput(stdout, role);
   const child = { stdout, exitCode: null as number | null };
   const closed = new Promise<void>((resolve) => stdout.once("close", resolve));
   const read = (line: typeof gate | typeof held) =>
@@ -19,7 +18,7 @@ const setup = () => {
       () => "matched",
       (error: unknown) => (error instanceof Error ? error.message : "unexpected failure"),
     );
-  return { child, stdout, closed, read };
+  return { child, stdout, closed, read, output };
 };
 
 // Check at a known event boundary, without letting a missing notification hang the suite.
@@ -61,7 +60,7 @@ it.each(["", gate.slice(0, -1), gate + "-extra\n", "prefix " + gate + "\n"])(
     stdout.end(tail);
     await closed;
     assert.strictEqual(await state(waiting), "start-quit: output ended before start-gated");
-    assert.strictEqual(stdout.listenerCount("data"), 1);
+    assert.strictEqual(stdout.listenerCount("data"), 0);
   },
 );
 
@@ -92,7 +91,7 @@ it("reports the held-quit phase on a broken pipe and detaches its listeners", as
   const waiting = read(held);
   stdout.destroy(new Error("private stream error"));
   await closed;
-  assert.strictEqual(await state(waiting), "start-quit: output ended before quit-held");
+  assert.strictEqual(await state(waiting), "start-quit: output failed at quit-held");
   for (const event of ["end", "close", "error"]) assert.strictEqual(stdout.listenerCount(event), 0);
 });
 
@@ -103,4 +102,114 @@ it("reports a watch failure between readiness and the held quit", async () => {
   stdout.end(failed + "\n");
   await closed;
   assert.strictEqual(await read(held), "start-quit: start gate watch failed");
+});
+
+const exitResult = (
+  run: ReturnType<typeof setup>,
+  exit: Promise<number | null>,
+  first?: ReturnType<typeof setup>,
+) =>
+  waitForExit({ exit, output: run.output }, first?.output).then(
+    (code) => (code === 0 ? "success" : "nonzero"),
+    (error: unknown) => (error instanceof Error ? error.message : "unexpected failure"),
+  );
+
+const detached = (stdout: NodeStream.Readable) => {
+  for (const event of ["data", "end", "close", "error"])
+    assert.strictEqual(stdout.listenerCount(event), 0);
+};
+
+it("remembers a pipe error before the wait even if a marker was buffered", async () => {
+  const run = setup();
+  run.stdout.write(gate + "\n");
+  run.stdout.emit("error", new Error("private stream error"));
+  const waiting = run.read(gate);
+  await Promise.resolve();
+  assert.strictEqual(await state(waiting), "start-quit: output failed at start-gated");
+  run.stdout.end();
+  await run.closed;
+  assert.strictEqual(
+    await exitResult(run, Promise.resolve(0)),
+    "start-quit: startup output failed",
+  );
+  detached(run.stdout);
+});
+
+it("fails between marker waits while the second launch has yet to exit", async () => {
+  const first = setup();
+  const second = setup("quit request");
+  first.stdout.write(gate + "\n");
+  assert.strictEqual(await first.read(gate), "matched");
+  const exit = Promise.withResolvers<number>();
+  const result = exitResult(second, exit.promise, first);
+  first.stdout.destroy(new Error("private stream error"));
+  await first.closed;
+  assert.strictEqual(await result, "start-quit: startup output failed");
+  assert.strictEqual(await first.read(held), "start-quit: output failed at quit-held");
+  exit.resolve(0);
+  second.stdout.end();
+  await second.closed;
+  detached(first.stdout);
+  detached(second.stdout);
+});
+
+it.each(["startup", "quit request"] as const)(
+  "fails on a late %s pipe error even after exit zero",
+  async (role) => {
+    const run = setup(role);
+    if (role === "startup") {
+      run.stdout.write(gate + "\n" + held + "\n");
+      assert.strictEqual(await run.read(gate), "matched");
+      assert.strictEqual(await run.read(held), "matched");
+    }
+    const result = exitResult(run, Promise.resolve(0));
+    await Promise.resolve();
+    run.stdout.destroy(new Error("private stream error"));
+    await run.closed;
+    assert.strictEqual(await result, `start-quit: ${role} output failed`);
+    detached(run.stdout);
+  },
+);
+
+it("does not mistake a premature close of the quit request for clean EOF", async () => {
+  const run = setup("quit request");
+  run.stdout.destroy();
+  await run.closed;
+  assert.strictEqual(
+    await exitResult(run, Promise.resolve(0)),
+    "start-quit: quit request output failed",
+  );
+  detached(run.stdout);
+});
+
+it("drains both clean pipes, preserves the exit status and releases listeners", async () => {
+  const first = setup();
+  const second = setup("quit request");
+  first.stdout.write(gate + "\n");
+  assert.strictEqual(await first.read(gate), "matched");
+  const request = exitResult(second, Promise.resolve(0), first);
+  second.stdout.end("ordinary output\n");
+  assert.strictEqual(await request, "success");
+  first.stdout.write(held + "\n");
+  assert.strictEqual(await first.read(held), "matched");
+  const result = exitResult(first, Promise.resolve(0));
+  first.stdout.end();
+  assert.strictEqual(await result, "success");
+  assert.strictEqual(await exitResult(first, Promise.resolve(1)), "nonzero");
+  detached(first.stdout);
+  detached(second.stdout);
+});
+
+it("continues handling errors after end until the pipe closes", async () => {
+  const run = setup("quit request");
+  const exit = Promise.withResolvers<number>();
+  const result = exitResult(run, exit.promise);
+  run.stdout.once("end", () => {
+    run.stdout.emit("error", new Error("private stream error"));
+  });
+  run.stdout.end();
+  await run.closed;
+  assert.strictEqual(await result, "start-quit: quit request output failed");
+  exit.resolve(0);
+  detached(run.stdout);
 });

@@ -164,7 +164,8 @@ const unifiedWaitingCount = (target: ElectronApplication = app) =>
 const observeReturn = (target: ElectronApplication) =>
   target.evaluateHandle(
     ({ BaseWindow, session }, { launchpad, overview }) => {
-      const chat = session.fromPartition("persist:lazurio-chat");
+      // Inspect attached sessions only. Never open the retired shared Chat partition.
+      const chatPartition = /[/\\]lazurio-chat(?:-account-v1-[0-9a-f]{64})?[/\\]*$/u;
       const locate = () => {
         const views = BaseWindow.getAllWindows()
           .map((window) =>
@@ -179,7 +180,8 @@ const observeReturn = (target: ElectronApplication) =>
           );
         const panels = views?.filter(
           ({ webContents }) =>
-            webContents.session !== session.defaultSession && webContents.session !== chat,
+            webContents.session !== session.defaultSession &&
+            !chatPartition.test(webContents.session.getStoragePath() ?? ""),
         );
         const covers = views?.filter(
           (view) => view.getVisible() && view.webContents.getURL().includes("#waiting"),

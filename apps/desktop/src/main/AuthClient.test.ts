@@ -1321,7 +1321,7 @@ describe("AuthClient session", () => {
     ),
   );
 
-  it.effect("says that a sign-out does not last when the session's file stays", () =>
+  it.effect("reports a local removal failure even when Auth revoked the token", () =>
     withHarness(({ fake, opened, sessionPath, client }) =>
       Effect.gen(function* () {
         const auth = yield* client({}, true);
@@ -1331,7 +1331,7 @@ describe("AuthClient session", () => {
         assert.strictEqual(isSignOutError(error) ? error.reason : "", "session-not-removed");
         assert.notInclude(error.message, "SECRET");
         assert.isTrue(yield* (yield* FileSystem.FileSystem).exists(sessionPath));
-        // Lazurio Auth revoked the token, so the session the next start opens ends at once.
+        // The successful revocation does not excuse a local removal failure.
         assert.strictEqual(fake.revoked.length, 1);
         const later = yield* client();
         assert.isTrue(isSignedOut(yield* Effect.flip(later.handOver(ENVIRONMENT_ORIGIN))));
@@ -1478,6 +1478,198 @@ const revocationsOf = (sessionPath: string) =>
   `${sessionPath.slice(0, -"session.sealed".length)}revocations.sealed`;
 
 describe("AuthClient sign-out and its revocation", () => {
+  it.effect.each([200, 404, 503])(
+    "keeps a failed local removal signed out across restarts after HTTP %s",
+    (status) =>
+      withHarness(({ fake, opened, sessionPath, client }) =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const auth = yield* client({}, true);
+          yield* signInThroughBrowser(auth, opened);
+          fake.settings.revokeStatus = status;
+          const error = yield* Effect.flip(auth.signOut);
+          assert.strictEqual(error.reason, "session-not-removed");
+          assert.isTrue(yield* fs.exists(sessionPath));
+          assert.isTrue(yield* fs.exists(revocationsOf(sessionPath)));
+
+          const blocked = yield* client({}, true);
+          assert.strictEqual(yield* blocked.state, "signedOut");
+          assert.strictEqual((yield* blocked.chatAccount).status, "signed-out");
+          assert.isTrue(Option.isNone(yield* blocked.sessionId));
+          assert.isTrue(isSignedOut(yield* Effect.flip(blocked.verifyAccount)));
+          yield* blocked.revokeLeftOver;
+          assert.isTrue(yield* fs.exists(revocationsOf(sessionPath)));
+
+          const recovered = yield* client();
+          assert.strictEqual(yield* recovered.state, "signedOut");
+          assert.isFalse(yield* fs.exists(sessionPath));
+          fake.settings.revokeStatus = 200;
+          yield* recovered.revokeLeftOver;
+          assert.isFalse(yield* fs.exists(revocationsOf(sessionPath)));
+          assert.strictEqual(yield* (yield* client()).state, "signedOut");
+          assert.deepStrictEqual(fake.grants, ["authorization_code"]);
+        }),
+      ),
+  );
+
+  it.effect("rejects an interrupted sign-out before migrating a legacy session", () =>
+    withHarness(({ fake, opened, sessionPath, client }) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const auth = yield* client();
+        yield* signInThroughBrowser(auth, opened);
+        const keystore = fakeKeystore();
+        const legacy = JSON.parse(keystore.open(yield* fs.readFile(sessionPath))) as Record<
+          string,
+          unknown
+        >;
+        delete legacy.sessionId;
+        fake.settings.revokeStatus = 503;
+        yield* auth.signOut;
+        // Recreate the two files at the interruption point and keep removal blocked.
+        const sealed = keystore.seal(JSON.stringify(legacy));
+        yield* fs.writeFile(sessionPath, sealed, { mode: 0o600 });
+        const cold = yield* client({}, true);
+        assert.strictEqual(yield* cold.state, "signedOut");
+        const after = yield* fs.readFile(sessionPath);
+        assert.strictEqual(after.length, sealed.length);
+        assert.isTrue(after.every((byte, i) => byte === sealed[i]));
+        assert.isTrue(isSignedOut(yield* Effect.flip(cold.verifyAccount)));
+        assert.deepStrictEqual(fake.grants, ["authorization_code"]);
+      }),
+    ),
+  );
+
+  it.effect.each([false, true])(
+    "a late revocation cannot end a fresh sign-in (other account: %s)",
+    (otherAccount) =>
+      withHarness(({ fake, opened, client }) =>
+        Effect.gen(function* () {
+          const auth = yield* client({}, true);
+          yield* signInThroughBrowser(auth, opened);
+          fake.settings.revokeStatus = 503;
+          yield* Effect.flip(auth.signOut);
+          const later = yield* client({}, true);
+          assert.strictEqual(yield* later.state, "signedOut");
+          const asked = yield* Deferred.make<void>();
+          const answer = Promise.withResolvers<void>();
+          fake.settings.onRevoke = () => Deferred.doneUnsafe(asked, Effect.void);
+          fake.settings.revokeGate = answer.promise;
+          fake.settings.revokeStatus = 200;
+          const cleanup = yield* Effect.forkChild(later.revokeLeftOver);
+          yield* Deferred.await(asked);
+          if (otherAccount) fake.settings.idTokenNames = { sub: "second" };
+          yield* signInThroughBrowser(later, opened);
+          const fresh = yield* later.sessionId;
+          assert.isTrue(Option.isSome(fresh));
+          assert.strictEqual(Option.isSome(yield* later.otherAccount), otherAccount);
+          answer.resolve();
+          yield* Fiber.join(cleanup);
+          assert.strictEqual((yield* later.chatAccount).status, "verified");
+          const restarted = yield* client();
+          assert.strictEqual((yield* restarted.chatAccount).status, "unverified");
+          assert.isTrue(
+            Option.getOrUndefined(fresh) === Option.getOrUndefined(yield* restarted.sessionId),
+          );
+          assert.isTrue(Option.isSome(yield* restarted.verifyAccount));
+          assert.strictEqual((yield* restarted.chatAccount).status, "verified");
+          assert.deepStrictEqual(fake.grants, [
+            "authorization_code",
+            "authorization_code",
+            "refresh_token",
+          ]);
+        }),
+      ),
+  );
+
+  it.effect(
+    "keeps the disk token blocked when saving a rotation and removing the session both fail",
+    () =>
+      withHarness(({ fake, opened, client }) =>
+        Effect.gen(function* () {
+          const keys = fakeKeystore();
+          let refuseSave = false;
+          const auth = yield* client(
+            {
+              keystore: fakeKeystore({
+                seal: (text) => {
+                  if (refuseSave) throw new Error("unavailable");
+                  return keys.seal(text);
+                },
+              }),
+            },
+            true,
+          );
+          yield* signInThroughBrowser(auth, opened);
+          refuseSave = true;
+          yield* auth.handOver(ENVIRONMENT_ORIGIN);
+          refuseSave = false;
+          fake.settings.revokeStatus = 503;
+          yield* Effect.flip(auth.signOut);
+          const cold = yield* client();
+          assert.strictEqual(yield* cold.state, "signedOut");
+          assert.isTrue(isSignedOut(yield* Effect.flip(cold.verifyAccount)));
+          assert.deepStrictEqual(fake.grants, ["authorization_code", "refresh_token"]);
+        }),
+      ),
+  );
+
+  it.effect("does not restore or overwrite through an unreadable revocation queue", () =>
+    withHarness(({ fake, opened, sessionPath, client, logs }) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const auth = yield* client({}, true);
+        yield* signInThroughBrowser(auth, opened);
+        fake.settings.revokeStatus = 503;
+        yield* Effect.flip(auth.signOut);
+        const path = revocationsOf(sessionPath);
+        const sealed = yield* fs.readFile(path);
+        yield* fs.writeFileString(path, "corrupt");
+        const cold = yield* client();
+        assert.strictEqual(yield* cold.state, "signedOut");
+        assert.isTrue(isSignedOut(yield* Effect.flip(cold.verifyAccount)));
+        yield* cold.revokeLeftOver;
+        assert.isTrue((yield* fs.readFileString(path)) === "corrupt");
+        assert.isTrue(yield* fs.exists(sessionPath));
+        yield* fs.writeFile(path, sealed);
+        const later = yield* client();
+        assert.strictEqual(yield* later.state, "signedOut");
+        assert.isFalse(yield* fs.exists(sessionPath));
+        yield* fs.writeFileString(path, "corrupt");
+        const fresh = yield* client();
+        yield* signInThroughBrowser(fresh, opened);
+        assert.strictEqual((yield* Effect.flip(fresh.signOut)).reason, "revocation-not-saved");
+        assert.isTrue((yield* fs.readFileString(path)) === "corrupt");
+        assert.isFalse(logs.some((line) => line.includes("SECRET")));
+      }),
+    ),
+  );
+
+  it.effect("does not discard the only sign-out record while the session cannot be opened", () =>
+    withHarness(({ fake, opened, sessionPath, client }) =>
+      Effect.gen(function* () {
+        const auth = yield* client({}, true);
+        yield* signInThroughBrowser(auth, opened);
+        fake.settings.revokeStatus = 503;
+        yield* Effect.flip(auth.signOut);
+        const keys = fakeKeystore();
+        const unreadable = yield* client({
+          keystore: fakeKeystore({
+            open: (bytes) => {
+              const text = keys.open(bytes);
+              if (!text.includes("refreshTokens")) throw new Error("unavailable");
+              return text;
+            },
+          }),
+        });
+        fake.settings.revokeStatus = 404;
+        yield* unreadable.revokeLeftOver;
+        assert.isTrue(yield* (yield* FileSystem.FileSystem).exists(revocationsOf(sessionPath)));
+        assert.strictEqual(yield* (yield* client()).state, "signedOut");
+      }),
+    ),
+  );
+
   it.effect(
     "waits 5 s for Lazurio Auth's answer to the revocation unless a test says otherwise",
     () =>

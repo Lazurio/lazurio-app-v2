@@ -1813,6 +1813,8 @@ const program = Effect.fn("main.program")(function* (
       chatRequested = true;
       if (chatSignInRequired()) {
         setStatusShown(true);
+        // Move the keyboard out of Overview only on this request, never on a status update.
+        if (Option.isSome(windowControls)) windowControls.value.focusStatus();
         // Revealing the existing column beside Overview need not change its layout mode.
         broadcastStatus();
       }

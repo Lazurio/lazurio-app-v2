@@ -135,7 +135,15 @@ const signInChoices = async (running: ElectronApplication, shell: Page, cs: bool
     name: cs ? "Přihlásit v jiném prohlížeči" : "Sign in in another browser",
     exact: true,
   });
-  await shell.locator('[data-action="status-copy"]').focus();
+  // Start wherever the person is, including after a cancelled attempt. Walk the actual
+  // tab order to Copy status, then check both choices without focusing a control.
+  const copy = shell.locator('[data-action="status-copy"]');
+  const stops = await shell.locator("button:enabled, input:enabled, summary, a[href]").count();
+  for (let i = 0; i < stops; i++) {
+    if (await copy.evaluate((element) => element.matches(":focus-visible"))) break;
+    await shell.keyboard.press("Tab");
+  }
+  assert.isTrue(await copy.evaluate((element) => element.matches(":focus-visible")));
   for (const button of [here, elsewhere]) {
     await shell.keyboard.press("Tab");
     assert.isTrue(await button.evaluate((element) => element.matches(":focus-visible")));
@@ -372,6 +380,15 @@ describe("Chat's local data and the Lazurio account (Q23 K1.1)", () => {
       if (!item) throw new Error("Missing Chat menu item");
       item.click();
     });
+    // Playwright can send keys to a page even when another view has the keyboard.
+    // Check Electron's focus before sending the first key.
+    assert.isTrue(
+      await running.evaluate(
+        ({ webContents }) =>
+          webContents.getFocusedWebContents()?.getURL() === "lazurio-app://shell/index.html",
+      ),
+      "Chat sign-in did not receive the keyboard",
+    );
     await signInChoices(running, shell, true);
 
     // Cancel in the synthetic browser. Keep the handoff and callback out of diagnostics.
@@ -403,6 +420,24 @@ describe("Chat's local data and the Lazurio account (Q23 K1.1)", () => {
       await shell.getByRole("alert").waitFor();
       await expectAccount(running, "signed-out");
       await signInChoices(running, shell, true);
+
+      // Back through the first action and Copy status to Hide. Closing the column
+      // must leave Overview usable without a mouse.
+      for (let i = 0; i < 3; i++) await shell.keyboard.press("Shift+Tab");
+      assert.isTrue(
+        await shell
+          .locator('[data-action="status-hide"]')
+          .evaluate((button) => button.matches(":focus-visible")),
+      );
+      await shell.keyboard.press("Enter");
+      await expect.poll(() => columnVisible(running)).toBe(false);
+      assert.isTrue(
+        await running.evaluate(
+          ({ webContents }, url) => webContents.getFocusedWebContents()?.getURL() === url,
+          `http://127.0.0.1:${address.port}/`,
+        ),
+      );
+      assert.strictEqual(output.count(), 1);
     } finally {
       output.dispose();
     }

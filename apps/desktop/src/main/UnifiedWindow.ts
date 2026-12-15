@@ -142,6 +142,7 @@ export interface UnifiedWindowOptions {
 export interface UnifiedWindowControls {
   // Lays the views out again, after the status column or the strip's label showed or hid.
   readonly relayout: () => void;
+  readonly focusStatus: () => void;
   readonly reloadPage: () => void;
   readonly goBack: () => void;
   readonly goForward: () => void;
@@ -401,6 +402,14 @@ export const open = Effect.fn("UnifiedWindow.open")(function* (options: UnifiedW
       bubbleRoom = laid.bubbleRoom;
       notifyShell();
     }
+    // Hiding a focused sign-in column drops keyboard focus. Return it to the visible
+    // Overview or its cover, without taking it from another view.
+    const leavingSignIn =
+      !laid.localVisible &&
+      local.getVisible() &&
+      active?.source === "main" &&
+      local.webContents.isFocused() &&
+      options.status().chatSignInRequired === true;
     local.setVisible(laid.localVisible);
     local.setBounds(laid.local);
     topbar.setVisible(laid.topbarVisible);
@@ -416,6 +425,10 @@ export const open = Effect.fn("UnifiedWindow.open")(function* (options: UnifiedW
     if (laid.panelVisible !== panelVisible) {
       panelVisible = laid.panelVisible;
       if (active !== undefined) syncPageCover(active);
+    }
+    if (leavingSignIn) {
+      const shown = active.waiting?.getVisible() ? active.waiting : active.view;
+      if (shown.getVisible()) liveContents(shown)?.focus();
     }
     if (laid.statusFullWidth !== lastStatusFullWidth) {
       lastStatusFullWidth = laid.statusFullWidth;
@@ -817,6 +830,9 @@ export const open = Effect.fn("UnifiedWindow.open")(function* (options: UnifiedW
 
   options.controls({
     relayout: layout,
+    focusStatus: () => {
+      if (!window.isDestroyed() && local.getVisible()) liveContents(local)?.focus();
+    },
     reloadPage,
     goBack,
     goForward,

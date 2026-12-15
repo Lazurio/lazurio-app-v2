@@ -15,9 +15,10 @@ import * as NodeHttps from "node:https";
 // @effect-diagnostics-next-line nodeBuiltinImport:off - The test resolves the app and its fixture on disk.
 import * as NodePath from "node:path";
 
-import { afterAll, assert, beforeAll, describe, expect, it } from "@effect/vitest";
+import { afterAll, assert, beforeAll, beforeEach, describe, expect, it } from "@effect/vitest";
 import { _electron, type ElectronApplication, type Page } from "playwright-core";
 
+import { agentDesktopStart } from "./agent-desktop-quit.ts";
 import { selfSigned } from "./certificate.ts";
 import { columnPage, localPage } from "./local-page.ts";
 import { removeUserData, temporaryUserData } from "./user-data.ts";
@@ -180,10 +181,40 @@ const serveAuth = async (request: NodeHttp.IncomingMessage, response: NodeHttp.S
   }
 };
 
-const launch = async (fakeHelperSettings: Record<string, string> = {}) => {
-  output.length = 0;
+let generation = 0;
+let current: ReturnType<typeof agentDesktopStart>;
+// A rejected launch leaves app pointing at the last process Playwright returned.
+let attached: typeof current;
+
+// Vitest can time out while the body is still awaiting Playwright. Capture synchronously,
+// before another test can close the same app or launch again with the same profile.
+beforeEach(({ signal, onTestFailed }) => {
+  let reported = false;
+  const report = () => {
+    if (reported) return;
+    reported = true;
+    process.stderr.write(`agent-desktop snapshot ${current.snapshot()}\n`);
+  };
+  signal.addEventListener("abort", report, { once: true });
+  onTestFailed(report);
+  return () => signal.removeEventListener("abort", report);
+});
+
+const closeApp = async () => {
+  const start = attached;
+  current = start;
+  start.phase = "close";
+  try {
+    await app.close();
+    start.phase = "closed";
+  } catch (error) {
+    throw start.failure(error);
+  }
+};
+
+const startApp = (fakeHelperSettings: Record<string, string>) => {
   const rules = [`MAP ${ENVIRONMENT_HOST} 127.0.0.1:${launchpadPort}`, "MAP * ~NOTFOUND"];
-  app = await _electron.launch({
+  return _electron.launch({
     args: [
       NodePath.resolve(import.meta.dirname, ".."),
       "--show-agent-desktop",
@@ -211,12 +242,33 @@ const launch = async (fakeHelperSettings: Record<string, string> = {}) => {
       ...fakeHelperSettings,
     },
   });
-  app.process().stdout?.on("data", (chunk: Buffer) => output.push(chunk.toString("utf8")));
-  await app.firstWindow();
-  // Every switch lives in the Agent Desktop window, which --show-agent-desktop opens before the
-  // column: the column is found by its address.
-  shell = await localPage(app, "view=agent-desktop");
-  column = await columnPage(app);
+};
+
+const launch = async (fakeHelperSettings: Record<string, string> = {}) => {
+  const start = agentDesktopStart(userData, ++generation, attached);
+  current = start;
+  output.length = 0;
+  try {
+    app = await startApp(fakeHelperSettings);
+    attached = start;
+    start.child = app.process();
+    start.phase = "first window";
+    app.process().stdout?.on("data", (chunk: Buffer) => {
+      const text = chunk.toString("utf8");
+      output.push(text);
+      start.observe(text);
+    });
+    await app.firstWindow();
+    // Every switch lives in the Agent Desktop window, which --show-agent-desktop opens before the
+    // column: the column is found by its address.
+    start.phase = "Agent Desktop";
+    shell = await localPage(app, "view=agent-desktop");
+    start.phase = "column";
+    column = await columnPage(app);
+    start.phase = "test";
+  } catch (error) {
+    throw start.failure(error);
+  }
 };
 
 beforeAll(async () => {
@@ -277,7 +329,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  await app?.close();
+  if (app !== undefined) await closeApp();
   removeUserData(userData);
   for (const server of [launchpad, auth]) {
     server?.closeAllConnections();
@@ -474,7 +526,7 @@ describe("Agent Desktop's switch", () => {
     const state = JSON.stringify(await shell.evaluate(() => window.lazurio.device.getState()));
     for (const handOver of handOversGiven) {
       assert.notInclude(state, handOver);
-      assert.notInclude(output.join(""), handOver);
+      assert.isFalse(output.join("").includes(handOver));
     }
     await screenshot("integration-section.png");
   });
@@ -550,7 +602,7 @@ describe("Agent Desktop's switch", () => {
   it("keeps the added Environment and its switch across a restart, and says why it is off", async () => {
     await environmentRow().locator('[data-action="device-switch"]').click();
     await inPhase("signing-in");
-    await app.close();
+    await closeApp();
     // The app's output starts anew with each launch.
     await launch();
     const from = 0;
@@ -564,7 +616,7 @@ describe("Agent Desktop's switch", () => {
     const notice = await notices();
     assert.include(notice, "Its switch stays on until you turn it off");
     assert.notInclude(notice, "switch is off");
-    assert.notInclude(output.join("").slice(from), "system-browser");
+    assert.isFalse(output.join("").slice(from).includes("system-browser"));
     assert.strictEqual(await shell.locator("[data-device-add]").count(), 0);
     // Off with its problem, the switch still shows the consent, which lasts until revoked.
     // A function: each launch has a page of its own.
@@ -572,7 +624,7 @@ describe("Agent Desktop's switch", () => {
     assert.strictEqual(await toggle().getAttribute("aria-checked"), "true");
 
     // On a Mac without its permissions, the consent shows too, with the permissions.
-    await app.close();
+    await closeApp();
     await launch({ LAZURIO_APP_E2E_MAC_PERMISSIONS: "accessibility:denied,screen:denied" });
     await section().waitFor();
     await permissions().waitFor();
@@ -581,7 +633,7 @@ describe("Agent Desktop's switch", () => {
 
     // Without a Device helper (here one that cannot start), the Environment, its consent and the
     // account still show, a notice says why it does not connect, and the switch revokes it.
-    await app.close();
+    await closeApp();
     await launch({ LAZURIO_APP_E2E_DEVICE_HELPER: "/nonexistent/fake-device-helper.ts" });
     await shell.locator('section[data-device-state="failed"]').waitFor();
     await noticed("Agent Desktop did not connect to the Environment");
@@ -594,10 +646,10 @@ describe("Agent Desktop's switch", () => {
         `[data-device-switch="${ENVIRONMENT}"] [data-action="device-switch"][aria-checked="false"]`,
       )
       .waitFor();
-    assert.notInclude(output.join(""), "system-browser");
+    assert.isFalse(output.join("").includes("system-browser"));
 
     // Revoked, the switch stays off after the next start.
-    await app.close();
+    await closeApp();
     await launch();
     await section().waitFor();
     await inPhase("off", "off");
@@ -631,7 +683,7 @@ describe("Agent Desktop's switch", () => {
   // shows over the page while the work lasts (docs/adr/0006: Stop is never hidden while an agent
   // works), and the status column, a surface for support, never opens by itself (Matěj, 2026-11-23).
   it("shows the bar with Stop while an agent works, and never opens the status column for it", async () => {
-    await app.close();
+    await closeApp();
     await launch({ LAZURIO_FAKE_DEVICE_OUTCOMES: "working" });
     await shell.locator('[data-action="device-add"]').click();
     const from = mark();
@@ -719,7 +771,7 @@ describe("Agent Desktop's switch", () => {
   // point 6): the first start offers the guide, and after Not now the switch stays off and the
   // window leads through both, one step and one main button at a time.
   it("keeps the switch off on a Mac without its permissions, and leads through them one at a time", async () => {
-    await app.close();
+    await closeApp();
     await launch({ LAZURIO_APP_E2E_MAC_PERMISSIONS: "accessibility:denied,screen:denied" });
     // The first start on a Mac offers the guide; Not now puts it away, for later starts too.
     await shell.locator('[data-device-permissions="offer"]').waitFor();
@@ -737,7 +789,7 @@ describe("Agent Desktop's switch", () => {
     assert.isFalse(await environmentRow().locator('[data-action="device-switch"]').isChecked());
     assert.strictEqual(signIns, signInsBefore);
     assert.strictEqual(handOverOrigins.length, handOversBefore);
-    assert.notInclude(output.join("").slice(from), "system-browser");
+    assert.isFalse(output.join("").slice(from).includes("system-browser"));
     // One main button; the help for a row kept for another build is folded away.
     assert.strictEqual(await permissions().locator(".ad__primary").count(), 1);
     assert.match(
@@ -774,14 +826,14 @@ describe("Agent Desktop's switch", () => {
       ),
     );
     assert.strictEqual(restartRefused, "refused");
-    assert.notInclude(output.join("").slice(from), "system-browser");
-    assert.notInclude(output.join("").slice(from), "lazurio-app-e2e restart");
+    assert.isFalse(output.join("").slice(from).includes("system-browser"));
+    assert.isFalse(output.join("").slice(from).includes("lazurio-app-e2e restart"));
 
     // Accessibility: the button lists the app with no question and opens its pane.
     let opened = mark();
     await permissions().locator('[data-action="device-open-settings"]').click();
     await said(opened, `lazurio-app-e2e system-browser ${PANE}?Privacy_Accessibility`);
-    assert.include(output.join("").slice(opened), "lazurio-app-e2e enlist accessibility\n");
+    assert.isTrue(output.join("").slice(opened).includes("lazurio-app-e2e enlist accessibility\n"));
     // Allowed in System Settings: the window reads it again by itself and goes on.
     await allow("accessibility");
     await shell.locator('[data-device-permissions="screen-ask"]').waitFor();
@@ -791,7 +843,7 @@ describe("Agent Desktop's switch", () => {
     await permissions().locator('[data-action="device-ask-screen"]').click();
     await said(opened, "lazurio-app-e2e enlist screen");
     await shell.locator('[data-device-permissions="screen-asked"]').waitFor();
-    assert.notInclude(output.join("").slice(opened), "system-browser");
+    assert.isFalse(output.join("").slice(opened).includes("system-browser"));
     assert.strictEqual(await permissions().locator(".ad__primary").count(), 0);
     // The fallbacks: the pane when macOS's question did not show, and the restart after Later.
     opened = mark();
@@ -817,13 +869,13 @@ describe("Agent Desktop's switch", () => {
 
   // A first start on a Mac whose person sets the permissions up, with the restarts macOS asks for.
   it("guides a first start on a Mac through both permissions and goes on after each restart", async () => {
-    await app.close();
+    await closeApp();
     NodeFS.rmSync(NodePath.join(userData, "permission-guide.json"), { force: true });
     await launch({ LAZURIO_APP_E2E_MAC_PERMISSIONS: "accessibility:denied,screen:denied" });
     await shell.locator('[data-device-permissions="offer"]').waitFor();
     // The offer asks macOS nothing.
-    assert.notInclude(output.join(""), "lazurio-app-e2e enlist");
-    assert.notInclude(output.join(""), "system-browser");
+    assert.isFalse(output.join("").includes("lazurio-app-e2e enlist"));
+    assert.isFalse(output.join("").includes("system-browser"));
     await permissions().locator('[data-action="device-guide-start"]').click();
     await shell.locator('[data-device-permissions="accessibility"]').waitFor();
     await allow("accessibility");
@@ -835,7 +887,7 @@ describe("Agent Desktop's switch", () => {
 
     // As after macOS's Quit & Reopen without the switch on: the guide goes on, and since macOS
     // asks only once, the window's own button to the pane leads now.
-    await app.close();
+    await closeApp();
     await launch({ LAZURIO_APP_E2E_MAC_PERMISSIONS: "accessibility:granted,screen:denied" });
     await shell.locator('[data-device-permissions="screen-asked"]').waitFor();
     assert.match(
@@ -845,7 +897,7 @@ describe("Agent Desktop's switch", () => {
 
     // And with it on: the guide's own capture, which macOS may ask about, before done. One that did
     // not go through (Open System Settings, or the question closed) can be tried again.
-    await app.close();
+    await closeApp();
     await launch({ LAZURIO_APP_E2E_MAC_PERMISSIONS: "accessibility:granted,screen:granted" });
     await shell.locator('[data-device-permissions="capture-check"]').waitFor();
     await app.evaluate(() => {
@@ -864,7 +916,7 @@ describe("Agent Desktop's switch", () => {
     await shell.locator('[data-device-permissions="done"]').waitFor();
     await permissions().locator('[data-action="device-guide-done"]').click();
     await permissions().waitFor({ state: "detached" });
-    await app.close();
+    await closeApp();
     await launch({ LAZURIO_APP_E2E_MAC_PERMISSIONS: "accessibility:denied,screen:denied" });
     await section().waitFor();
     assert.strictEqual(await permissions().count(), 0);
@@ -872,7 +924,7 @@ describe("Agent Desktop's switch", () => {
 
   // Last: it restarts the app with a Device helper that never answers StopChannel.
   it("ends the Device helper when it does not confirm a switch's stop, and says Off only then", async () => {
-    await app.close();
+    await closeApp();
     await launch({ LAZURIO_FAKE_DEVICE_STOP: "silent" });
     await shell.locator('[data-action="device-add"]').click();
     const from = mark();
@@ -905,7 +957,7 @@ describe("Agent Desktop's switch", () => {
   // Last: it restarts the app, signed in from the test before, with a Device helper that does not
   // start. The section still shows the app's real account and signs it out.
   it("shows and signs out the app's account when the Device helper failed", async () => {
-    await app.close();
+    await closeApp();
     await launch({
       LAZURIO_APP_E2E_DEVICE_HELPER: NodePath.resolve(import.meta.dirname, "no-such-helper.ts"),
     });

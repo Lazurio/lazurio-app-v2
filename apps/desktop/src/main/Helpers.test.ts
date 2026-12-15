@@ -16,14 +16,15 @@ import { forwardOutput, startAll } from "./Helpers.ts";
 // stopped (docs/adr/0006, point 7): the updater installs only on a DeviceStopped it has read.
 // Real processes on the real clock: the two seconds a helper gets to exit are the system's.
 
-const runFake = (afterShutdown: "stop" | "linger") =>
+const runFake = (afterShutdown: "stop" | "linger", quitStep?: (step: string) => void) =>
   Effect.gen(function* () {
     const path = yield* Path.Path;
     const fake = path.join(import.meta.dirname, "fake-device-helper.ts");
     const helpersScope = yield* Scope.make();
-    const [helper] = yield* startAll([
-      { name: "lazurio-device", path: process.execPath, args: [fake, afterShutdown] },
-    ]).pipe(Scope.provide(helpersScope));
+    const [helper] = yield* startAll(
+      [{ name: "lazurio-device", path: process.execPath, args: [fake, afterShutdown] }],
+      quitStep,
+    ).pipe(Scope.provide(helpersScope));
     if (helper === undefined || Option.isNone(helper.connection)) {
       return assert.fail(`the fake helper did not start: ${JSON.stringify(helper?.status)}`);
     }
@@ -44,6 +45,34 @@ const runFake = (afterShutdown: "stop" | "linger") =>
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
 
 describe("Helpers", () => {
+  it.live.each(["stop", "linger"] as const)(
+    "reports an exit code only when observed during the stop wait (%s)",
+    (mode) =>
+      Effect.gen(function* () {
+        const steps: string[] = [];
+        const { stopped } = yield* runFake(mode, (step) => steps.push(step));
+        assert.strictEqual(stopped, mode === "stop");
+        assert.strictEqual(steps[0], "lazurio-device shutdown requested");
+        assert.sameMembers(steps, [
+          "lazurio-device shutdown requested",
+          "lazurio-device writer ended",
+          "lazurio-device reader ended",
+          ...(mode === "stop"
+            ? ["lazurio-device exit code observed", "lazurio-device stop wait completed"]
+            : ["lazurio-device stop wait failed"]),
+        ]);
+      }),
+  );
+
+  it.live("a failed diagnostic write cannot fail a stop", () =>
+    Effect.gen(function* () {
+      const { stopped } = yield* runFake("stop", () => {
+        throw new Error("unavailable");
+      });
+      assert.isTrue(stopped);
+    }),
+  );
+
   it.live(
     "confirms a stop only after the helper's output ended with its last message, then ends its events",
     () =>

@@ -1,4 +1,6 @@
 import * as NodeModule from "node:module";
+// Generate PNG streams with different compression.
+import * as NodeZlib from "node:zlib";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
@@ -25,6 +27,34 @@ import {
 } from "./AppIdentity.ts";
 
 const desktopRoot = Effect.map(Path.Path, (path) => path.resolve(import.meta.dirname, "..", ".."));
+
+const pngChunk = (name: string, data: Uint8Array) => {
+  const chunk = Buffer.alloc(data.length + 12);
+  chunk.writeUInt32BE(data.length);
+  chunk.write(name, 4);
+  chunk.set(data, 8);
+  chunk.writeUInt32BE(NodeZlib.crc32(chunk.subarray(4, -4)), chunk.length - 4);
+  return chunk;
+};
+
+const iconRows = (shade: number) => {
+  const rows = Buffer.alloc(4097 * 1024, shade);
+  for (let y = 0; y < 1024; y++) rows[y * 4097] = 0;
+  return rows;
+};
+
+const syntheticPng = (rows: Uint8Array, level = 9, width = 1024) => {
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width);
+  header.writeUInt32BE(1024, 4);
+  header.set([8, 6], 8);
+  return Buffer.concat([
+    Buffer.from("89504e470d0a1a0a", "hex"),
+    pngChunk("IHDR", header),
+    pngChunk("IDAT", NodeZlib.deflateSync(rows, { level })),
+    pngChunk("IEND", Buffer.alloc(0)),
+  ]);
+};
 
 interface ResolvedBuilderConfig {
   readonly appId?: string;
@@ -75,7 +105,7 @@ interface AppBuilderLib {
     executor: string | undefined,
     name: string,
     rootSearchDir: string,
-  ) => Promise<unknown>;
+  ) => Promise<typeof import("../../scripts/require-beta-icon.ts").default | undefined>;
   readonly createTransformer: (
     srcDir: string,
     configuration: ResolvedBuilderConfig,
@@ -693,12 +723,6 @@ describe("AppIdentity", () => {
           },
         ]);
 
-        // beforePack resolves cleanly to the Beta icon gate function.
-        const resolvedHook = yield* Effect.promise(() =>
-          builder.resolveFunction(undefined, beta.beforePack, "beforePack", root),
-        );
-        assert.strictEqual(typeof resolvedHook, "function");
-
         const czechStrings = yield* fs.readFileString(
           path.join(root, "build", "beta", "cs.lproj", "InfoPlist.strings"),
         );
@@ -741,30 +765,90 @@ describe("AppIdentity", () => {
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 
-  it.effect("requires a distinct Beta icon with a PNG signature before packaging", () =>
+  it.effect("rejects a recompressed copy through the configured Beta beforePack hook", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* desktopRoot;
+      const builder = loadAppBuilderLib();
+      const config = yield* Effect.promise(() =>
+        builder.getConfig(root, "electron-builder.beta.yml", null),
+      );
+      const hook = yield* Effect.promise(() =>
+        builder.resolveFunction(undefined, config.beforePack, "beforePack", root),
+      );
+      if (typeof hook !== "function") return assert.fail("missing beforePack hook");
+      const projectDir = yield* fs.makeTempDirectoryScoped();
+      yield* fs.makeDirectory(path.join(projectDir, "build", "beta"), { recursive: true });
+      const beta = path.join(projectDir, BETA_ICON_PATH);
+      const rows = iconRows(255);
+      const original = syntheticPng(rows, 1);
+      const reexport = syntheticPng(rows, 9);
+      assert.isFalse(original.equals(reexport));
+      yield* fs.writeFile(path.join(projectDir, "build", "icon.png"), original);
+      yield* fs.writeFile(beta, syntheticPng(iconRows(128)));
+      yield* Effect.promise(() => hook({ packager: { projectDir } }));
+      yield* fs.writeFile(beta, reexport);
+      const result = yield* Effect.result(
+        Effect.tryPromise({
+          try: () => hook({ packager: { projectDir } }),
+          catch: (error) => String(error),
+        }),
+      );
+      if (Result.isSuccess(result)) return assert.fail("beforePack accepted recompressed pixels");
+      assert.include(result.failure, "pixels must differ");
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("fails closed on missing, identical or malformed icon inputs", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const tempDir = yield* fs.makeTempDirectoryScoped();
-      const alphaPng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
-      const betaPng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 9, 8, 7]);
       yield* fs.makeDirectory(path.join(tempDir, "build", "beta"), { recursive: true });
-      yield* fs.writeFile(path.join(tempDir, "build", "icon.png"), alphaPng);
-
-      // Missing Beta icon fails.
+      const alpha = path.join(tempDir, "build", "icon.png");
+      const beta = path.join(tempDir, BETA_ICON_PATH);
+      const original = syntheticPng(iconRows(255));
+      yield* fs.writeFile(alpha, original);
       assert.instanceOf(yield* Effect.flip(verifyBetaIcon(tempDir)), BetaIconRequirementError);
 
-      // File without PNG signature fails.
-      yield* fs.writeFileString(path.join(tempDir, "build", "beta", "icon.png"), "not-a-png");
+      const rows = iconRows(128);
+      const valid = syntheticPng(rows);
+      // Sub filtering encodes each pixel after the first as a delta of zero.
+      const filtered = iconRows(0);
+      for (let y = 0; y < 1024; y++) filtered.set([1, 255, 255, 255, 255], y * 4097);
+      const badCrc = Buffer.from(valid);
+      badCrc.writeUInt32BE(0, 29);
+      const badFilter = Buffer.from(rows);
+      badFilter[0] = 5;
+      for (const [label, bytes] of [
+        ["identical", original],
+        ["same pixels with Sub filtering", syntheticPng(filtered)],
+        ["not PNG", Buffer.from("not PNG")],
+        ["signature only", valid.subarray(0, 8)],
+        ["missing IEND", valid.subarray(0, -12)],
+        ["bad CRC", badCrc],
+        ["invalid filter", syntheticPng(badFilter)],
+        ["short scanline", syntheticPng(rows.subarray(0, -1))],
+        ["excess output", syntheticPng(Buffer.concat([rows, Buffer.of(0)]))],
+        ["wrong dimensions", syntheticPng(rows, 9, 1023)],
+        [
+          "oversized file",
+          Buffer.concat([
+            valid.subarray(0, -12),
+            pngChunk("teSt", Buffer.alloc(8 * 1024 * 1024)),
+            valid.subarray(-12),
+          ]),
+        ],
+      ] as const) {
+        yield* fs.writeFile(beta, bytes);
+        const outcome = yield* Effect.result(verifyBetaIcon(tempDir));
+        assert.isTrue(Result.isFailure(outcome), label);
+        if (Result.isFailure(outcome)) assert.instanceOf(outcome.failure, BetaIconRequirementError);
+      }
+      yield* fs.writeFile(beta, valid);
+      yield* fs.writeFile(alpha, badCrc);
       assert.instanceOf(yield* Effect.flip(verifyBetaIcon(tempDir)), BetaIconRequirementError);
-
-      // Identical copy of Alpha's icon fails.
-      yield* fs.writeFile(path.join(tempDir, "build", "beta", "icon.png"), alphaPng);
-      assert.instanceOf(yield* Effect.flip(verifyBetaIcon(tempDir)), BetaIconRequirementError);
-
-      // Distinct file with PNG signature succeeds.
-      yield* fs.writeFile(path.join(tempDir, "build", "beta", "icon.png"), betaPng);
-      yield* verifyBetaIcon(tempDir);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

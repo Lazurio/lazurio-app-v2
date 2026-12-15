@@ -9,6 +9,7 @@ import type { ProxyEndpoint } from "@lazurio/app-contracts/tailnet/v1";
 import type * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -19,6 +20,16 @@ import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
+import type { ChatAccountSnapshot } from "./AuthClient.ts";
+import {
+  type ExchangeInput,
+  isHostedId,
+  matchesNativeChatExchange,
+  singleConfirmation,
+  matchingAuthorization,
+  pairingSelection,
+  type PairingSelection,
+} from "./NativeChatExchange.ts";
 import { nameText } from "./ShellNames.ts";
 
 // Helper-backed tailnet transport for Native Chat: routes all hops strictly through
@@ -54,6 +65,9 @@ export const MAX_CHAT_SESSION_TTL_MS = 8 * 60 * 60 * 1000;
 const CLOCK_SKEW_MS = 60 * 1000;
 const DEFAULT_REQUEST_TIMEOUT = Duration.seconds(15);
 const MAX_CONNECT_HEADER_BYTES = 16 * 1024;
+// Node silently truncates rawHeaders at the configured pair count. Keep one
+// sentinel pair so an unseen duplicate can never look like a single header.
+const MAX_EXCHANGE_HEADERS = 2000;
 const MAX_HTTP_BODY_BYTES = 1024 * 1024;
 const RESPONSE_BODY_EXCEEDED_DETAIL = "response body exceeded limit";
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
@@ -667,6 +681,19 @@ const parseUtcTimestampMs = (raw: string): number | undefined => {
   return Number.isFinite(ms) ? ms : undefined;
 };
 
+// Keep access to the original nonce private to this module. Only handles
+// created here can supply the signing key and its matching thumbprint.
+const pairingSigners = new WeakMap<
+  DpopKeyPair,
+  {
+    readonly jkt: string;
+    readonly isDestroyed: () => boolean;
+    readonly sign: (
+      request: DpopProofRequest,
+    ) => Effect.Effect<{ proof: string; jti: string }, NativeChatTransportError>;
+  }
+>();
+
 const makeDpopKeyPairHandle = Effect.fn("NativeChatTransport.makeDpopKeyPairHandle")(function* (
   signingKey: CryptoKey,
   privateJwk: PersistedDpopJwk,
@@ -702,9 +729,7 @@ const makeDpopKeyPairHandle = Effect.fn("NativeChatTransport.makeDpopKeyPairHand
   let activeKey: CryptoKey | undefined = signingKey;
   let destroyed = false;
 
-  const signProof = Effect.fn("NativeChatTransport.signProof")(function* (
-    request: DpopProofRequest,
-  ) {
+  const sign = Effect.fn("NativeChatTransport.signProof")(function* (request: DpopProofRequest) {
     if (destroyed || activeKey === undefined) {
       return yield* new NativeChatTransportError({ reason: "key-destroyed" });
     }
@@ -713,8 +738,9 @@ const makeDpopKeyPairHandle = Effect.fn("NativeChatTransport.makeDpopKeyPairHand
       request.accessToken === undefined
         ? undefined
         : yield* sha256Base64Url(Redacted.value(request.accessToken));
+    const jti = randomBase64Url(16);
     const payloadJson = encodeDpopPayload({
-      jti: randomBase64Url(16),
+      jti,
       htm: request.method.toUpperCase(),
       htu: redactUrl(request.url),
       iat: Math.floor(request.nowMs / 1000),
@@ -737,7 +763,7 @@ const makeDpopKeyPairHandle = Effect.fn("NativeChatTransport.makeDpopKeyPairHand
         ),
       catch: () => new NativeChatTransportError({ reason: "key-destroyed" }),
     });
-    return `${signingInput}.${Base64Url.encode(new Uint8Array(signature))}`;
+    return { proof: `${signingInput}.${Base64Url.encode(new Uint8Array(signature))}`, jti };
   });
 
   const exportPrivateJwk = Effect.fn("NativeChatTransport.exportPrivateJwk")(function* () {
@@ -749,10 +775,10 @@ const makeDpopKeyPairHandle = Effect.fn("NativeChatTransport.makeDpopKeyPairHand
     return decoded.value;
   });
 
-  return {
+  const handle = {
     thumbprint,
     publicJwk,
-    signProof,
+    signProof: (request) => Effect.map(sign(request), (signed) => signed.proof),
     exportPrivateJwk,
     destroy: () => {
       if (destroyed) return;
@@ -762,6 +788,8 @@ const makeDpopKeyPairHandle = Effect.fn("NativeChatTransport.makeDpopKeyPairHand
     },
     isDestroyed: () => destroyed,
   } satisfies DpopKeyPair;
+  pairingSigners.set(handle, { jkt: thumbprint, isDestroyed: handle.isDestroyed, sign });
+  return handle;
 });
 
 export const generateDpopKeyPair = Effect.fn("NativeChatTransport.generateDpopKeyPair")(
@@ -1184,6 +1212,8 @@ const requestOverProxiedTls = Effect.fn("NativeChatTransport.requestOverProxiedT
     readonly timeout: Duration.Duration;
     readonly maxBodyBytes?: number;
     readonly signal?: AbortSignal;
+    readonly beforeSend?: Effect.Effect<number | undefined>;
+    readonly onConfirmation?: (fields: readonly string[] | undefined) => void;
   }) {
     const maxBodyBytes = options.maxBodyBytes ?? MAX_HTTP_BODY_BYTES;
     const redactedUrl = redactUrl(`https://${options.host}${options.path}`);
@@ -1201,6 +1231,19 @@ const requestOverProxiedTls = Effect.fn("NativeChatTransport.requestOverProxiedT
       options.tlsCa,
       options.timeout,
     );
+    if (
+      options.beforeSend &&
+      (yield* options.beforeSend.pipe(
+        Effect.onInterrupt(() =>
+          Effect.sync(() => {
+            tlsSocket.destroy();
+          }),
+        ),
+      )) === undefined
+    ) {
+      tlsSocket.destroy();
+      return yield* new NativeChatTransportError({ reason: "invalid-response" });
+    }
     const sanitizedHeaders = sanitizeOutgoingHeaders(options.headers, options.forbidOrigin);
     const bodyBytes =
       options.body === undefined
@@ -1254,6 +1297,10 @@ const requestOverProxiedTls = Effect.fn("NativeChatTransport.requestOverProxiedT
             );
             return;
           }
+          // A private opt-in reader gets only the single, well-formed pair.
+          // Never put this header into the shared response or relay allowlist.
+          if (status === 200 && response.rawHeaders.length <= MAX_EXCHANGE_HEADERS * 2)
+            options.onConfirmation?.(singleConfirmation(response.rawHeaders));
           const cleanedHeaders = sanitizeIncomingResponseHeaders(response.headers);
           const rawRefusal = response.headers[GATEWAY_REFUSAL_HEADER];
           const gatewayRefusal = Array.isArray(rawRefusal) ? rawRefusal[0] : rawRefusal;
@@ -1279,6 +1326,8 @@ const requestOverProxiedTls = Effect.fn("NativeChatTransport.requestOverProxiedT
             chunks.push(chunk);
           });
           response.on("end", () => {
+            if (options.onConfirmation && response.rawTrailers.length)
+              options.onConfirmation(undefined);
             const raw = Buffer.concat(chunks);
             const bodyCopy = new Uint8Array(raw.length);
             bodyCopy.set(raw);
@@ -1307,6 +1356,7 @@ const requestOverProxiedTls = Effect.fn("NativeChatTransport.requestOverProxiedT
         },
       );
 
+      if (options.onConfirmation) request.maxHeadersCount = MAX_EXCHANGE_HEADERS + 1;
       request.on("error", (cause: Error) => {
         finish(
           Effect.fail(
@@ -1871,6 +1921,530 @@ export class NativeChatTransport extends Context.Service<
   NativeChatTransport,
   NativeChatTransportShape
 >()("@lazurio/app-desktop/main/NativeChatTransport") {}
+
+const decodePairingV1 = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      ...PairingAnswerSchema.fields,
+      gateway: GatewayDescriptorSchema,
+      authorization: Schema.Unknown,
+    }),
+  ),
+  { onExcessProperty: "error" },
+);
+
+const canonicalUtcMs = (text: string) => {
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/u.test(text)) return undefined;
+  const ms = Date.parse(text);
+  if (!Number.isSafeInteger(ms)) return undefined;
+  const iso = DateTime.formatIso(DateTime.makeUnsafe(ms));
+  return text === iso || text === iso.replace(".000Z", "Z") ? ms : undefined;
+};
+
+// JSON.parse keeps the last duplicate. Once the exact schemas match, every
+// additional member separator outside a JSON string proves a repeated key.
+const hasExactMemberCount = (json: string, expected: number) => {
+  let count = 0;
+  for (const token of json.matchAll(/"[^"\\]*(?:\\.[^"\\]*)*"|:/gu)) {
+    if (token[0] === ":") count++;
+  }
+  return count === expected;
+};
+
+const bearerToken = /^[a-zA-Z0-9._~+/-]+=*$/u;
+const invalidV1 = () => new NativeChatTransportError({ reason: "invalid-response" });
+const sanitizeV1Error = Effect.mapError(
+  ({ reason, status }: NativeChatTransportError) =>
+    new NativeChatTransportError({ reason, ...(status === undefined ? {} : { status }) }),
+);
+interface PairingAttempt {
+  readonly previous?: ExchangeInput["host"]["previous"];
+  readonly selection: PairingSelection;
+  readonly key: DpopKeyPair;
+  readonly pairingToken: Redacted.Redacted<string>;
+}
+
+const readToken = Option.liftThrowable((token: Redacted.Redacted<string>) => Redacted.value(token));
+
+// Main-process only. The host owns a fresh immutable attempt for each call and
+// drops it on cancellation or any change of sign-in, target, grant or key.
+// No session or transport service consumes this intermediate result.
+const beginPairingV1 = Effect.fn("NativeChatTransport.pairNativeChatV1")(
+  // The signing handle and live checks never leave this module.
+  function* (
+    options: NativeChatTransportOptions,
+    attempt: PairingAttempt,
+    current: () => PairingAttempt | undefined,
+  ) {
+    const { key, pairingToken, selection: original } = attempt;
+    const selection = pairingSelection(original);
+    const signer = pairingSigners.get(key);
+    const token = Option.getOrUndefined(readToken(pairingToken));
+    const nowMs = options.nowMs ?? Clock.currentTimeMillis;
+    const prior = attempt.previous;
+    const previous =
+      prior == null
+        ? null
+        : { installationId: prior.installationId, sessionExpiresAtMs: prior.sessionExpiresAtMs };
+    const start = yield* nowMs;
+    if (
+      previous &&
+      (!isHostedId(previous.installationId) ||
+        !Number.isSafeInteger(previous.sessionExpiresAtMs) ||
+        start >= previous.sessionExpiresAtMs)
+    )
+      return yield* invalidV1();
+    if (
+      !selection ||
+      !signer ||
+      typeof token !== "string" ||
+      !bearerToken.test(token) ||
+      !Number.isSafeInteger(start) ||
+      start <= 0
+    )
+      return yield* invalidV1();
+    const live = () =>
+      current() === attempt &&
+      attempt.previous === prior &&
+      prior?.installationId === previous?.installationId &&
+      prior?.sessionExpiresAtMs === previous?.sessionExpiresAtMs &&
+      attempt.selection === original &&
+      attempt.key === key &&
+      !signer.isDestroyed() &&
+      key.thumbprint === signer.jkt &&
+      attempt.pairingToken === pairingToken &&
+      Option.getOrUndefined(readToken(pairingToken)) === token &&
+      Object.entries(selection).every(
+        ([name, value]) => Reflect.get(attempt.selection, name) === value,
+      );
+    let last = start;
+    const checkTime = (now: number, deadline: number) => {
+      if (
+        !live() ||
+        !Number.isSafeInteger(now) ||
+        now < last ||
+        now >= deadline ||
+        (previous && now >= previous.sessionExpiresAtMs)
+      )
+        return undefined;
+      last = now;
+      return now;
+    };
+    const timeBefore = Effect.fn("NativeChatTransport.timeBefore")(function* (deadline: number) {
+      if (!live()) return undefined;
+      return checkTime(yield* nowMs, deadline);
+    });
+    if (!live()) return yield* invalidV1();
+    const validated = yield* validateEnvironmentTarget(
+      {
+        environmentId: selection.environmentId,
+        chatOrigin: selection.origin,
+      },
+      options.proxyFor,
+    );
+    if (!live()) return yield* invalidV1();
+    const signed = yield* signer.sign({
+      method: "POST",
+      url: validated.chatOrigin + PAIRING_PATH,
+      nowMs: start,
+      // Sign the exact bearer snapshot. The host may wipe its handle while
+      // signing, so recheck the original before opening and using the tunnel.
+      accessToken: Redacted.make(token),
+    });
+    const host = {
+      ...selection,
+      jkt: signer.jkt,
+      pairingAttemptHash: NodeCrypto.hash("sha256", signed.jti, "base64url"),
+    };
+    if (!live()) return yield* invalidV1();
+    const response = yield* requestOverProxiedTls({
+      proxyFor: options.proxyFor,
+      host: validated.chatHost,
+      path: PAIRING_PATH,
+      method: "POST",
+      headers: {
+        Authorization: "Bearer " + token,
+        DPoP: signed.proof,
+        "X-Lazurio-Authorization-Duration": "v1",
+      },
+      forbidOrigin: true,
+      tlsCa: options.tlsCa,
+      timeout: Duration.fromInputUnsafe(options.requestTimeout ?? DEFAULT_REQUEST_TIMEOUT),
+      beforeSend: timeBefore(Infinity),
+    });
+    if (response.status !== 200)
+      return yield* new NativeChatTransportError({
+        reason: "http-status",
+        status: response.status,
+      });
+    const decoded = decodePairingV1(response.body);
+    if (Option.isNone(decoded) || !Buffer.from(response.body).equals(response.bodyBytes))
+      return yield* invalidV1();
+    const value = decoded.value;
+    const authorization = matchingAuthorization(host, value.authorization);
+    const expiresAtMs = canonicalUtcMs(value.expiresAt);
+    const leaseExpiresAtMs = canonicalUtcMs(value.leaseExpiresAt);
+    const sessionExpiresAtMs = canonicalUtcMs(value.sessionExpiresAt);
+    const now = yield* timeBefore(Infinity);
+    if (
+      now === undefined ||
+      !authorization ||
+      !hasExactMemberCount(response.body, 7 + 1 + 9) ||
+      !value.credential.trim() ||
+      !value.credential.isWellFormed() ||
+      expiresAtMs === undefined ||
+      leaseExpiresAtMs === undefined ||
+      sessionExpiresAtMs === undefined ||
+      now >= expiresAtMs ||
+      expiresAtMs > leaseExpiresAtMs ||
+      leaseExpiresAtMs > sessionExpiresAtMs ||
+      leaseExpiresAtMs - now > 240_000 + CLOCK_SKEW_MS ||
+      sessionExpiresAtMs - now > MAX_CHAT_SESSION_TTL_MS + CLOCK_SKEW_MS
+    )
+      return yield* invalidV1();
+
+    return Redacted.make({
+      host,
+      signer,
+      chatHost: validated.chatHost,
+      live,
+      checkTime,
+      timeBefore,
+      previous,
+      pairing: {
+        authorization,
+        credential: Redacted.make(value.credential, { label: "bootstrapCredential" }),
+        expiresAtMs,
+        leaseExpiresAtMs,
+        sessionExpiresAtMs,
+      },
+    });
+  },
+  sanitizeV1Error,
+);
+
+export const pairNativeChatV1 = (
+  options: NativeChatTransportOptions,
+  attempt: PairingAttempt,
+  current: () => PairingAttempt | undefined,
+) =>
+  beginPairingV1(options, attempt, current).pipe(
+    Effect.map((result) => {
+      const { host, pairing } = Redacted.value(result);
+      return Redacted.make({ host, pairing });
+    }),
+  );
+
+const descriptorPath = "/.well-known/t3/environment";
+const decodeGrantV1 = Schema.decodeUnknownOption(DpopTokenExchangeResponseSchema, {
+  onExcessProperty: "error",
+});
+const nonBlank = Schema.String.check(Schema.isPattern(/\S/u));
+// Read the stable envelope only. Capabilities and extensions do not identify
+// the installation and are never forwarded or used for authorization.
+const decodeDescriptor = Schema.decodeUnknownOption(
+  Schema.Struct({
+    environmentId: Schema.String,
+    label: nonBlank,
+    serverVersion: nonBlank,
+    platform: Schema.Struct({
+      os: Schema.Literals(["darwin", "linux", "windows", "unknown"]),
+      arch: Schema.Literals(["arm64", "x64", "other"]),
+    }),
+    capabilities: Schema.Record(Schema.String, Schema.Unknown),
+    orchestrationProtocolVersion: Schema.optionalKey(Schema.Int),
+    databaseMigration: Schema.optionalKey(Schema.Int),
+  }),
+);
+
+const parseJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
+// Include unknown extensions in the key count: JSON.parse collapses even
+// escaped duplicates. Walk iteratively to avoid recursion on untrusted input.
+const uniqueJson = (response: ProxiedHttpResponse): unknown => {
+  if (
+    !/^application\/json(?:\s*;\s*charset=(?:utf-8|"utf-8"))?$/iu.test(response.contentType) ||
+    !Buffer.from(response.body).equals(response.bodyBytes)
+  )
+    return undefined;
+  const parsed = parseJson(response.body);
+  if (Option.isNone(parsed)) return undefined;
+  let members = 0;
+  const pending: unknown[] = [parsed.value];
+  while (pending.length) {
+    const item = pending.pop();
+    if (typeof item === "string" && !item.isWellFormed()) return undefined;
+    if (typeof item === "number" && !Number.isFinite(item)) return undefined;
+    if (item === null || typeof item !== "object") continue;
+    if (!Array.isArray(item)) {
+      const keys = Object.keys(item);
+      if (keys.some((key) => !key.isWellFormed())) return undefined;
+      members += keys.length;
+    }
+    for (const value of Object.values(item)) pending.push(value);
+  }
+  return hasExactMemberCount(response.body, members) ? parsed.value : undefined;
+};
+
+type ExchangeAttempt = PairingAttempt & { readonly previous: ExchangeInput["host"]["previous"] };
+const usedAttempts = new WeakSet<ExchangeAttempt>();
+
+// A single invocation owns the pairing, redemption and descriptor read.
+// No public input can provide an earlier pairing, expected nonce or token.
+export const exchangeNativeChatV1 = Effect.fn("NativeChatTransport.exchangeNativeChatV1")(
+  function* (
+    options: NativeChatTransportOptions,
+    attempt: ExchangeAttempt,
+    current: () => ExchangeAttempt | undefined,
+    currentAccount: AccountRead,
+  ) {
+    if (!attempt || usedAttempts.has(attempt) || attempt.previous === undefined)
+      return yield* invalidV1();
+    usedAttempts.add(attempt);
+    const issuer = issuerFor(yield* currentAccount, attempt.selection);
+    if (!issuer) return yield* invalidV1();
+    const result = yield* beginPairingV1(options, attempt, current);
+    const {
+      host: binding,
+      pairing,
+      signer,
+      chatHost,
+      live,
+      checkTime,
+      timeBefore,
+      previous,
+    } = Redacted.value(result);
+    const credential = Redacted.value(pairing.credential);
+    // A bound T3 pairing code must be submitted byte-for-byte, never regrouped.
+    if (!/^[2-9A-HJ-NP-Z]{12}$/u.test(credential)) return yield* invalidV1();
+    const start = yield* timeBefore(pairing.expiresAtMs);
+    if (start === undefined) return yield* invalidV1();
+    const host = { ...binding, operation: "native-v1", startedAtMs: start, previous } as const;
+    const common = {
+      proxyFor: options.proxyFor,
+      host: chatHost,
+      forbidOrigin: true,
+      tlsCa: options.tlsCa,
+      timeout: Duration.fromInputUnsafe(options.requestTimeout ?? DEFAULT_REQUEST_TIMEOUT),
+    };
+    const proof = yield* signer.sign({
+      method: "POST",
+      url: host.origin + TOKEN_EXCHANGE_PATH,
+      nowMs: start,
+    });
+    let confirmation: readonly string[] | undefined;
+    if ((yield* timeBefore(pairing.expiresAtMs)) === undefined) return yield* invalidV1();
+    const token = yield* requestOverProxiedTls({
+      ...common,
+      path: TOKEN_EXCHANGE_PATH,
+      method: "POST",
+      headers: { DPoP: proof.proof, "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: TOKEN_EXCHANGE_GRANT_TYPE,
+        subject_token: credential,
+        subject_token_type: BOOTSTRAP_TOKEN_TYPE,
+        requested_token_type: ACCESS_TOKEN_TYPE,
+      }).toString(),
+      beforeSend: timeBefore(pairing.expiresAtMs),
+      onConfirmation: (fields) => {
+        confirmation = fields;
+      },
+    });
+    if (token.status !== 200)
+      return yield* new NativeChatTransportError({ reason: "http-status", status: token.status });
+    if (!confirmation || !live()) return yield* invalidV1();
+    const decoded = decodeGrantV1(uniqueJson(token));
+    if (Option.isNone(decoded)) return yield* invalidV1();
+    const grant = decoded.value;
+    // T3 returns a space-separated set, not an authorization decision for local work.
+    const scopes = grant.scope.split(" ");
+    if (
+      !bearerToken.test(grant.access_token) ||
+      !Number.isSafeInteger(grant.expires_in) ||
+      grant.expires_in <= 0 ||
+      grant.expires_in > 3600 ||
+      scopes.some((scope) => !/^[\x21\x23-\x5B\x5D-\x7E]+$/u.test(scope)) ||
+      new Set(scopes).size !== scopes.length
+    )
+      return yield* invalidV1();
+
+    // C limits sending the code. A timely redemption can arrive after C.
+    const validUntilMs = Math.min(
+      pairing.leaseExpiresAtMs,
+      pairing.sessionExpiresAtMs,
+      start + grant.expires_in * 1000,
+      previous?.sessionExpiresAtMs ?? Infinity,
+    );
+    const received = yield* timeBefore(validUntilMs);
+    if (received === undefined) return yield* invalidV1();
+    const accessToken = Redacted.make(grant.access_token);
+    const descriptorProof = yield* signer.sign({
+      method: "GET",
+      url: host.origin + descriptorPath,
+      nowMs: received,
+      accessToken,
+    });
+    if ((yield* timeBefore(validUntilMs)) === undefined) return yield* invalidV1();
+    const descriptor = yield* requestOverProxiedTls({
+      ...common,
+      path: descriptorPath,
+      method: "GET",
+      headers: { Authorization: "DPoP " + grant.access_token, DPoP: descriptorProof.proof },
+      beforeSend: timeBefore(validUntilMs),
+    });
+    if (descriptor.status !== 200)
+      return yield* new NativeChatTransportError({
+        reason: "http-status",
+        status: descriptor.status,
+      });
+    if (!live()) return yield* invalidV1();
+    const decodedDescriptor = decodeDescriptor(uniqueJson(descriptor));
+    if (Option.isNone(decodedDescriptor)) return yield* invalidV1();
+    const installationId = decodedDescriptor.value.environmentId;
+    const nowMs = yield* timeBefore(validUntilMs);
+    if (
+      nowMs === undefined ||
+      !matchesNativeChatExchange({
+        host,
+        current: live() ? host : undefined,
+        pairing,
+        installationId,
+        nowMs,
+        response: {
+          status: token.status,
+          tokenType: grant.token_type,
+          rawHeaders: confirmation,
+          accessToken,
+          expiresIn: grant.expires_in,
+        },
+      })
+    )
+      return yield* invalidV1();
+    // Digesting and validating the response cannot extend the usable window.
+    if (
+      issuerFor(yield* currentAccount, host) !== issuer ||
+      (yield* timeBefore(validUntilMs)) === undefined
+    )
+      return yield* invalidV1();
+    const receipt = Redacted.make(
+      Object.freeze({
+        host: Object.freeze(host),
+        installationId,
+        validUntilMs,
+        authorization: Object.freeze(pairing.authorization),
+      }),
+    );
+    confirmedExchanges.set(receipt, {
+      included: reads.get(currentAccount)?.completed,
+      issuer,
+      currentAccount,
+      current: (now) => checkTime(now, validUntilMs) !== undefined,
+      binding: Redacted.make(Object.freeze({ environmentId: host.environmentId, installationId })),
+    });
+    return receipt;
+  },
+  sanitizeV1Error,
+);
+
+type AccountRead = Effect.Effect<ChatAccountSnapshot>;
+type ConfirmedExchange = Effect.Success<ReturnType<typeof exchangeNativeChatV1>>;
+type ChatBinding = Redacted.Redacted<{
+  readonly environmentId: string;
+  readonly installationId: string;
+}>;
+
+// Only this module can associate a receipt with its original attempt. Keep the
+// live check private, including when a caller unwraps or copies the result.
+const confirmedExchanges = new WeakMap<
+  object,
+  {
+    readonly currentAccount: AccountRead;
+    readonly issuer: string;
+    readonly current: (now: number) => boolean;
+    readonly binding: ChatBinding;
+    included: object | undefined;
+  }
+>();
+
+// One stable AuthClient.chatAccount effect per owner. Only keep ordering markers:
+// a missed complete read retires a receipt, and an older read cannot overwrite
+// a newer selection. Neither marker identifies a target or grants access.
+const reads = new WeakMap<AccountRead, { completed: object | undefined }>();
+
+const issuerFor = (snapshot: ChatAccountSnapshot, selection: PairingSelection) => {
+  if (
+    !selection ||
+    snapshot.status !== "verified" ||
+    Option.isNone(snapshot.account) ||
+    snapshot.account.value.subject !== selection.subject ||
+    !Option.contains(snapshot.sessionId, selection.authSessionId)
+  )
+    return undefined;
+  return snapshot.account.value.issuer;
+};
+
+const readExchange = Option.liftThrowable((receipt: ConfirmedExchange) => Redacted.value(receipt));
+
+// Read the entire host selection after the last wait. The result is a snapshot
+// for immediate translation only. Repeat with the original receipt after any
+// wait. The owner must retire withdrawn attempts even between two reads.
+export const selectNativeChatBindings = Effect.fn("NativeChatTransport.selectNativeChatBindings")(
+  function* (
+    currentAccount: AccountRead,
+    read: () => {
+      readonly exchanges: readonly ConfirmedExchange[];
+      readonly registered: readonly string[];
+    },
+  ) {
+    const clock = yield* Clock.Clock;
+    const previous = reads.get(currentAccount)?.completed;
+    const batch = { completed: previous };
+    reads.set(currentAccount, batch);
+    const account = yield* currentAccount;
+    if (reads.get(currentAccount) !== batch) return [];
+    const { exchanges, registered } = read();
+    batch.completed = {};
+    const now = clock.currentTimeMillisUnsafe();
+    const seen = new Set(registered.map((id) => "installation:" + id));
+    const collisions = new Set<string>();
+    const candidates = [];
+    for (const receipt of exchanges) {
+      const proof = confirmedExchanges.get(receipt);
+      if (!proof) continue;
+      const result = Option.getOrUndefined(readExchange(receipt));
+      if (
+        !result ||
+        proof.currentAccount !== currentAccount ||
+        proof.included !== previous ||
+        issuerFor(account, result.host) !== proof.issuer ||
+        !proof.current(now)
+      ) {
+        confirmedExchanges.delete(receipt);
+        continue;
+      }
+      // D and T are separate namespaces. Only T competes with other registrations.
+      const keys = [
+        "directory:" + result.host.environmentId,
+        "installation:" + result.installationId,
+        result.host.origin,
+      ];
+      for (const key of keys) {
+        if (seen.has(key)) collisions.add(key);
+        seen.add(key);
+      }
+      candidates.push({ receipt, keys, proof, id: result.host.environmentId });
+    }
+    const selected: ChatBinding[] = [];
+    for (const candidate of candidates.sort((a, b) => a.id.localeCompare(b.id))) {
+      if (candidate.keys.some((key) => collisions.has(key))) {
+        confirmedExchanges.delete(candidate.receipt);
+      } else {
+        candidate.proof.included = batch.completed;
+        selected.push(candidate.proof.binding);
+      }
+    }
+    return selected;
+  },
+);
 
 export const makeTransport = (options: NativeChatTransportOptions): NativeChatTransportShape => {
   const timeout = Duration.fromInputUnsafe(options.requestTimeout ?? DEFAULT_REQUEST_TIMEOUT);

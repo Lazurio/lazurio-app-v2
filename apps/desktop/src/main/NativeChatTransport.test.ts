@@ -13,10 +13,12 @@ import * as NodePath from "node:path";
 import { create } from "@bufbuild/protobuf";
 import { ProxyEndpointSchema, type ProxyEndpoint } from "@lazurio/app-contracts/tailnet/v1";
 import { assert, describe, it } from "@effect/vitest";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as Inspectable from "effect/Inspectable";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
@@ -25,6 +27,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import { selfSigned } from "../../e2e/certificate.ts";
+import type { ChatAccountSnapshot } from "./AuthClient.ts";
 import {
   ACCESS_TOKEN_TYPE,
   BOOTSTRAP_TOKEN_TYPE,
@@ -32,6 +35,8 @@ import {
   decodeWsRpcExitFrames,
   encodeOlderSettledThreadsRpcRequest,
   EnvironmentChatTargetSchema,
+  exchangeNativeChatV1,
+  selectNativeChatBindings,
   generateDpopKeyPair,
   importDpopKeyPair,
   isGatewayClockSkewErrorCode,
@@ -42,6 +47,7 @@ import {
   NativeChatTransportError,
   ORCHESTRATION_PROTOCOL_HEADER,
   ORCHESTRATION_PROTOCOL_VERSION,
+  pairNativeChatV1,
   PAIRING_PATH,
   parseGatewayErrorCode,
   parseOlderSettledThreadsCount,
@@ -136,6 +142,7 @@ interface RecordedRequest {
   readonly url: string;
   readonly authorization: string | undefined;
   readonly contentType: string | undefined;
+  readonly duration: NodeHttp.IncomingHttpHeaders[string];
   readonly dpop: string | undefined;
   readonly nativeLease: string | undefined;
   readonly gatewayDpop: string | undefined;
@@ -160,6 +167,8 @@ interface UpstreamHarness {
   readonly wsReceivedBinary: Array<Uint8Array>;
   readonly wsClientCloseFrames: Queue.Queue<RecordedCloseFrame>;
   readonly settings: {
+    exchangeReply?: (path: string, response: NodeHttp.ServerResponse) => void;
+    pairingReply?: (proof: string, response: NodeHttp.ServerResponse) => void;
     redirectPath: string | undefined;
     statusByPath: Record<string, number>;
     errorCodeByPath: Record<string, string>;
@@ -225,6 +234,7 @@ const startUpstreamTlsServer = (sanNames: ReadonlyArray<string>) =>
                   url: rawUrl,
                   authorization: request.headers.authorization,
                   contentType: request.headers["content-type"],
+                  duration: request.headers["x-lazurio-authorization-duration"],
                   dpop: typeof request.headers.dpop === "string" ? request.headers.dpop : undefined,
                   nativeLease:
                     typeof request.headers["lazurio-native-lease"] === "string"
@@ -272,6 +282,10 @@ const startUpstreamTlsServer = (sanNames: ReadonlyArray<string>) =>
                   const sessionTtl =
                     settings.overridePairingSessionTtlMs ?? MAX_CHAT_SESSION_TTL_MS;
                   response.writeHead(200, headers);
+                  if (settings.pairingReply) {
+                    settings.pairingReply(String(request.headers.dpop), response);
+                    return;
+                  }
                   const gatewayPayload = settings.useOverridePairingGateway
                     ? settings.overridePairingGateway
                     : { version: SUPPORTED_GATEWAY_VERSION };
@@ -288,6 +302,13 @@ const startUpstreamTlsServer = (sanNames: ReadonlyArray<string>) =>
                   return;
                 }
 
+                if (
+                  settings.exchangeReply &&
+                  (pathOnly === TOKEN_EXCHANGE_PATH || pathOnly === descriptorPath)
+                ) {
+                  settings.exchangeReply(pathOnly, response);
+                  return;
+                }
                 if (pathOnly === TOKEN_EXCHANGE_PATH) {
                   response.writeHead(200, headers);
                   response.end(
@@ -465,6 +486,7 @@ const startUpstreamTlsServer = (sanNames: ReadonlyArray<string>) =>
               url: rawUrl,
               authorization: request.headers.authorization,
               contentType: request.headers["content-type"],
+              duration: request.headers["x-lazurio-authorization-duration"],
               dpop: typeof request.headers.dpop === "string" ? request.headers.dpop : undefined,
               nativeLease:
                 typeof request.headers["lazurio-native-lease"] === "string"
@@ -766,6 +788,1310 @@ const decodeJwtParts = (jwt: string) => {
   >;
   return { header, payload };
 };
+
+const digest = (text: string) => NodeCrypto.hash("sha256", text, "base64url");
+const selection = {
+  authSessionId: "test-session",
+  environmentId: "33333333-3333-4333-8333-333333333333",
+  subject: "11111111-1111-4111-8111-111111111111",
+  organization: "22222222-2222-4222-8222-222222222222",
+  grant: "assignee",
+  origin: TARGET.chatOrigin,
+} as const;
+const answerFor = (proof: string) => ({
+  kind: "native-chat-pairing",
+  credential: "synthetic-bootstrap",
+  expiresAt: isoUtc(FIXED_NOW_MS + 60_123),
+  leaseExpiresAt: isoUtc(FIXED_NOW_MS + 240_000).replace(".000Z", "Z"),
+  sessionExpiresAt: isoUtc(FIXED_NOW_MS + MAX_CHAT_SESSION_TTL_MS),
+  gateway: { version: 1 },
+  authorization: {
+    version: 1,
+    hosting: "environment-example",
+    origin: selection.origin,
+    subject: selection.subject,
+    organization: selection.organization,
+    grant: selection.grant,
+    authorization_duration: "v1:" + digest("duration"),
+    authorization_duration_continuity: "proven",
+    pairingAttemptHash: digest(String(decodeJwtParts(proof).payload["jti"])),
+  },
+});
+
+const otherHost = "t3code.env-02.example.lazurio.io";
+const thirdHost = "t3code.env-03.example.lazurio.io";
+const pairingFixture = Effect.gen(function* () {
+  const hosts = [CHAT_HOST, otherHost, thirdHost];
+  const upstream = yield* startUpstreamTlsServer(hosts);
+  const proxy = yield* startConnectProxy({
+    username: "test",
+    password: "synthetic",
+    upstreamPort: upstream.port,
+    allowedHosts: new Set(hosts),
+  });
+  const options = {
+    proxyFor: (host: string) => proxyForHost(TAILNETS, proxy.endpoint, host),
+    tlsCa: upstream.ca,
+    nowMs: Effect.succeed(FIXED_NOW_MS),
+  };
+  const key = yield* generateDpopKeyPair();
+  const attempt = { selection, key, pairingToken: Redacted.make("synthetic-token") };
+  upstream.settings.pairingReply = (proof, response) =>
+    response.end(JSON.stringify(answerFor(proof)));
+  const pair = () => {
+    const fresh = { ...attempt };
+    return pairNativeChatV1(options, fresh, () => fresh);
+  };
+  return { upstream, proxy, options, attempt, pair };
+});
+
+const checkHidden = (value: unknown, proof: string) => {
+  const output = [String(value), JSON.stringify(value), Inspectable.toStringUnknown(value)].join(
+    " ",
+  );
+  for (const secret of [
+    "synthetic-token",
+    "synthetic-bootstrap",
+    "synthetic_error",
+    CHAT_HOST,
+    selection.subject,
+    selection.authSessionId,
+    digest("duration"),
+    proof,
+    String(decodeJwtParts(proof).payload["jti"]),
+  ])
+    assert.isFalse(output.includes(secret));
+};
+
+describe("isolated native v1 pairing", () => {
+  it.live(
+    "binds the signed POST to its original key and nonce and returns only a redacted intermediate",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const { pair, proxy, upstream, attempt } = yield* pairingFixture;
+          const result = yield* pair();
+          assert.isTrue(Redacted.isRedacted(result));
+          const { host, pairing } = Redacted.value(result);
+          assert.strictEqual(proxy.connectTargets.length, 1);
+          assert.strictEqual(upstream.requests.length, 1);
+          const request = upstream.requests[0];
+          assert.isTrue(request?.method === "POST" && request.url === PAIRING_PATH);
+          assert.isTrue(
+            request?.duration === "v1" && request.authorization === "Bearer synthetic-token",
+          );
+          assert.isTrue(
+            request?.cookie === undefined && request?.origin === undefined && request?.body === "",
+          );
+          const proof = request?.dpop ?? "";
+          const { header, payload } = decodeJwtParts(proof);
+          const [h, p, s] = proof.split(".");
+          const jwk = attempt.key.publicJwk;
+          assert.isTrue(
+            NodeCrypto.verify(
+              "sha256",
+              Buffer.from(h + "." + p),
+              {
+                key: NodeCrypto.createPublicKey({ format: "jwk", key: { ...jwk } }),
+                dsaEncoding: "ieee-p1363",
+              },
+              Buffer.from(s ?? "", "base64url"),
+            ),
+          );
+          assert.isTrue(header["alg"] === "ES256" && header["typ"] === "dpop+jwt");
+          assert.isTrue(JSON.stringify(header["jwk"]) === JSON.stringify(jwk));
+          assert.isTrue(
+            payload["htm"] === "POST" && payload["htu"] === selection.origin + PAIRING_PATH,
+          );
+          assert.isTrue(
+            payload["ath"] === digest("synthetic-token") && typeof payload["jti"] === "string",
+          );
+          assert.isTrue(host.pairingAttemptHash === digest(String(payload["jti"])));
+          assert.isTrue(
+            host.jkt === digest(JSON.stringify({ crv: jwk.crv, kty: jwk.kty, x: jwk.x, y: jwk.y })),
+          );
+          assert.isTrue(
+            host.environmentId === selection.environmentId &&
+              host.authSessionId === selection.authSessionId,
+          );
+          assert.isTrue(Redacted.value(pairing.credential) === "synthetic-bootstrap");
+          assert.strictEqual(pairing.expiresAtMs, FIXED_NOW_MS + 60_123);
+          assert.strictEqual(pairing.leaseExpiresAtMs, FIXED_NOW_MS + 240_000);
+          assert.strictEqual(pairing.sessionExpiresAtMs, FIXED_NOW_MS + MAX_CHAT_SESSION_TTL_MS);
+          assert.deepStrictEqual(Object.keys(Redacted.value(result)).sort(), ["host", "pairing"]);
+          checkHidden(result, proof);
+          const next = Redacted.value(yield* pair());
+          assert.isTrue(
+            next.host.jkt === host.jkt && next.host.pairingAttemptHash !== host.pairingAttemptHash,
+          );
+          upstream.settings.pairingReply = (_, response) =>
+            response.end(JSON.stringify(answerFor(proof)));
+          yield* Effect.flip(pair());
+        }),
+      ),
+  );
+
+  it.live(
+    "preserves explicit unverified decisions without inferring access or continuity from null",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const { options, attempt, upstream } = yield* pairingFixture;
+          for (const [continuity, organization, grant] of [
+            ["unverified_legacy_personal", null, "assignee"],
+            ["unverified_legacy_issuer", selection.organization, "assignee"],
+            ["unverified_github_only", "123", "team-member"],
+          ] as const) {
+            const fresh = { ...attempt, selection: { ...selection, organization, grant } };
+            upstream.settings.pairingReply = (proof, response) => {
+              const a = answerFor(proof);
+              response.end(
+                JSON.stringify({
+                  ...a,
+                  expiresAt: a.leaseExpiresAt,
+                  sessionExpiresAt: a.leaseExpiresAt,
+                  authorization: {
+                    ...a.authorization,
+                    organization,
+                    grant,
+                    authorization_duration: null,
+                    authorization_duration_continuity: continuity,
+                  },
+                }),
+              );
+            };
+            const result = Redacted.value(yield* pairNativeChatV1(options, fresh, () => fresh));
+            assert.isNull(result.pairing.authorization.authorization_duration);
+            assert.strictEqual(
+              result.pairing.authorization.authorization_duration_continuity,
+              continuity,
+            );
+            assert.deepStrictEqual(Object.keys(result).sort(), ["host", "pairing"]);
+          }
+        }),
+      ),
+  );
+
+  it.live(
+    "rejects incomplete, ambiguous, swapped and out-of-bounds replies without a second request",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const { pair, upstream } = yield* pairingFixture;
+          const change: Array<(a: ReturnType<typeof answerFor>) => unknown> = [
+            ...[
+              "kind",
+              "credential",
+              "expiresAt",
+              "leaseExpiresAt",
+              "sessionExpiresAt",
+              "gateway",
+              "authorization",
+            ].map((key) => (a: ReturnType<typeof answerFor>) => ({ ...a, [key]: undefined })),
+            (a) => ({ ...a, extra: true }),
+            (a) => ({ ...a, kind: "other" }),
+            (a) => ({ ...a, gateway: { version: 2 } }),
+            (a) => ({ ...a, gateway: { version: 1, extra: true } }),
+            (a) => ({ ...a, credential: "  " }),
+            (a) => ({ ...a, authorization: null }),
+            (a) => ({ ...a, authorization: { ...a.authorization, organization: undefined } }),
+            (a) => ({
+              ...a,
+              authorization: { ...a.authorization, authorization_duration: undefined },
+            }),
+            ...[
+              { subject: selection.environmentId },
+              { organization: null },
+              { organization: selection.subject },
+              { grant: "team-member" },
+              { origin: selection.origin + "/" },
+              { hosting: "" },
+              { version: 2 },
+              { pairingAttemptHash: digest("different") },
+              { jkt: digest("key") },
+              { authorization_duration: null },
+              { authorization_duration: "v1:bad" },
+              { authorization_duration_continuity: "unknown" },
+              { authorization_duration_continuity: "unverified_legacy_issuer" },
+              {
+                authorization_duration: null,
+                authorization_duration_continuity: "unverified_legacy_personal",
+              },
+              {
+                authorization_duration: null,
+                authorization_duration_continuity: "unverified_github_only",
+              },
+            ].map((patch) => (a: ReturnType<typeof answerFor>) => ({
+              ...a,
+              authorization: { ...a.authorization, ...patch },
+            })),
+            (a) => ({ ...a, expiresAt: isoUtc(FIXED_NOW_MS) }),
+            (a) => ({ ...a, expiresAt: isoUtc(FIXED_NOW_MS + 240_001) }),
+            (a) => ({ ...a, sessionExpiresAt: isoUtc(FIXED_NOW_MS + 239_999) }),
+            (a) => ({ ...a, leaseExpiresAt: isoUtc(FIXED_NOW_MS + 300_001) }),
+            (a) => ({
+              ...a,
+              sessionExpiresAt: isoUtc(FIXED_NOW_MS + MAX_CHAT_SESSION_TTL_MS + 60_001),
+            }),
+            (a) => ({ ...a, expiresAt: a.expiresAt.replace("Z", "+00:00") }),
+            (a) => ({ ...a, leaseExpiresAt: a.leaseExpiresAt.replace("Z", ".0Z") }),
+            (a) => ({ ...a, sessionExpiresAt: a.sessionExpiresAt.replace("Z", "0Z") }),
+          ];
+          for (const mutate of change) {
+            upstream.settings.pairingReply = (proof, response) =>
+              response.end(JSON.stringify(mutate(answerFor(proof))));
+            const error = yield* Effect.flip(pair());
+            assert.strictEqual(error.reason, "invalid-response");
+          }
+          assert.strictEqual(upstream.requests.length, change.length);
+        }),
+      ),
+  );
+  it.live("rejects duplicate members and a calendar rollover even within the validity window", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { pair, options, upstream, attempt } = yield* pairingFixture;
+        upstream.settings.pairingReply = (proof, response) =>
+          response.end(
+            JSON.stringify(answerFor(proof)).replace('"version":1', '"version":0,"version":1'),
+          );
+        yield* Effect.flip(pair());
+        const march = Date.parse("2026-03-01T00:00:00Z");
+        upstream.settings.pairingReply = (proof, response) =>
+          response.end(
+            JSON.stringify({
+              ...answerFor(proof),
+              expiresAt: "2026-02-29T00:01:00Z",
+              leaseExpiresAt: isoUtc(march + 120_000),
+              sessionExpiresAt: isoUtc(march + 240_000),
+            }),
+          );
+        yield* Effect.flip(
+          pairNativeChatV1({ ...options, nowMs: Effect.succeed(march) }, attempt, () => attempt),
+        );
+      }),
+    ),
+  );
+
+  it.live("refuses stale, malformed or wiped host inputs before CONNECT", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { proxy, options, attempt } = yield* pairingFixture;
+        for (const patch of [
+          { origin: selection.origin + "/" },
+          { origin: "http://example.invalid" },
+          { subject: "other" },
+          { environmentId: "" },
+          { organization: "001" },
+          { authSessionId: " " },
+        ]) {
+          const fresh = { ...attempt, selection: { ...selection, ...patch } };
+          yield* Effect.flip(pairNativeChatV1(options, fresh, () => fresh));
+        }
+        yield* Effect.flip(pairNativeChatV1(options, attempt, () => ({ ...attempt })));
+        const forged = { ...attempt, key: { ...attempt.key, thumbprint: digest("other") } };
+        yield* Effect.flip(pairNativeChatV1(options, forged, () => forged));
+        Redacted.wipeUnsafe(attempt.pairingToken);
+        yield* Effect.flip(pairNativeChatV1(options, attempt, () => attempt));
+        assert.strictEqual(proxy.connectTargets.length, 0);
+      }),
+    ),
+  );
+
+  it.live("handles a token wiped during route selection before signing", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { options, attempt, proxy } = yield* pairingFixture;
+        const proxyFor = (host: string) => {
+          Redacted.wipeUnsafe(attempt.pairingToken);
+          return options.proxyFor(host);
+        };
+        const error = yield* Effect.flip(
+          pairNativeChatV1({ ...options, proxyFor }, attempt, () => attempt),
+        );
+        assert.strictEqual(error.reason, "invalid-response");
+        assert.strictEqual(proxy.connectTargets.length, 0);
+      }),
+    ),
+  );
+
+  it.live("does not send credentials when the attempt ends while opening the tunnel", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { options, attempt, proxy, upstream } = yield* pairingFixture;
+        let active = true;
+        const current = () => {
+          if (proxy.connectTargets.length > 0) active = false;
+          return active ? attempt : undefined;
+        };
+        yield* Effect.flip(pairNativeChatV1(options, attempt, current));
+        assert.strictEqual(proxy.connectTargets.length, 1);
+        assert.strictEqual(upstream.requests.length, 0);
+      }),
+    ),
+  );
+
+  it.live("never retries a refusal, follows a redirect or reflects gateway details", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { pair, upstream } = yield* pairingFixture;
+        upstream.settings.errorCodeByPath[PAIRING_PATH] = "synthetic_error";
+        for (const status of [401, 403, 409, 503, 302]) {
+          upstream.settings.statusByPath[PAIRING_PATH] = status;
+          const error = yield* Effect.flip(pair());
+          assert.strictEqual(error.status, status);
+          checkHidden(error, upstream.requests.at(-1)?.dpop ?? "");
+        }
+        assert.strictEqual(upstream.requests.length, 5);
+        assert.isTrue(
+          upstream.requests.every((r) => r.duration === "v1" && r.url === PAIRING_PATH),
+        );
+      }),
+    ),
+  );
+
+  it.live("rechecks the current attempt, credential lifetime and live key on delivery", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { options, attempt, upstream } = yield* pairingFixture;
+        for (const action of ["replace", "cancel", "expire", "mutate", "wipe", "destroy"]) {
+          const fresh = {
+            ...attempt,
+            selection: { ...selection, authSessionId: String(selection.authSessionId) },
+            pairingToken: Redacted.make("synthetic-token"),
+          };
+          let current: typeof fresh | undefined = fresh;
+          let now = FIXED_NOW_MS;
+          upstream.settings.pairingReply = (proof, response) => {
+            if (action === "replace") current = { ...fresh };
+            if (action === "cancel") current = undefined;
+            if (action === "expire") now += 60_123;
+            if (action === "mutate") fresh.selection.authSessionId = "next-session";
+            if (action === "wipe") Redacted.wipeUnsafe(fresh.pairingToken);
+            if (action === "destroy") fresh.key.destroy();
+            response.end(JSON.stringify(answerFor(proof)));
+          };
+          yield* Effect.flip(
+            pairNativeChatV1({ ...options, nowMs: Effect.sync(() => now) }, fresh, () => current),
+          );
+        }
+        assert.strictEqual(upstream.requests.length, 6);
+      }),
+    ),
+  );
+
+  it.live("interrupting an in-flight pairing closes the socket without waiting for a reply", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { upstream, pair } = yield* pairingFixture;
+        const arrived = Promise.withResolvers<void>();
+        const closed = Promise.withResolvers<void>();
+        upstream.settings.pairingReply = (_, response) => {
+          response.once("close", () => closed.resolve());
+          arrived.resolve();
+        };
+        const pending = yield* pair().pipe(Effect.forkChild);
+        yield* Effect.promise(() => arrived.promise);
+        yield* Fiber.interrupt(pending);
+        yield* Effect.promise(() => closed.promise);
+        assert.strictEqual(upstream.requests.length, 1);
+      }),
+    ),
+  );
+});
+
+const descriptorPath = "/.well-known/t3/environment";
+const confirmationHeader = "X-Lazurio-Native-Chat-Confirmation";
+const installation = "44444444-4444-4444-8444-444444444444";
+const code = "ABCD2345EFGH";
+const grant = {
+  access_token: "synthetic-access",
+  issued_token_type: ACCESS_TOKEN_TYPE,
+  token_type: "DPoP",
+  expires_in: 230,
+  scope: "orchestration:read orchestration:operate",
+};
+const description = {
+  environmentId: installation,
+  label: "Example",
+  platform: { os: "linux", arch: "x64" },
+  serverVersion: "1.0.0",
+  capabilities: { repositoryIdentity: false, future: [{ "a:b": 'escaped " key' }] },
+  future: { environmentId: selection.environmentId },
+};
+
+type Previous = { installationId: string; sessionExpiresAtMs: number } | null;
+const verified: ChatAccountSnapshot = {
+  status: "verified",
+  account: Option.some({ issuer: "https://issuer.example", subject: selection.subject }),
+  sessionId: Option.some(selection.authSessionId),
+};
+const exchangeFixture = Effect.gen(function* () {
+  const { upstream, proxy, options, attempt } = yield* pairingFixture;
+  const state = {
+    now: FIXED_NOW_MS,
+    t: installation,
+    d: String(selection.environmentId),
+    origin: selection.origin,
+    account: Effect.succeed(verified),
+    retiredD: undefined as string | undefined,
+    previous: null as Previous,
+    seconds: 230,
+    changeField: -1,
+    personal: false,
+    exchange: undefined as
+      | ((response: NodeHttp.ServerResponse, confirmation: string) => void)
+      | undefined,
+    describe: undefined as ((response: NodeHttp.ServerResponse) => void) | undefined,
+    onCheck: () => {},
+    active: true,
+    replace: false,
+  };
+  let confirmation = "";
+  upstream.settings.pairingReply = (proof, response) => {
+    const base = answerFor(proof);
+    base.authorization.origin = state.origin;
+    const a = state.personal
+      ? {
+          ...base.authorization,
+          organization: null,
+          authorization_duration: null,
+          authorization_duration_continuity: "unverified_legacy_personal",
+        }
+      : base.authorization;
+    const answer = { ...base, credential: code, authorization: a };
+    const { crv, kty, x, y } = attempt.key.publicJwk;
+    const fields: Array<string | number | null> = [
+      "lazurio.native-chat.exchange.v2",
+      a.pairingAttemptHash,
+      digest(JSON.stringify({ crv, kty, x, y })),
+      a.hosting,
+      a.origin,
+      a.subject,
+      a.organization,
+      a.grant,
+      a.authorization_duration_continuity,
+      a.authorization_duration,
+      Date.parse(answer.expiresAt),
+      Date.parse(answer.leaseExpiresAt),
+      Date.parse(answer.sessionExpiresAt),
+      digest(answer.credential),
+      digest(grant.access_token),
+      state.seconds,
+      state.t,
+    ];
+    if (state.changeField >= 0) fields[state.changeField] = "substitute";
+    confirmation = "v2." + digest(JSON.stringify(fields));
+    response.end(JSON.stringify(answer));
+  };
+  upstream.settings.exchangeReply = (path, response) => {
+    response.setHeader("Content-Type", "application/json");
+    if (path === TOKEN_EXCHANGE_PATH) {
+      if (state.exchange) return state.exchange(response, confirmation);
+      response.setHeader(confirmationHeader.toLowerCase(), confirmation);
+      response.end(JSON.stringify({ ...grant, expires_in: state.seconds }));
+    } else {
+      if (state.describe) return state.describe(response);
+      response.end(JSON.stringify({ ...description, environmentId: state.t }));
+    }
+  };
+  const currentAccount = Effect.suspend(() => state.account);
+  const make = () => {
+    const fresh = {
+      ...attempt,
+      previous: state.previous,
+      selection: {
+        ...selection,
+        environmentId: state.d,
+        origin: state.origin,
+        organization: state.personal ? null : selection.organization,
+      },
+    };
+    return exchangeNativeChatV1(
+      { ...options, nowMs: Effect.sync(() => state.now) },
+      fresh,
+      () => {
+        state.onCheck();
+        return !state.active || state.retiredD === fresh.selection.environmentId
+          ? undefined
+          : state.replace
+            ? { ...fresh }
+            : fresh;
+      },
+      currentAccount,
+    );
+  };
+  const requests = upstream.requests;
+  const checkRequests = (start: number, count: number) => {
+    const seen = requests.slice(start);
+    assert.strictEqual(seen.length, count);
+    const proofs = new Set<string>();
+    for (const [i, r] of seen.entries()) {
+      assert.isTrue(r.url === [PAIRING_PATH, TOKEN_EXCHANGE_PATH, descriptorPath][i]);
+      assert.isTrue(r.host === CHAT_HOST && r.method === (i === 2 ? "GET" : "POST"));
+      assert.isTrue(
+        r.cookie === undefined &&
+          r.origin === undefined &&
+          r.nativeLease === undefined &&
+          r.gatewayDpop === undefined,
+      );
+      assert.isTrue(r.duration === (i === 0 ? "v1" : undefined));
+      assert.isTrue(
+        r.authorization === ["Bearer synthetic-token", undefined, "DPoP " + grant.access_token][i],
+      );
+      const proof = r.dpop ?? "";
+      const { header, payload } = decodeJwtParts(proof);
+      assert.isTrue(payload["htu"] === selection.origin + r.url && payload["htm"] === r.method);
+      assert.isTrue(
+        payload["ath"] === [digest("synthetic-token"), undefined, digest(grant.access_token)][i],
+      );
+      assert.isTrue(JSON.stringify(header["jwk"]) === JSON.stringify(attempt.key.publicJwk));
+      const [h, p, sig] = proof.split(".");
+      assert.isTrue(
+        NodeCrypto.verify(
+          "sha256",
+          Buffer.from(h + "." + p),
+          {
+            key: NodeCrypto.createPublicKey({ format: "jwk", key: { ...attempt.key.publicJwk } }),
+            dsaEncoding: "ieee-p1363",
+          },
+          Buffer.from(sig ?? "", "base64url"),
+        ),
+      );
+      assert.isTrue(typeof payload["jti"] === "string");
+      proofs.add(String(payload["jti"]));
+      if (i === 1) {
+        assert.isTrue(r.contentType === "application/x-www-form-urlencoded");
+        assert.isTrue(
+          r.body ===
+            new URLSearchParams({
+              grant_type: TOKEN_EXCHANGE_GRANT_TYPE,
+              subject_token: code,
+              subject_token_type: BOOTSTRAP_TOKEN_TYPE,
+              requested_token_type: ACCESS_TOKEN_TYPE,
+            }).toString(),
+        );
+      } else assert.isTrue(r.body === "");
+    }
+    assert.strictEqual(proofs.size, count);
+  };
+  const hidden = (value: unknown) => {
+    const output = [String(value), JSON.stringify(value), Inspectable.toStringUnknown(value)].join(
+      " ",
+    );
+    for (const field of [
+      confirmation,
+      code,
+      grant.access_token,
+      installation,
+      selection.subject,
+      CHAT_HOST,
+      "synthetic_error",
+    ]) {
+      if (field) assert.isFalse(output.includes(field));
+    }
+  };
+  const refuse = (count: number) =>
+    Effect.gen(function* () {
+      const start = requests.length;
+      const error = yield* Effect.flip(make());
+      hidden(error);
+      checkRequests(start, count);
+    });
+  const clock = yield* Clock.Clock;
+  const select = (
+    exchanges: readonly Effect.Success<ReturnType<typeof make>>[],
+    registered: readonly string[] = [],
+  ) =>
+    selectNativeChatBindings(currentAccount, () => ({ exchanges, registered })).pipe(
+      Effect.provideService(Clock.Clock, {
+        currentTimeMillisUnsafe: () => state.now,
+        currentTimeMillis: Effect.sync(() => state.now),
+        currentTimeNanosUnsafe: () => clock.currentTimeNanosUnsafe(),
+        currentTimeNanos: clock.currentTimeNanos,
+        monotonicTimeNanosUnsafe: () => clock.monotonicTimeNanosUnsafe(),
+        monotonicTimeNanos: clock.monotonicTimeNanos,
+        sleep: (duration) => clock.sleep(duration),
+      }),
+    );
+  return { upstream, proxy, attempt, state, make, checkRequests, hidden, refuse, select };
+});
+
+describe("selection of confirmed native Chat bindings", () => {
+  it.live("selects only the original exchange and returns only the two IDs", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { state, make, select, hidden, checkRequests } = yield* exchangeFixture;
+        for (const personal of [false, true]) {
+          state.personal = personal;
+          const receipt = yield* make();
+          checkRequests(personal ? 3 : 0, 3);
+          const copy = Redacted.make({ ...Redacted.value(receipt) });
+          const selected = yield* select([copy, receipt]);
+          assert.strictEqual(selected.length, 1);
+          hidden(selected);
+          assert.isTrue(
+            selected.every((item) => {
+              const pair = Redacted.value(item);
+              return (
+                pair.environmentId === selection.environmentId &&
+                pair.installationId === installation &&
+                Object.keys(pair).length === 2
+              );
+            }),
+          );
+          Redacted.wipeUnsafe(receipt);
+          assert.strictEqual((yield* select([receipt, copy])).length, 0);
+        }
+      }),
+    ),
+  );
+
+  it.live("retires every collider in either order, retaining the independent target", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { state, make, select } = yield* exchangeFixture;
+        for (const conflict of [
+          "directory",
+          "installation",
+          "origin",
+          "registration",
+          "repeated",
+        ]) {
+          for (const reverse of [false, true]) {
+            state.d = selection.environmentId;
+            state.t = installation;
+            state.origin = selection.origin;
+            const x = yield* make();
+            state.d =
+              conflict === "directory"
+                ? selection.environmentId
+                : "55555555-5555-4555-8555-555555555555";
+            state.t = conflict === "installation" ? installation : "other";
+            state.origin = conflict === "origin" ? selection.origin : "https://" + otherHost;
+            const colliders =
+              conflict === "registration" ? [x] : [x, conflict === "repeated" ? x : yield* make()];
+            state.d = "66666666-6666-4666-8666-666666666666";
+            const yId = state.d;
+            state.t = yId;
+            state.origin = "https://" + thirdHost;
+            const y = yield* make();
+            const input = [...colliders, y];
+            const selected = yield* select(
+              reverse ? input.toReversed() : input,
+              conflict === "registration" ? [installation] : [],
+            );
+            assert.strictEqual(selected.length, 1);
+            assert.isTrue(
+              selected.every(
+                (item) =>
+                  Redacted.value(item).environmentId === state.d &&
+                  Redacted.value(item).installationId === state.t,
+              ),
+            );
+            for (const retired of colliders) {
+              const remaining = yield* select([retired, y]);
+              assert.isTrue(remaining.length === 1 && remaining[0] === selected[0]);
+            }
+            state.d = selection.environmentId;
+            state.t = installation;
+            state.origin = selection.origin;
+            const fresh = yield* make();
+            assert.strictEqual((yield* select([x, y, fresh])).length, 2);
+            const ordered = yield* select([fresh, y]);
+            assert.isTrue(
+              ordered.length === 2 &&
+                ordered.every(
+                  (item, index) =>
+                    Redacted.value(item).installationId === [installation, yId][index],
+                ),
+            );
+          }
+        }
+      }),
+    ),
+  );
+
+  it.live("cannot reintroduce a previously selected receipt missing from a complete read", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { make, select } = yield* exchangeFixture;
+        const x = yield* make();
+        assert.strictEqual((yield* select([x])).length, 1);
+        assert.strictEqual((yield* select([])).length, 0);
+        assert.strictEqual((yield* select([x])).length, 0);
+        assert.strictEqual((yield* select([yield* make()])).length, 1);
+      }),
+    ),
+  );
+
+  it.live(
+    "checks the original attempt after the account read and keeps Y across replacement of X",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const { state, make, select } = yield* exchangeFixture;
+          const x = yield* make();
+          state.d = "55555555-5555-4555-8555-555555555555";
+          state.t = "other";
+          state.origin = "https://" + otherHost;
+          const y = yield* make();
+          const before = yield* select([x, y]);
+          assert.strictEqual(before.length, 2);
+          const waiting = Promise.withResolvers<void>();
+          const resume = Promise.withResolvers<ChatAccountSnapshot>();
+          state.account = Effect.promise(() => {
+            waiting.resolve();
+            return resume.promise;
+          });
+          const pending = yield* select([x, y]).pipe(Effect.forkChild);
+          yield* Effect.promise(() => waiting.promise);
+          state.retiredD = selection.environmentId;
+          resume.resolve(verified);
+          const remaining = yield* Fiber.join(pending);
+          assert.strictEqual(remaining.length, 1);
+          assert.isTrue(remaining[0] === before[1]);
+          state.account = Effect.succeed(verified);
+          state.retiredD = undefined;
+          state.d = selection.environmentId;
+          state.t = installation;
+          state.origin = selection.origin;
+          const replacement = yield* make();
+          const after = yield* select([replacement, x, y]);
+          assert.strictEqual(after.length, 2);
+          assert.isTrue(after[0] !== before[0] && after[1] === before[1]);
+          assert.strictEqual((yield* select([x])).length, 0);
+        }),
+      ),
+  );
+
+  it.live("discards a late complete read without retiring the replacement", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { state, make, select } = yield* exchangeFixture;
+        const old = yield* make();
+        const waiting = Promise.withResolvers<void>();
+        const resume = Promise.withResolvers<ChatAccountSnapshot>();
+        state.account = Effect.promise(() => {
+          waiting.resolve();
+          return resume.promise;
+        });
+        const late = yield* select([old]).pipe(Effect.forkChild);
+        yield* Effect.promise(() => waiting.promise);
+        state.account = Effect.succeed(verified);
+        const fresh = yield* make();
+        assert.strictEqual((yield* select([fresh])).length, 1);
+        resume.resolve(verified);
+        assert.strictEqual((yield* Fiber.join(late)).length, 0);
+        assert.strictEqual((yield* select([old, fresh])).length, 1);
+      }),
+    ),
+  );
+
+  it.live("requires the same verified sign-in at exchange and on every selection", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { state, make, select, refuse } = yield* exchangeFixture;
+        for (const account of [
+          { ...verified, status: "unverified", account: Option.none() },
+          { status: "signed-out", account: Option.none(), sessionId: Option.none() },
+          { ...verified, sessionId: Option.some("another-session") },
+          {
+            ...verified,
+            account: Option.some({ issuer: "https://issuer.example", subject: installation }),
+          },
+          {
+            ...verified,
+            account: Option.some({ issuer: "https://another.example", subject: selection.subject }),
+          },
+        ] satisfies ChatAccountSnapshot[]) {
+          const receipt = yield* make();
+          state.account = Effect.succeed(account);
+          assert.strictEqual((yield* select([receipt])).length, 0);
+          state.account = Effect.succeed(verified);
+          assert.strictEqual((yield* select([receipt])).length, 0);
+        }
+        state.account = Effect.succeed({ ...verified, status: "unverified" });
+        yield* refuse(0);
+        state.account = Effect.succeed(verified);
+        state.describe = (response) => {
+          state.account = Effect.succeed({ ...verified, status: "signed-out" });
+          response.end(JSON.stringify(description));
+        };
+        yield* refuse(3);
+      }),
+    ),
+  );
+
+  it.live("never resets token, lease or shorter predecessor deadlines on selection", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { state, make, select } = yield* exchangeFixture;
+        for (const end of [80_000, 230_000, 240_000]) {
+          state.now = FIXED_NOW_MS;
+          state.previous =
+            end === 80_000
+              ? { installationId: installation, sessionExpiresAtMs: FIXED_NOW_MS + end }
+              : null;
+          state.seconds = end === 240_000 ? 300 : 230;
+          const receipt = yield* make();
+          state.now += end - 1;
+          assert.strictEqual((yield* select([receipt])).length, 1);
+          state.account = Effect.sync(() => {
+            state.now++;
+            return verified;
+          });
+          assert.strictEqual((yield* select([receipt])).length, 0);
+          state.account = Effect.succeed(verified);
+          state.now--;
+          assert.strictEqual((yield* select([receipt])).length, 0);
+        }
+      }),
+    ),
+  );
+
+  it.live("retires results on cancellation, replacement, wipe, destruction or clock rollback", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        for (const action of ["cancel", "replace", "wipe", "destroy", "rollback"]) {
+          const { state, make, select, attempt } = yield* exchangeFixture;
+          const receipt = yield* make();
+          state.now++;
+          assert.strictEqual((yield* select([receipt])).length, 1);
+          if (action === "cancel") state.active = false;
+          if (action === "replace") state.replace = true;
+          if (action === "wipe") Redacted.wipeUnsafe(attempt.pairingToken);
+          if (action === "destroy") attempt.key.destroy();
+          if (action === "rollback") state.now--;
+          assert.strictEqual((yield* select([receipt])).length, 0);
+          state.active = true;
+          state.replace = false;
+          state.now++;
+          assert.strictEqual((yield* select([receipt])).length, 0);
+        }
+      }),
+    ),
+  );
+});
+
+describe("isolated native v1 exchange", () => {
+  it.live(
+    "verifies the three signed hops with equal or distinct directory and installation IDs",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const { make, state, checkRequests, hidden, proxy } = yield* exchangeFixture;
+          for (const [index, t] of [installation, selection.environmentId].entries()) {
+            state.t = t;
+            const result = yield* make();
+            checkRequests(index * 3, 3);
+            hidden(result);
+            assert.isTrue(Redacted.isRedacted(result));
+            const matched = Redacted.value(result);
+            assert.isTrue(
+              matched.installationId === t &&
+                matched.host.environmentId === selection.environmentId,
+            );
+            assert.strictEqual(matched.validUntilMs, FIXED_NOW_MS + 230_000);
+            assert.isFalse(
+              "accessToken" in matched || "credential" in matched || "rawHeaders" in matched,
+            );
+          }
+          assert.strictEqual(proxy.connectTargets.length, 6);
+        }),
+      ),
+  );
+
+  it.live("rejects a second confirmation beyond the HTTP parser's default header count", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { state, refuse } = yield* exchangeFixture;
+        state.exchange = (response, value) => {
+          // Send the fields in wire order without the server grouping repeated names.
+          const payload = JSON.stringify(grant);
+          response.socket?.end(
+            [
+              "HTTP/1.1 200 OK",
+              "Content-Type: application/json",
+              "Content-Length: " + Buffer.byteLength(payload),
+              confirmationHeader + ": " + value,
+              "x:a\r\n".repeat(2010) + confirmationHeader.toLowerCase() + ": " + value,
+              "",
+              payload,
+            ].join("\r\n"),
+          );
+        };
+        yield* refuse(2);
+      }),
+    ),
+  );
+
+  it.live(
+    "a correlated personal exchange preserves explicit null without authorizing recovery",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const { state, make, checkRequests, hidden } = yield* exchangeFixture;
+          state.personal = true;
+          const result = yield* make();
+          hidden(result);
+          checkRequests(0, 3);
+          const value = Redacted.value(result);
+          assert.isTrue(
+            value.authorization.organization === null &&
+              value.authorization.authorization_duration === null,
+          );
+          assert.strictEqual(
+            value.authorization.authorization_duration_continuity,
+            "unverified_legacy_personal",
+          );
+          assert.deepStrictEqual(Object.keys(value).sort(), [
+            "authorization",
+            "host",
+            "installationId",
+            "validUntilMs",
+          ]);
+        }),
+      ),
+  );
+
+  it.live("drops a stale result even when a new attempt takes over at the last send check", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        for (const hop of [2, 3]) {
+          const { state, proxy, refuse } = yield* exchangeFixture;
+          state.onCheck = () => {
+            if (proxy.connectTargets.length === hop) state.replace = true;
+          };
+          yield* refuse(hop - 1);
+          assert.strictEqual(proxy.connectTargets.length, hop);
+        }
+      }),
+    ),
+  );
+
+  it.live("does not redeem a noncanonical pairing code or run the same attempt twice", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { upstream, make, checkRequests, refuse } = yield* exchangeFixture;
+        const run = make();
+        yield* run;
+        yield* Effect.flip(run);
+        checkRequests(0, 3);
+        upstream.settings.pairingReply = (proof, response) =>
+          response.end(
+            JSON.stringify({
+              ...answerFor(proof),
+              credential: code.toLowerCase(),
+            }),
+          );
+        yield* refuse(1);
+      }),
+    ),
+  );
+
+  it.live("drops the socket on interruption during redemption or discovery", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        for (const hop of [2, 3]) {
+          const { state, make, checkRequests } = yield* exchangeFixture;
+          const arrived = Promise.withResolvers<void>();
+          const closed = Promise.withResolvers<void>();
+          const hold = (response: NodeHttp.ServerResponse) => {
+            response.once("close", () => closed.resolve());
+            arrived.resolve();
+          };
+          if (hop === 2) state.exchange = hold;
+          else state.describe = hold;
+          const pending = yield* make().pipe(Effect.forkChild);
+          yield* Effect.promise(() => arrived.promise);
+          yield* Fiber.interrupt(pending);
+          yield* Effect.promise(() => closed.promise);
+          checkRequests(0, hop);
+        }
+      }),
+    ),
+  );
+
+  it.live("never exposes a confirmation through general authenticated HTTP", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { options, attempt, upstream } = yield* pairingFixture;
+        upstream.settings.exchangeReply = (_, response) => {
+          response.setHeader(confirmationHeader, "v2." + digest("private"));
+          response.end("{}");
+        };
+        const response = yield* makeTransport(options).requestAuthenticatedHttp(
+          TARGET,
+          Redacted.make(grant.access_token),
+          attempt.key,
+          { method: "GET", pathWithQuery: descriptorPath },
+        );
+        assert.isFalse(
+          Object.keys(response.headers).some(
+            (k) => k.toLowerCase() === confirmationHeader.toLowerCase(),
+          ),
+        );
+        assert.isFalse(JSON.stringify(response).includes(digest("private")));
+      }),
+    ),
+  );
+
+  it.live("stops before discovery on missing, folded, repeated or malformed confirmations", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { state, refuse } = yield* exchangeFixture;
+        for (const kind of [
+          "absent",
+          "duplicate",
+          "case",
+          "joined",
+          "v1",
+          "padding",
+          "short",
+          "noncanonical",
+        ]) {
+          state.exchange = (response, value) => {
+            const names = [
+              confirmationHeader,
+              kind === "case" ? confirmationHeader.toLowerCase() : confirmationHeader,
+            ];
+            if (kind === "case" || kind === "duplicate") {
+              response.writeHead(200, [names[0] ?? "", value, names[1] ?? "", value]);
+            } else if (kind !== "absent") {
+              response.setHeader(
+                confirmationHeader,
+                kind === "joined"
+                  ? value + ", " + value
+                  : kind === "v1"
+                    ? value.replace("v2.", "v1.")
+                    : kind === "padding"
+                      ? value + "="
+                      : kind === "short"
+                        ? value.slice(0, -1)
+                        : value.slice(0, -1) + "B",
+              );
+            }
+            response.end(JSON.stringify(grant));
+          };
+          yield* refuse(2);
+        }
+      }),
+    ),
+  );
+
+  it.live("rejects malformed, ambiguous or incomplete grants without using their token", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { state, refuse } = yield* exchangeFixture;
+        for (const body of [
+          ...[
+            { access_token: "" },
+            { access_token: "other token" },
+            { token_type: "Bearer" },
+            { issued_token_type: "other" },
+            { expires_in: 0 },
+            { expires_in: 0.5 },
+            { expires_in: 3601 },
+            { expires_in: "230" },
+            { scope: "" },
+            { scope: "one one" },
+            { scope: "one  two" },
+            { scope: undefined },
+            { extra: 1 },
+          ].map((patch) => JSON.stringify({ ...grant, ...patch })),
+          JSON.stringify(grant).replace("{", '{"expires_in":2,'),
+          Buffer.concat([
+            Buffer.from(JSON.stringify(grant).split(grant.scope)[0] ?? ""),
+            Buffer.from([255]),
+            Buffer.from('"}'),
+          ]),
+        ]) {
+          state.exchange = (response, value) => {
+            response.setHeader(confirmationHeader, value);
+            response.end(body);
+          };
+          yield* refuse(2);
+        }
+      }),
+    ),
+  );
+
+  it.live(
+    "checks all 17 confirmation inputs, including the original nonce, across equivalent attempts",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const { state, make, refuse } = yield* exchangeFixture;
+          for (let i = 0; i < 17; i++) {
+            state.changeField = i;
+            yield* refuse(3);
+          }
+          state.changeField = -1;
+          let first = "";
+          state.exchange = (response, value) => {
+            first ||= value;
+            response.setHeader(confirmationHeader, first);
+            response.end(JSON.stringify(grant));
+          };
+          yield* make();
+          yield* refuse(3);
+        }),
+      ),
+  );
+
+  it.live(
+    "uses only the actual top-level installation and rejects invalid encoding or duplicate members at any depth",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const { state, refuse } = yield* exchangeFixture;
+          const body = JSON.stringify(description);
+          for (const answer of [
+            ...[
+              { environmentId: selection.environmentId },
+              { environmentId: undefined },
+              { environmentId: installation + " " },
+              { environmentId: null },
+              { platform: null },
+              { capabilities: [] },
+              { serverVersion: "" },
+              { label: undefined },
+            ].map((patch) => JSON.stringify({ ...description, ...patch })),
+            body.replace("{", '{"environment\\u0049d":"other",'),
+            body.replace('"future":[', '"future":false,"future":['),
+            Buffer.concat([
+              Buffer.from('{"extra":"'),
+              Buffer.from([255]),
+              Buffer.from('",' + body.slice(1)),
+            ]),
+          ]) {
+            state.describe = (response) => response.end(answer);
+            yield* refuse(3);
+          }
+          state.describe = undefined;
+          state.previous = {
+            installationId: selection.environmentId,
+            sessionExpiresAtMs: FIXED_NOW_MS + 100_000,
+          };
+          yield* refuse(3);
+        }),
+      ),
+  );
+
+  it.live(
+    "distinguishes timely code use from delivery and keeps the original E, L and previous S",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const { state, make, refuse, checkRequests } = yield* exchangeFixture;
+          state.exchange = (response, value) => {
+            state.now = FIXED_NOW_MS + 60_123;
+            response.setHeader(confirmationHeader, value);
+            response.end(JSON.stringify({ ...grant, expires_in: state.seconds }));
+          };
+          state.previous = {
+            installationId: installation,
+            sessionExpiresAtMs: FIXED_NOW_MS + 80_000,
+          };
+          const result = Redacted.value(yield* make());
+          checkRequests(0, 3);
+          assert.strictEqual(result.validUntilMs, FIXED_NOW_MS + 80_000);
+          for (const [seconds, end] of [
+            [230, 230_000],
+            [300, 240_000],
+            [230, 80_000],
+          ] as const) {
+            state.now = FIXED_NOW_MS;
+            state.previous =
+              end === 80_000
+                ? { installationId: installation, sessionExpiresAtMs: FIXED_NOW_MS + end }
+                : null;
+            state.seconds = seconds;
+            state.describe = (response) => {
+              state.now = FIXED_NOW_MS + end;
+              response.end(JSON.stringify(description));
+            };
+            yield* refuse(3);
+          }
+          state.now = FIXED_NOW_MS;
+          state.seconds = 60;
+          yield* refuse(2);
+          state.previous = { installationId: installation, sessionExpiresAtMs: FIXED_NOW_MS };
+          yield* refuse(0);
+        }),
+      ),
+  );
+
+  it.live("rejects expiry at the actual send boundary, even after CONNECT succeeds", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        for (const [hop, end] of [
+          [1, 10_000],
+          [2, 60_123],
+          [3, 230_000],
+        ] as const) {
+          const { state, proxy, refuse } = yield* exchangeFixture;
+          if (hop === 1)
+            state.previous = {
+              installationId: installation,
+              sessionExpiresAtMs: FIXED_NOW_MS + end,
+            };
+          state.onCheck = () => {
+            if (proxy.connectTargets.length === hop) state.now = FIXED_NOW_MS + end;
+          };
+          yield* refuse(hop - 1);
+          assert.strictEqual(proxy.connectTargets.length, hop);
+        }
+      }),
+    ),
+  );
+
+  it.live("never falls back or retries after an HTTP refusal or redirect", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { upstream, refuse } = yield* exchangeFixture;
+        for (const [i, path] of [PAIRING_PATH, TOKEN_EXCHANGE_PATH, descriptorPath].entries()) {
+          for (const status of [201, 302, 401, 403, 409, 503]) {
+            upstream.settings.statusByPath[path] = status;
+            upstream.settings.errorCodeByPath[path] = "synthetic_error";
+            yield* refuse(i + 1);
+          }
+          delete upstream.settings.statusByPath[path];
+        }
+      }),
+    ),
+  );
+
+  it.live("drops replaced, cancelled, wiped or destroyed attempts at either response", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        for (const n of [2, 3])
+          for (const action of ["replace", "cancel", "wipe", "destroy"]) {
+            const { state, attempt, refuse } = yield* exchangeFixture;
+            const invalidate = () => {
+              if (action === "replace") state.replace = true;
+              if (action === "cancel") state.active = false;
+              if (action === "wipe") Redacted.wipeUnsafe(attempt.pairingToken);
+              if (action === "destroy") attempt.key.destroy();
+            };
+            if (n === 2)
+              state.exchange = (response, value) => {
+                invalidate();
+                response.setHeader(confirmationHeader, value);
+                response.end(JSON.stringify(grant));
+              };
+            else
+              state.describe = (response) => {
+                invalidate();
+                response.end(JSON.stringify(description));
+              };
+            yield* refuse(n);
+          }
+      }),
+    ),
+  );
+});
 
 describe("NativeChatTransport", () => {
   it.live(
@@ -1212,6 +2538,7 @@ describe("NativeChatTransport", () => {
             assert.strictEqual(proxy.connectTargets.length, 12);
             assert.isTrue(proxy.connectTargets.every((target) => target === `${CHAT_HOST}:443`));
             for (const req of upstream.requests) {
+              assert.isTrue(req.duration === undefined);
               assert.isUndefined(req.cookie, `unexpected Cookie on ${req.url}`);
               assert.isUndefined(req.origin, `unexpected Origin on ${req.url}`);
               assert.isUndefined(req.nativeLease, `unexpected Lazurio-Native-Lease on ${req.url}`);

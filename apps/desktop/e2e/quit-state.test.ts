@@ -11,6 +11,7 @@ import {
   closeOrTell,
   processTree,
   quitOutput,
+  quitReport,
   quitSteps,
   quitStepsMark,
   withinStage,
@@ -47,6 +48,14 @@ describe("the quit's steps in e2e diagnostics", () => {
       quitOutput([browser, "lazurio-app-e2e quit-", "held\n"]),
       "stdout observed quit-held\n",
     );
+  });
+
+  it("distinguishes an unavailable process listing from a successful one with no matches", () => {
+    const report = (available: boolean) =>
+      quitReport(undefined, undefined, [], 0, processTree(80, "84 1 S 00:01 unrelated", available));
+    assert.include(report(false), "(process listing unavailable)");
+    assert.include(report(true), "(no matching processes)");
+    assert.include(quitReport(undefined, undefined, []), "(process listing not requested)");
   });
 
   it("shows only the current launch's steps, none when its quit stopped before the first", () => {

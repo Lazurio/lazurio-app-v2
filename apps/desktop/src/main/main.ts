@@ -1027,6 +1027,7 @@ const program = Effect.fn("main.program")(function* (
   const helpersScope = yield* Scope.fork(yield* Effect.scope);
   const helpers = yield* Helpers.startAll(
     yield* helperBinaries(hooks.tailnetHelper, hooks.deviceHelper),
+    hooks.fixtures ? hooks.quitStep : undefined,
   ).pipe(Scope.provide(helpersScope));
   yield* releasing("the helpers");
   for (const helper of helpers) {

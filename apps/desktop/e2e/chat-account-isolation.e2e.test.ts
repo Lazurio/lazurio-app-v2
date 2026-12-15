@@ -4,8 +4,9 @@
 //    legacy `Partitions/lazurio-chat` stays untouched and closed; after plain sign-out Chat stays
 //    closed; account B's Chat neither reads nor offers A's search, also after a restart; A's
 //    return is recorded separately.
-// 2. Offline cold start, different issuer with the same `sub`, and legacy sealed SessionRecord
-//    without `sub` (closed with flag ON; normal Overview without re-sign-in prompt with flag OFF).
+// 2. Offline cold start and a different issuer with the same `sub`.
+// 3. A restored session without `sub`: no prompt with Chat off. With Chat on, the person signs
+//    out and back in from the status column. A refused return cannot open Chat.
 // @effect-diagnostics-next-line nodeBuiltinImport:off - Checks legacy partition sentinel and sealed session in synthetic userData.
 import * as NodeFS from "node:fs";
 // @effect-diagnostics-next-line nodeBuiltinImport:off - Resolves the app and test files on disk.
@@ -15,7 +16,7 @@ import { afterAll, afterEach, assert, beforeAll, describe, expect, it } from "@e
 import { _electron, type ElectronApplication } from "playwright-core";
 
 import { startFakeAuth, type FakeAuthHarness } from "./fake-auth.ts";
-import { localPage } from "./local-page.ts";
+import { columnPage, localPage } from "./local-page.ts";
 import { removeUserData, temporaryUserData } from "./user-data.ts";
 
 const MARK = "Q23-HOST-A-71F4";
@@ -74,6 +75,17 @@ const launch = async (options: {
 };
 
 const bar = (running: ElectronApplication) => localPage(running, "view=unified-topbar");
+
+const liveColumn = async (running: ElectronApplication) => {
+  const shell = await columnPage(running);
+  await shell.locator('[data-status="live"]').waitFor({ state: "attached" });
+  return shell;
+};
+
+const noRecoveryPrompt = async (running: ElectronApplication) => {
+  const shell = await liveColumn(running);
+  assert.strictEqual(await shell.locator("[data-chat-sign-in]").count(), 0);
+};
 
 const statusOf = async (running: ElectronApplication) =>
   (await bar(running)).evaluate(() => window.lazurio.status());
@@ -230,7 +242,7 @@ describe("Chat's local data and the Lazurio account (Q23 K1.1)", () => {
     await chatWhen<ReadonlyArray<string>>(running, HISTORY, (queries) => queries.includes(MARK));
   });
 
-  it("keeps Chat closed on offline cold start, isolates same sub across different issuers, and keeps legacy sessions without sub inert", async () => {
+  it("keeps Chat closed on offline cold start, isolates same sub across different issuers, and keeps the normal account free of recovery prompts", async () => {
     const userData = newUserData();
 
     // 1. Sign in as `same-sub` under authPrimary and save search history.
@@ -247,6 +259,7 @@ describe("Chat's local data and the Lazurio account (Q23 K1.1)", () => {
     running = await launch({ userData, issuer: authPrimary.issuer });
     await expect.poll(async () => (await statusOf(running)).account).toBe("signed-in");
     assert.isFalse(await authPrimary.hasChatView(running));
+    await noRecoveryPrompt(running);
     await running.close();
     app = undefined;
     authPrimary.setRefreshStatus(200);
@@ -262,11 +275,15 @@ describe("Chat's local data and the Lazurio account (Q23 K1.1)", () => {
     assert.notInclude((await inChat(running, HISTORY)) as ReadonlyArray<string>, MARK);
     await running.close();
     app = undefined;
+  });
 
-    // 4. Legacy sealed SessionRecord without `sub`: stays closed with Native Chat ON, and leaves
-    //    Overview signed-in without a re-sign-in prompt when Native Chat is OFF.
+  it("offers a legacy session a way back to Chat only when enabled and waits for a verified return", async () => {
     const legacyUserData = newUserData();
-    running = await launch({ userData: legacyUserData, issuer: authPrimary.issuer });
+    let running = await launch({
+      userData: legacyUserData,
+      issuer: authPrimary.issuer,
+      nativeChat: false,
+    });
     await authPrimary.signIn(running, "legacy-person");
     // Strip `sub` from sealed SessionRecord using Electron's own safeStorage in the app process.
     const sessionPath = NodePath.join(legacyUserData, "auth", "session.sealed");
@@ -284,9 +301,19 @@ describe("Chat's local data and the Lazurio account (Q23 K1.1)", () => {
     await running.close();
     app = undefined;
 
-    // Remove any Partitions dir created during sign-in so we can prove legacy restart creates none.
+    // The setup signed in with Chat off. Keep the profile intact for both restarts.
     const partitionsDir = NodePath.join(legacyUserData, "Partitions");
-    NodeFS.rmSync(partitionsDir, { recursive: true, force: true });
+
+    running = await launch({
+      userData: legacyUserData,
+      issuer: authPrimary.issuer,
+      nativeChat: false,
+    });
+    assert.strictEqual((await statusOf(running)).account, "signed-in");
+    assert.isFalse(await authPrimary.hasChatView(running));
+    await noRecoveryPrompt(running);
+    await running.close();
+    app = undefined;
 
     // With LAZURIO_APP_NATIVE_CHAT=true: Chat stays closed and opens zero Chat partitions.
     running = await launch({
@@ -303,17 +330,34 @@ describe("Chat's local data and the Lazurio account (Q23 K1.1)", () => {
       entriesAfterLegacyOn.filter((name) => name.startsWith("lazurio-chat")),
       [],
     );
-    await running.close();
-    app = undefined;
-
-    // With LAZURIO_APP_NATIVE_CHAT OFF: legacy session stays signed-in without re-sign-in prompt.
-    running = await launch({
-      userData: legacyUserData,
-      issuer: authPrimary.issuer,
-      nativeChat: false,
-    });
-    const statusOff = await statusOf(running);
-    assert.strictEqual(statusOff.account, "signed-in");
+    const shell = await liveColumn(running);
+    const prompt = shell.getByRole("status").filter({ hasText: "To open Chat" });
+    assert.isTrue(await prompt.isVisible(), "missing instructions for reopening Chat");
+    const signOut = shell
+      .getByRole("region", { name: "Chat" })
+      .getByRole("button", { name: "Sign out", exact: true });
+    await shell.locator('[data-action="status-copy"]').focus();
+    await shell.keyboard.press("Tab");
+    assert.isTrue(await signOut.evaluate((button) => button.matches(":focus-visible")));
+    await shell.keyboard.press("Enter");
+    await expect.poll(async () => (await statusOf(running)).account).toBe("signed-out");
+    await prompt.waitFor({ state: "detached" });
     assert.isFalse(await authPrimary.hasChatView(running));
+
+    const partition = await authPrimary.signIn(running, "legacy-person", {
+      start: () => shell.locator('[data-action="networks-sign-in-elsewhere"]').press("Enter"),
+      finish: async (address) => {
+        const input = shell.getByRole("textbox");
+        await input.fill("https://invalid.example/");
+        await input.press("Enter");
+        await shell.locator("[data-return-wrong]").waitFor();
+        assert.strictEqual((await statusOf(running)).account, "signed-out");
+        assert.isFalse(await authPrimary.hasChatView(running));
+        await input.fill(address);
+        await input.press("Enter");
+      },
+    });
+    await authPrimary.waitForChatMounted(running, partition);
+    await noRecoveryPrompt(running);
   });
 });

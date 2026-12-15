@@ -1484,6 +1484,9 @@ const program = Effect.fn("main.program")(function* (
   }
   let account = yield* auth.state;
   const initialChatAccount = yield* auth.chatAccount;
+  // Only a restored sign-in without a subject needs this path. Keep the existing sign-in
+  // controls available after sign-out even without a personal network directory.
+  let chatSignInRequired = nativeChatEnabled && initialChatAccount.status === "needs-sign-in";
   // Another account than the last one on this computer, once it signed in (AuthClient.otherAccount).
   let otherAccount: string | undefined;
   // Set when the session lacks the directory's scope, until a read succeeds or the app signs out.
@@ -1505,6 +1508,7 @@ const program = Effect.fn("main.program")(function* (
     ...(signOutUnrevoked === undefined ? {} : { signOutUnrevoked }),
     tailnetSource: joining.source,
     account: account === "signedOut" ? "signed-out" : needsSignIn ? "needs-sign-in" : "signed-in",
+    ...(chatSignInRequired ? { chatSignInRequired: true } : {}),
     networksProblem,
     networksByControlServer,
     networksSkipped,
@@ -1571,6 +1575,9 @@ const program = Effect.fn("main.program")(function* (
         const other = yield* auth.otherAccount;
         otherAccount = Option.getOrUndefined(other);
         if (state === "signedIn") {
+          if (chatSignInRequired) {
+            chatSignInRequired = (yield* auth.chatAccount).status === "needs-sign-in";
+          }
           unrevokedByArgument = false;
           signOutUnrevoked = undefined;
         }
@@ -1802,6 +1809,8 @@ const program = Effect.fn("main.program")(function* (
     });
     chatLifecycle = Option.some(lifecycle);
     requestNativeChat = () => {
+      // When Overview is visible, the person requesting Chat needs to see the account controls.
+      if (chatSignInRequired) setStatusShown(true);
       Effect.runForkWith(panelServices)(lifecycle.requestChat(true));
     };
     yield* auth.chatAccountChanges.pipe(

@@ -55,11 +55,20 @@ const json = (response: NodeHttp.ServerResponse, status: number, body: unknown) 
   response.end(JSON.stringify(body));
 };
 
+interface SignInControls {
+  readonly start: () => Promise<void>;
+  readonly finish: (address: string) => Promise<void>;
+}
+
 export interface FakeAuthHarness {
   readonly issuer: string;
   readonly setRefreshStatus: (status: 200 | 400 | 401 | 503) => void;
   readonly partitionFor: (subject?: string) => string;
-  readonly signIn: (running: ElectronApplication, subject?: string) => Promise<string>;
+  readonly signIn: (
+    running: ElectronApplication,
+    subject?: string,
+    controls?: SignInControls,
+  ) => Promise<string>;
   readonly signOut: (running: ElectronApplication) => Promise<void>;
   readonly waitForChatMounted: (running: ElectronApplication, partition: string) => Promise<void>;
   readonly hasChatView: (running: ElectronApplication) => Promise<boolean>;
@@ -243,7 +252,7 @@ export const startFakeAuth = async (options?: {
       refreshStatus = status;
     },
     partitionFor: (subject = "e2e-person") => chatPartitionFor({ issuer, subject }),
-    signIn: async (running, subject = "e2e-person") => {
+    signIn: async (running, subject = "e2e-person", controls) => {
       currentSubject = subject;
       let resolveOffer!: (url: string) => void;
       const offerReady = new Promise<string>((resolve) => {
@@ -257,7 +266,10 @@ export const startFakeAuth = async (options?: {
       running.process().stdout?.on("data", onData);
       try {
         const page = await bar(running);
-        const doing = page.evaluate(() => window.lazurio.signInElsewhere());
+        const doing =
+          controls === undefined
+            ? page.evaluate(() => window.lazurio.signInElsewhere())
+            : controls.start();
         const offerUrl = await Effect.runPromise(
           Effect.promise(() => offerReady).pipe(
             Effect.timeoutOption(Duration.seconds(15)),
@@ -275,7 +287,9 @@ export const startFakeAuth = async (options?: {
         const reply = await fetch(offerUrl, { redirect: "manual" });
         const back = reply.headers.get("location") ?? "";
         assert.strictEqual(new URL(back).hostname, "127.0.0.1");
-        await page.evaluate((value) => window.lazurio.finishSignInElsewhere(value), back);
+        if (controls === undefined)
+          await page.evaluate((value) => window.lazurio.finishSignInElsewhere(value), back);
+        else await controls.finish(back);
         await doing;
         await pollUntil(
           () => accountOf(running),

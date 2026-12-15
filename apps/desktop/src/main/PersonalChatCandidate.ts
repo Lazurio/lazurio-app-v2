@@ -1,4 +1,4 @@
-import { controlServerSuffix } from "./TailnetDirectory.ts";
+import { addressRefusalOf, controlServerSuffix } from "./TailnetDirectory.ts";
 
 // Internal facts before projection, not a wire format. Only an explicitly requested,
 // issuer-confirmed extension on a direct read can produce "negotiated". Neither v1
@@ -72,7 +72,7 @@ export interface CandidateInput {
 }
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
-const personalHost = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.lazurio\.io$/u;
+const singleLabelZone = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.lazurio\.io$/u;
 
 const overlaps = (host: string, suffix: string) => {
   const name = suffix.toLowerCase().replace(/^\.+|\.+$/gu, "");
@@ -120,7 +120,7 @@ export const personalChatCandidate = ({
     !row.tailnet ||
     target.source !== "direct" ||
     row.origin !== origin ||
-    !personalHost.test(row.baseHost) ||
+    !singleLabelZone.test(row.baseHost) ||
     row.baseHost === "personal.lazurio.io" ||
     origin !== `https://t3code.${row.baseHost}` ||
     rows.some(
@@ -133,17 +133,46 @@ export const personalChatCandidate = ({
     return "unconfirmed-target";
 
   const { baseHost, tailnet } = row;
-  const matches = networks.value.filter((network) => network.tailnet === tailnet);
+  // Count aliases too. An equal control URL in two snapshots does not prove
+  // that the selected network owns that server, or that it is unique.
+  const usesNetwork = (entry: Pick<Network, "tailnet" | "controlUrl">) =>
+    entry.tailnet === tailnet || controlServerSuffix(entry.controlUrl) === `${tailnet}.lazurio.io`;
+  const matches = networks.value.filter(usesNetwork);
   const [network] = matches;
   if (
     matches.length !== 1 ||
     network?.source !== "organization" ||
-    !network.controlUrl ||
-    !network.domains?.some((domain) => domain.source === "organization")
+    network.tailnet !== tailnet ||
+    network.controlUrl !== `https://headscale.${tailnet}.lazurio.io` ||
+    !network.domains ||
+    addressRefusalOf({
+      tailnet,
+      controlUrl: network.controlUrl,
+      domains: network.domains.map((domain) => domain.suffix),
+    }) !== undefined
   )
     return "unconfirmed-route";
-  if (!network.memberships.some((entry) => entry.source === "membership" && uuid.test(entry.id)))
+
+  const { memberships, domains } = network;
+  if (
+    memberships.length === 0 ||
+    memberships.length > 8 ||
+    memberships.some((entry) => entry.source !== "membership" || !uuid.test(entry.id)) ||
+    new Set(memberships.map((entry) => entry.id)).size !== memberships.length
+  )
     return "no-membership";
+
+  // The issuer supplies one distinct zone per Organization. Personal
+  // suffixes are additional and cannot make up for an incomplete list.
+  const zones = domains
+    .filter((domain) => domain.source === "organization")
+    .map((domain) => domain.suffix);
+  if (
+    zones.length !== memberships.length ||
+    zones.some((zone) => !singleLabelZone.test(zone)) ||
+    new Set(zones).size !== zones.length
+  )
+    return "unconfirmed-route";
 
   const routes = networks.value.flatMap((entry) =>
     (entry.domains ?? [])
@@ -167,13 +196,15 @@ export const personalChatCandidate = ({
     return "unconfirmed-route";
 
   // The saved list may already have changed while a restart is pending.
-  const active = running.filter((entry) => entry.tailnet === tailnet);
+  const active = running.filter(usesNetwork);
   const [live] = active;
   if (
     active.length !== 1 ||
     live?.state !== "running" ||
     live.source !== "explicit" ||
+    live.tailnet !== tailnet ||
     live.controlUrl !== network.controlUrl ||
+    addressRefusalOf(live) !== undefined ||
     !live.domains.includes(baseHost) ||
     running.some((entry) => fallbackCollision(baseHost, entry)) ||
     running.flatMap((entry) => entry.domains).filter((suffix) => overlaps(baseHost, suffix))

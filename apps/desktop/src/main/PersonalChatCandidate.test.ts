@@ -292,6 +292,7 @@ describe("personal Chat candidate", () => {
       [{ ...running, state: "unavailable" }],
       [{ ...running, source: "fallback" }],
       [{ ...running, domains: [zone.suffix] }],
+      [{ ...running, domains: [row.baseHost, "bad.invalid"] }],
       [{ ...running, controlUrl: y.running.controlUrl }],
       [{ ...running, tailnet: y.running.tailnet }],
       [running, { ...y.running, domains: [row.baseHost] }],
@@ -301,21 +302,118 @@ describe("personal Chat candidate", () => {
       assert.strictEqual(check({ running: routes }), "not-running");
   });
 
-  it("keeps Y independent across 2 → 1 → 0 → return with the old routes still running", () => {
-    const both = (memberships: Networks[number]["memberships"]) => {
-      const fresh = pair({ ...current, attempt: Symbol() });
-      return {
-        ...fresh,
-        directory: { ...fresh.directory, value: { environments: [], personal: [row, y.row] } },
-        networks: { ...fresh.networks, value: [{ ...network, memberships }, y.network] },
-        running: [running, y.running],
-      };
+  const another = { ...member, id: "50000000-0000-4000-8000-000000000005" };
+  const extraZone = { ...zone, suffix: "test-zone-x2.lazurio.io" };
+  const shared = { ...network, memberships: [member, another], domains: [zone, extraZone, route] };
+  const stillRunning = { ...running, domains: [zone.suffix, extraZone.suffix, row.baseHost] };
+  const both = (
+    selected: Networks[number],
+    live: CandidateInput["running"][number] = stillRunning,
+  ) => {
+    const fresh = pair({ ...current, attempt: Symbol() });
+    return {
+      ...fresh,
+      directory: { ...fresh.directory, value: { environments: [], personal: [row, y.row] } },
+      networks: { ...fresh.networks, value: [selected, y.network] },
+      running: [live, y.running],
     };
-    const another = { ...member, id: "50000000-0000-4000-8000-000000000005" };
-    const two = both([member, another]);
-    const one = both([another]);
-    const none = both([]);
-    const back = both([member]);
+  };
+
+  it.each([
+    ["missing zone", { ...shared, domains: [zone, route] }, "unconfirmed-route"],
+    ["repeated zone", { ...shared, domains: [zone, zone, route] }, "unconfirmed-route"],
+    ["extra zone", { ...network, domains: shared.domains }, "unconfirmed-route"],
+    [
+      "invalid zone",
+      { ...shared, domains: [zone, { ...extraZone, suffix: "bad.invalid" }, route] },
+      "unconfirmed-route",
+    ],
+    ["repeated membership", { ...shared, memberships: [member, member] }, "no-membership"],
+    [
+      "unverified membership",
+      { ...shared, memberships: [member, { ...another, source: "unverified" }] },
+      "no-membership",
+    ],
+    [
+      "missing membership ID",
+      { ...shared, memberships: [member, { ...another, id: "" }] },
+      "no-membership",
+    ],
+  ] as const)("refuses X (%s) without losing Y", (_, selected, reason) => {
+    const state = both(selected);
+    assert.strictEqual(personalChatCandidate({ ...state, target: y.target }), candidate);
+    assert.strictEqual(personalChatCandidate(state), reason);
+  });
+
+  it("counts only Organization zones up to eight, independently of personal suffixes", () => {
+    const onShared = (count: number) => {
+      const memberships = Array.from({ length: count }, (_, i) => ({
+        ...member,
+        id: `60000000-0000-4000-8000-00000000000${i}`,
+      }));
+      const zones = memberships.map((_, i) => ({ ...zone, suffix: `test-zone-${i}.lazurio.io` }));
+      const domains = [...zones, route, y.route];
+      return check({
+        directory: {
+          ...input.directory,
+          value: {
+            environments: [],
+            personal: [row, { ...y.row, tailnet: row.tailnet }],
+          },
+        },
+        networks: { ...input.networks, value: [{ ...network, memberships, domains }] },
+        running: [{ ...running, domains: domains.map((domain) => domain.suffix) }],
+      });
+    };
+    assert.strictEqual(onShared(8), candidate);
+    assert.strictEqual(onShared(9), "no-membership");
+  });
+
+  it.each([
+    ["different label", "https://headscale.test-other.lazurio.io"],
+    ["foreign HTTP server", "http://control.invalid"],
+    ["port", network.controlUrl + ":443"],
+    ["path", network.controlUrl + "/other"],
+  ] as const)(
+    "rejects a matching but invalid control server in both lists (%s)",
+    (_, controlUrl) => {
+      const state = both({ ...shared, controlUrl }, { ...stillRunning, controlUrl });
+      assert.strictEqual(personalChatCandidate({ ...state, target: y.target }), candidate);
+      assert.strictEqual(personalChatCandidate(state), "unconfirmed-route");
+    },
+  );
+
+  it("rejects another network using the selected control server in either list", () => {
+    const alias = { tailnet: "test-alias", controlUrl: network.controlUrl };
+    const state = both(shared);
+    const freshCollision = {
+      ...state,
+      networks: {
+        ...state.networks,
+        value: [
+          ...state.networks.value,
+          { ...alias, source: "personal", memberships: [], domains: [] },
+        ],
+      },
+    } as const;
+    const liveCollision = {
+      ...state,
+      running: [...state.running, { ...running, ...alias, domains: ["test-alias.lazurio.io"] }],
+    };
+    assert.strictEqual(personalChatCandidate(freshCollision), "unconfirmed-route");
+    assert.strictEqual(personalChatCandidate(liveCollision), "not-running");
+    for (const input of [freshCollision, liveCollision]) {
+      assert.strictEqual(personalChatCandidate({ ...input, target: y.target }), candidate);
+    }
+  });
+
+  it("keeps Y independent across 2 → 1 → 0 → return with the old routes still running", () => {
+    // The second Organization's zone remains in use until restart. Only the
+    // fresh list must account for the remaining membership and personal route.
+    const two = both(shared);
+    const one = both(network);
+    const none = both({ ...network, memberships: [] });
+    const back = both(network);
     for (const state of [two, one, none, back]) {
       assert.strictEqual(
         personalChatCandidate(state),

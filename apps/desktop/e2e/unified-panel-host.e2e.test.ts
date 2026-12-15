@@ -324,8 +324,9 @@ const expectPanel = async (
   transition: PanelStep,
   before: number,
 ) => {
-  // The deferred popup can commit staging while the main frame is still loading.
-  const options = transition === "staged" ? { timeout: 10_000 } : undefined;
+  // Toggle and the deferred popup can both commit before the main frame finishes loading.
+  const options =
+    transition === "toggle" || transition === "staged" ? { timeout: 10_000 } : undefined;
   await expect
     .poll(async () => {
       const sample = await probe.evaluate((observer, step) => observer.inspect(step), transition);

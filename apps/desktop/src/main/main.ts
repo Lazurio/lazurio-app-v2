@@ -1061,6 +1061,7 @@ const program = Effect.fn("main.program")(function* (
         }),
         keystore,
         sessionPath: path.join(Electron.app.getPath("userData"), "auth", "session.sealed"),
+        unrevokedOnRestart: process.argv.includes(SIGN_OUT_UNREVOKED_ARG),
         allowWithoutKeystore: !Electron.app.isPackaged,
         // The address of a sign-in under way, which the network bar may copy (SignInIpc).
         openBrowser: (address: string) => {
@@ -1214,12 +1215,11 @@ const program = Effect.fn("main.program")(function* (
   // The person's sign-out ends whole, the revocation at Lazurio Auth included, before the app
   // starts again without its networks (SignedOutNetworks); a quit in between would cut it off.
   let signingOut = false;
-  // The last sign-out left its token unrevoked at Lazurio Auth (AuthClient.signOutUnrevoked).
-  // From the restart's argument, or from AuthClient's mark of an earlier run.
-  let unrevokedByArgument = process.argv.includes(SIGN_OUT_UNREVOKED_ARG);
-  // What the window says of it: undefined, "retrying" or "expires" (AppStatus.signOutUnrevoked).
+  // An uncertain local sign-out takes precedence over a remote retry.
   const unrevokedNow = Effect.gen(function* () {
-    if (!(yield* auth.signOutUnrevoked) && !unrevokedByArgument) return undefined;
+    const local = yield* auth.signOutLocalProblem;
+    if (Option.isSome(local)) return local.value;
+    if (!(yield* auth.signOutUnrevoked)) return undefined;
     return (yield* auth.signOutRetries) ? ("retrying" as const) : ("expires" as const);
   });
   let signOutUnrevoked = yield* unrevokedNow;
@@ -1576,7 +1576,6 @@ const program = Effect.fn("main.program")(function* (
         otherAccount = Option.getOrUndefined(other);
         if (state === "signedIn") {
           legacyChatSession = (yield* auth.chatAccount).status === "needs-sign-in";
-          unrevokedByArgument = false;
           signOutUnrevoked = undefined;
         }
         account = state;

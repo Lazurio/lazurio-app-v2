@@ -24,15 +24,15 @@ export const skippedSentence = (skipped: ReadonlyArray<string>, words: Text): st
 export const byControlServerSentence = (names: ReadonlyArray<string>, words: Text): string =>
   words.networksByControlServer.replace("{names}", namesOf(names));
 
-// What the person reads of a sign-out the Lazurio account has not ended yet: the app tries again
-// while it still can, otherwise the sign-in expires on its own.
 export const signOutUnfinishedSentence = (
-  variant: "retrying" | "expires" | undefined,
+  variant: AppStatus["signOutUnrevoked"],
   text: Text,
-): string =>
-  variant === "retrying"
-    ? text.networkBarSteps.signOutUnfinishedRetrying
-    : text.networkBarSteps.signOutUnfinishedExpires;
+): string => {
+  const words = text.networkBarSteps;
+  if (variant === "blocked") return words.signOutBlocked;
+  if (variant === "unsaved") return words.signOutUnsaved;
+  return variant === "retrying" ? words.signOutUnfinishedRetrying : words.signOutUnfinishedExpires;
+};
 
 // "What to do" for the networks, the explanation under the strip label's "?": for a read not taken
 // its reason, for networks left out which ones, for a read under way or a list without a network

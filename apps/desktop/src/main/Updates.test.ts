@@ -1645,6 +1645,76 @@ describe("Updates with an injected Mac preparation", () => {
   );
 
   for (const choice of ["install", "installOnQuit"] as const) {
+    it.effect.each(["returned", "interrupted", "releasing"] as const)(
+      choice + " recovers the original handoff (%s) after a replacement was announced",
+      (stage) =>
+        Effect.gen(function* () {
+          const updater = preparedMac();
+          const a = build("0.1.1", "a");
+          const b = stage === "returned" ? build("0.1.2", "b") : Object.freeze({ ...a });
+          const entered = yield* Deferred.make<void>();
+          const release = yield* Deferred.make<void>();
+          const recovered = yield* Deferred.make<Fiber.Fiber<unknown, unknown>>();
+          let recoveries = 0;
+          const pause = Deferred.succeed(entered, undefined).pipe(
+            Effect.andThen(Deferred.await(release)),
+          );
+          const { activity } = yield* fakeActivity;
+          const service = ElectronUpdater.of({
+            ...updater.service,
+            quitForUpdate: (options) =>
+              stage === "interrupted" && updater.claimed.at(-1) === a
+                ? pause
+                : updater.service.quitForUpdate(options),
+          });
+          yield* withUpdates(
+            {
+              updater: { ...updater, service },
+              activity: {
+                ...activity,
+                holdForUpdate: Effect.acquireRelease(activity.holdForUpdate, () =>
+                  stage === "releasing" ? pause : Effect.void,
+                ),
+              },
+              options: {
+                restartHelpers: Effect.gen(function* () {
+                  recoveries++;
+                  yield* Deferred.succeed(recovered, yield* Effect.fiber);
+                }),
+              },
+            },
+            (updates) =>
+              Effect.gen(function* () {
+                yield* updater.publish(a);
+                yield* waitFor(updates, "ready");
+                const owner = yield* Effect.forkChild(updates[choice]);
+                if (stage === "returned") assert.isTrue(yield* Fiber.join(owner));
+                else yield* Deferred.await(entered);
+                if (stage === "interrupted") yield* Fiber.interrupt(owner);
+                assert.strictEqual(updates.current().state.phase, "restarting");
+                yield* updater.publish(b);
+                yield* waitFor(updates, "ready");
+                const early = updates.install;
+                yield* updater.emit("error", new Error("handoff failed"));
+                yield* Deferred.succeed(release, undefined);
+                yield* Fiber.await(owner);
+                yield* Effect.yieldNow;
+                assert.strictEqual(updates.current().notInstalled?.version, a.version);
+                assert.isTrue(Exit.isSuccess(yield* Fiber.await(yield* Deferred.await(recovered))));
+                assert.strictEqual(recoveries, 1);
+                assert.isFalse(yield* early);
+                assert.deepStrictEqual(updates.current().state, {
+                  phase: "ready",
+                  version: b.version,
+                });
+                assert.deepStrictEqual(updater.claimed, [a]);
+                assert.isTrue(yield* updates.install);
+                assert.strictEqual(updater.claimed[1], b);
+              }),
+          );
+        }),
+    );
+
     for (const failure of ["install", "event"] as const) {
       it.effect.each(["0.1.1", "0.1.2"])(
         choice + " preserves a replacement at %s while recording an " + failure + " error",

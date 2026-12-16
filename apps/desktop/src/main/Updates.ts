@@ -403,6 +403,7 @@ export const make = Effect.fn("Updates.make")(function* (options: UpdatesOptions
   const mac = inactive || options.installAtStart ? undefined : updater.macPreparation;
   let attempt: Option.Option<{
     readonly done: Deferred.Deferred<boolean>;
+    readonly handoff?: Extract<UpdateState, { phase: "restarting" }>;
     readonly recovering?: "owner" | "event";
     readonly expected: Preparation | undefined;
   }> = Option.none();
@@ -448,6 +449,8 @@ export const make = Effect.fn("Updates.make")(function* (options: UpdatesOptions
     // The owner settles its own waiters and releases its slot in installWith.
     if (source === "owner") return recover;
     return recover.pipe(
+      // The event can beat the owner's device release, even on interruption.
+      Effect.andThen(Effect.exit(Deferred.await(owner.done))),
       Effect.andThen(
         Effect.sync(() => {
           attempt = Option.none();
@@ -490,7 +493,12 @@ export const make = Effect.fn("Updates.make")(function* (options: UpdatesOptions
         if (!(yield* activity.confirmStopped)) return yield* new DeviceNotStopped();
         const handoff = Effect.gen(function* () {
           yield* updater.install({ isSilent: true, isForceRunAfter: relaunch });
-          yield* setState({ phase: "restarting", version });
+          const restarting = { phase: "restarting", version } as const;
+          // A download can replace the visible status before this handoff reports an error.
+          if (expected && Option.isSome(attempt) && attempt.value.expected === expected) {
+            attempt = Option.some({ ...attempt.value, handoff: restarting });
+          }
+          yield* setState(restarting);
           yield* updater.quitForUpdate({ relaunch });
         });
         if (!expected || !mac) return yield* Effect.as(handoff, true);
@@ -533,14 +541,15 @@ export const make = Effect.fn("Updates.make")(function* (options: UpdatesOptions
   // administrator first; an error then is the install failing, with the helpers already stopped.
   const onError = (error: unknown) =>
     Effect.suspend(() => {
-      const state = latest.state;
-      if (Option.getOrUndefined(attempt)?.recovering) return Effect.void;
+      const owner = Option.getOrUndefined(attempt);
+      if (owner?.recovering) return Effect.void;
+      const state = owner?.handoff ?? latest.state;
       // An updater's error while an update is ready (a look for a newer one) leaves it ready.
       if (state.phase === "ready" || state.phase === "installing") {
         return Effect.logWarning("the updater failed while an update is ready", describe(error));
       }
       if (state.phase !== "restarting") return failed(describe(error));
-      const expected = Option.getOrUndefined(attempt)?.expected;
+      const expected = owner?.expected;
       if (!expected) attempt = Option.none();
       return recoverInstall(
         expected,
@@ -733,8 +742,9 @@ export const make = Effect.fn("Updates.make")(function* (options: UpdatesOptions
   // Read once at the caller's gesture, before dispatch, reachability or transitions.
   const selected = (relaunch: boolean): Effect.Effect<boolean> => {
     if (Option.isSome(attempt)) {
-      const { recovering, done } = attempt.value;
-      if (recovering === "event" || (recovering === "owner" && latest.state.phase === "ready")) {
+      const { recovering, handoff, done } = attempt.value;
+      // A gesture on a replacement must never inherit the previous handoff's result.
+      if (recovering === "event" || ((recovering || handoff) && latest.state.phase === "ready")) {
         return Effect.succeed(false);
       }
       return Deferred.await(done);

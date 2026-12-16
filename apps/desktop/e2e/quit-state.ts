@@ -9,6 +9,7 @@ import * as NodeFS from "node:fs";
 // @effect-diagnostics-next-line nodeBuiltinImport:off - The test resolves the app's data on disk.
 import * as NodePath from "node:path";
 
+import * as Clock from "effect/Clock";
 import type { ElectronApplication } from "playwright-core";
 
 type AppProcess = ReturnType<ElectronApplication["process"]>;
@@ -96,16 +97,69 @@ export const quitStepsMark = (userData: string | undefined): number => {
   return file !== undefined && NodeFS.existsSync(file) ? NodeFS.statSync(file).size : 0;
 };
 
-// The quit's steps the app wrote since the mark, apart from an earlier launch's with the same data.
-// None says only that no step was written: holdQuit may have held the quit before its first step.
-export const quitSteps = (userData: string | undefined, since = 0): string => {
+// A shared profile can contain restarts and other records. Only complete, fixed quit steps belong
+// in a failure. Never include a Playwright message, a path or a raw line from the app.
+const allowed = [
+  /^ends (?:window-all-closed|before-quit)$/u,
+  /^quit (?:ending the unified window's views|window destroy start|window destroy returned)$/u,
+  /^quit before-quit (?:end-program|wait|install)$/u,
+  /^quit (?:program left its run|switches ended|finalizers start|finalizers ended|window-all-closed handled)$/u,
+  /^quit ending (?:Native Chat|the helpers|the app's local scheme|the revocation left over|the tailnets)$/u,
+  /^quit ending the (?:Device service|Device switches|Device panel|permissions' refresh|update's own quit|updates|tailnet status subscription|updates' changes)$/u,
+  /^quit ending the (?:sign-in's changes|network directory|sign-in's IPC|unrevoked sign-out's notice|updates' IPC|Device's IPC|shell bridge|Chat selection listeners)$/u,
+  /^quit ending the (?:last window's end|child processes' watch|before-quit listener|tray or menu bar|window IPC|network setting watch|window subscription|window visibility check)$/u,
+  /^quit lazurio-(?:tailnet|device) (?:shutdown requested|stop wait started|writer ended|reader ended|exit code observed|stop wait completed|stop wait failed)$/u,
+];
+
+const fixedStep = (line: string) => allowed.some((pattern) => pattern.test(line));
+
+// Keep a failed read distinct from a launch with no steps, including when a caller
+// saves the current snapshot before the next launch.
+export const readQuitSteps = (userData: string | undefined, since: number) => {
   const file = restartsFile(userData);
-  const written =
-    file !== undefined && NodeFS.existsSync(file)
-      ? NodeFS.readFileSync(file).subarray(since).toString("utf8")
-      : "";
+  if (file === undefined) return { steps: [] };
+  try {
+    const bytes = NodeFS.readFileSync(file);
+    const lines = bytes.subarray(since).toString("utf8").split("\n");
+    const complete = lines.pop() === "";
+    // Discard the first fragment if the previous launch stopped mid-line.
+    if (since > 0 && bytes[since - 1] !== 0x0a) lines.shift();
+    const lastWrite =
+      complete && fixedStep(lines.at(-1) ?? "") ? { file, size: bytes.length } : undefined;
+    return { steps: lines.filter(fixedStep), lastWrite };
+  } catch (error) {
+    // The first step creates the file. Other errors must not expose the profile path.
+    if (since === 0 && error instanceof Error && "code" in error && error.code === "ENOENT") {
+      return { steps: [] };
+    }
+    return undefined;
+  }
+};
+
+// The file is append-only. A missing modification time or a later write invalidates
+// the estimate alone. The fixed steps still describe the original snapshot.
+export const quitSteps = (
+  userData: string | undefined,
+  since = 0,
+  closeStarted?: number,
+): string => {
+  const trace = readQuitSteps(userData, since);
+  let timing = closeStarted === undefined ? "" : "last step timing unavailable\n";
+  if (trace === undefined) return `(quit steps unavailable)\n${timing}`;
+  if (closeStarted !== undefined && trace.lastWrite !== undefined) {
+    try {
+      const { size, mtimeMs } = NodeFS.statSync(trace.lastWrite.file);
+      const now = Clock.Clock.defaultValue().currentTimeMillisUnsafe();
+      if (size === trace.lastWrite.size && mtimeMs >= closeStarted && mtimeMs <= now) {
+        timing = `last step at +${Math.round(mtimeMs - closeStarted)} ms, age ${Math.round(now - mtimeMs)} ms (file estimate)\n`;
+      }
+    } catch {
+      // Preserve the steps and the original close failure if metadata is unavailable.
+    }
+  }
   const label = since > 0 ? "since this launch" : "of this data";
-  return written === "" ? `(no quit step written ${label})\n` : `(${label})\n${written}`;
+  const steps = trace.steps.join("\n");
+  return (steps === "" ? `(no quit step written ${label})\n` : `(${label})\n${steps}\n`) + timing;
 };
 
 // stdout can contain a sign-in URL. Keep only the fixed signal of a second, held quit.
@@ -120,11 +174,14 @@ export const quitReport = (
   output: ReadonlyArray<string>,
   since = 0,
   { tree } = snapshot(child),
+  closeStarted?: number,
+  trace?: string,
 ): string =>
   [
-    `app process ${child?.pid}: exitCode ${child?.exitCode}, signal ${child?.signalCode}`,
-    `its processes:\n${tree}`,
-    `quit steps:\n${quitSteps(userData, since)}${quitOutput(output)}`,
+    ...(trace ? [trace] : []),
+    `app process${trace === undefined ? ` ${child?.pid}` : ""}: exitCode ${child?.exitCode}, signal ${child?.signalCode}`,
+    `its processes:\n${trace === undefined ? tree : tree.replace(/^\d+ \d+ /gmu, "")}`,
+    `quit steps:\n${quitSteps(userData, since, closeStarted)}${quitOutput(output)}`,
   ].join("\n");
 
 interface QuitDetails {
@@ -133,15 +190,31 @@ interface QuitDetails {
   readonly output: ReadonlyArray<string>;
   // The steps file's end before this launch, when its data had a launch before.
   readonly since?: number;
+  // Native Chat only. Freeze the event observations before inspecting or stopping processes.
+  readonly closeTrace?: (result: "pending" | "rejected") => string;
   readonly onReported?: () => void;
 }
 
 // Take one snapshot before stopping the app. Once the parent exits its helpers can be reparented.
-export const reportAndStop = (message: string, options: QuitDetails): void => {
+export const reportAndStop = (
+  message: string,
+  options: QuitDetails,
+  closeStarted?: number,
+  result: "pending" | "rejected" = "pending",
+): void => {
+  let trace: string | undefined;
+  try {
+    trace = options.closeTrace?.(result);
+  } catch {
+    // Diagnostic failure must not prevent reporting or cleanup.
+    trace = "close trace unavailable";
+  }
   const { child, userData, output, since } = options;
   const family = snapshot(child);
   try {
-    process.stderr.write(`${message}\n${quitReport(child, userData, output, since, family)}`);
+    process.stderr.write(
+      `${message}\n${quitReport(child, userData, output, since, family, closeStarted, trace)}`,
+    );
     options.onReported?.();
   } finally {
     if (child?.exitCode === null && child.signalCode === null) {
@@ -161,12 +234,20 @@ export const reportAndStop = (message: string, options: QuitDetails): void => {
 // Report both a rejected close and a deadline before teardown. Playwright errors can include URLs.
 export const closeOrTell = async (
   app: Pick<ElectronApplication, "close">,
-  options: QuitDetails & { readonly name: string; readonly within?: number },
+  options: QuitDetails & {
+    readonly name: string;
+    readonly within?: number;
+    readonly timeLastStep?: boolean;
+  },
 ): Promise<void> => {
   const within = options.within ?? 45_000;
   let timer: ReturnType<typeof setTimeout> | undefined;
   // The timer ends with the race, also when the close fails.
   let reason: string;
+  let result: "pending" | "rejected" = "pending";
+  const closeStarted = options.timeLastStep
+    ? Clock.Clock.defaultValue().currentTimeMillisUnsafe()
+    : undefined;
   try {
     const closed = await Promise.race([
       app.close().then(() => true),
@@ -178,11 +259,12 @@ export const closeOrTell = async (
     if (closed) return;
     reason = `did not end within ${within} ms`;
   } catch {
+    result = "rejected";
     reason = "failed";
   } finally {
     clearTimeout(timer);
   }
   const message = `${options.name}: app.close() ${reason}`;
-  reportAndStop(message, options);
+  reportAndStop(message, options, closeStarted, result);
   throw new Error(message);
 };

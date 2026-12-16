@@ -205,7 +205,7 @@ let step = "";
 
 // Each close is bounded well inside the test's 60 s, which takes about 7 s in CI: a close that
 // does not end prints where the quit stopped, ends the app's process and fails (#26).
-const close = () =>
+const close = (timeLastStep = false) =>
   closeOrTell(app, {
     name: `sign-out-unanswered (${step})`,
     child,
@@ -213,6 +213,7 @@ const close = () =>
     output,
     within: 20_000,
     since: stepsMark,
+    timeLastStep,
   });
 
 afterEach((context) => {
@@ -239,7 +240,7 @@ describe("Lazurio App GEN4's sign-out while Lazurio Auth does not answer", () =>
     step = "signing in through the browser";
     await signInThroughBrowser();
     step = "quitting after the sign-in";
-    await close();
+    await close(true);
     // Use complete lines. The first close exercises the window and directory with Chat off.
     const ended = quitSteps(userData, stepsMark).split("\n");
     if (ended.includes("ends window-all-closed")) {

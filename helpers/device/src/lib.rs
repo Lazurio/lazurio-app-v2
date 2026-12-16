@@ -2,7 +2,7 @@
 //! protocol of `proto/lazurio/app/helper/v1` with it over standard input and output, and the
 //! Device's work of `proto/lazurio/app/device/v1` (ADR 0006): the attach channel of each
 //! Environment (`channel`, contract v3 with Lazurio Auth's hand-over), the guard against the
-//! earlier utility Lazurio Agent Desktop (`guard`), the lock of one agent (`lock`) and the history
+//! legacy pairing records (`guard`), the lock of one agent (`lock`) and the history
 //! without content (`history`). Each session passes MCP to the engine that operates the computer's
 //! applications (`Lazurio/agent-desktop`, `engine`), through the tap that holds the lock around
 //! every tool call (`tap`); without the engine, the channel serves no tools (`mcp_stub`). Packaging

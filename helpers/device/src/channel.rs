@@ -2,7 +2,7 @@
 //!
 //! A [`Supervisor`] runs on its own thread from `StartChannel` until its one session ends,
 //! `StopChannel`, `Shutdown` or a refusal. It owns the request's secrets, which wipe themselves
-//! when it ends. First the [`Guard`] checks that the utility Lazurio Agent Desktop is not paired.
+//! when it ends. First the [`Guard`] checks that no legacy pairing remains.
 //! Then the session: connect with the hand-over ([`wire::connect`]), which is dropped right after
 //! that attempt, wait for `ready` of contract v3, then serve MCP one message per text frame:
 //! through the [`tap`] with the session's own engine ([`engine`]), or with [`mcp_stub`] when the
@@ -151,7 +151,7 @@ pub struct Channel {
     pub request: StartRequest,
     /// The earlier hand-overs of this Environment.
     pub attempts: SharedAttempts,
-    /// The guard against the utility Lazurio Agent Desktop, shared by every channel.
+    /// The guard against legacy pairing records, shared by every channel.
     pub guard: Arc<Guard>,
     pub connector: Arc<Connector>,
     pub timing: Timing,

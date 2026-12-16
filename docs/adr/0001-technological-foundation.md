@@ -6,6 +6,8 @@
 - **Decided:** 2026-11-14 by Matěj Suchánek
 - **Related:** decisions 0240, 0241 and 0248 of the [Lazurio decision register](https://github.com/Lazurio/LazurioPlatform/blob/main/docs/decision-register.md)
 
+> **2026-12-16 amendment.** References below to a separate desktop client are historical. Agent Desktop is a feature of Lazurio App. The [engine](https://github.com/Lazurio/agent-desktop) remains a dependency. See [ADR 0006](0006-agent-desktop.md).
+
 ## Context
 
 Lazurio App GEN4 is a native app on Electron that shows the web Lazurio and carries a built-in tailnet node and the Device's capabilities (decision 0248). Lazurio App GEN5 will replace it as an update. GEN5 is built in the fork [Lazurio/t3code](https://github.com/Lazurio/t3code), whose Lazurio layer is already written with Effect, Effect Schema, pnpm, Node and Vite+. The aim is that nothing written here ever has to migrate to another language, runtime or toolchain on its way to GEN5.

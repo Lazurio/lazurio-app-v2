@@ -1,8 +1,7 @@
-//! The guard against the earlier utility Lazurio Agent Desktop (pilot.7): while it is paired on the
-//! computer, the helper opens no channel, so two programs never serve the agents of an Environment
-//! at once.
+//! Old pairing records block the Agent Desktop channel in Lazurio App. This prevents a second
+//! process from serving an Environment's agents on the same computer.
 //!
-//! The utility keeps one entry per paired Environment in the system's keystore: service
+//! Earlier installations stored one entry per paired Environment in the system's keystore: service
 //! `io.lazurio.agent-desktop`, account `env:<id>` (crate `keyring` 3.6.3). The check only asks
 //! whether such an entry exists. It never reads an entry's secret, and never changes, deletes or
 //! takes over an entry.
@@ -12,8 +11,7 @@
 //! - Windows: a generic entry of the Credential Manager whose target is
 //!   `env:<id>.io.lazurio.agent-desktop`. `cmdkey /list` names the targets and never a secret; its
 //!   labels are translated, the targets are not.
-//! - Linux: the utility keeps no entry in a system keystore there, and Linux is no platform of the
-//!   pilot, so the check answers that it is not paired.
+//! - Linux has no legacy entries in the system keystore.
 //!
 //! The check fails closed: when it cannot tell (an error, a locked keychain, no answer within 5 s),
 //! no channel opens, as when an entry is found. While a channel is open, one check that cannot
@@ -24,9 +22,9 @@
 //! and the search then waits for the person. While such a search still waits, no new one starts, so
 //! prompts never pile up, and every check fails at once. It runs before each channel opens and,
 //! while a channel is open, every 10 s counted from the start of the one before ([`Guard`]), so a
-//! utility paired while a channel is open works alongside it for at most 15 s ([`WINDOW`]), the
+//! new legacy pairing can coexist with a channel for at most 15 s ([`WINDOW`]), the
 //! time of the check that finds it included, or 25 s when the first check after it fails
-//! ([`RETRY_WINDOW`]). When it finds the utility, the agent is stopped the
+//! ([`RETRY_WINDOW`]). When it finds a legacy pairing, the agent is stopped the
 //! way Stop stops it (its engine's process tree ends, and the computer is free only after that),
 //! and every channel closes with the reason the main process shows.
 
@@ -39,14 +37,14 @@ use crate::channel::LockReport;
 use crate::history::{self, History};
 use crate::lock::SharedLock;
 
-/// The service of the utility's entries in the system's keystore.
+/// The service of legacy entries in the system's keystore.
 pub const SERVICE: &str = "io.lazurio.agent-desktop";
 
-/// The end of the target of the utility's entries in Windows' Credential Manager:
+/// The end of the target of legacy entries in Windows' Credential Manager:
 /// `env:<id>.io.lazurio.agent-desktop` (`{user}.{service}`, crate `keyring`).
 pub const WINDOWS_TARGET_SUFFIX: &str = ".io.lazurio.agent-desktop";
 
-/// The longest a utility paired while a channel is open works alongside it: from the start of the
+/// The longest a new legacy pairing can coexist with a channel: from the start of the
 /// last check that could not see it yet to the answer of the next one, which closes the channels
 /// at once, whether that answer is `Paired` or `Failed` after [`CHECK_TIMEOUT`].
 pub const WINDOW: Duration = Duration::from_secs(15);
@@ -54,7 +52,7 @@ pub const WINDOW: Duration = Duration::from_secs(15);
 /// How long any check may take before it counts as failed.
 pub const CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// The longest a utility paired while a channel is open works alongside it when the first check
+/// The longest a new legacy pairing can coexist with a channel when the first check
 /// after its pairing fails: that check's limit, then the wait for its search to end and the second
 /// check, each at most [`CHECK_TIMEOUT`].
 pub const RETRY_WINDOW: Duration = WINDOW.saturating_add(CHECK_TIMEOUT.saturating_mul(2));
@@ -71,7 +69,7 @@ const _: () = assert!(!CHECK_EVERY.is_zero());
 /// How long `cmdkey /list` may take.
 pub const CMDKEY_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// The refusal while the utility is paired on the computer.
+/// The refusal while a legacy pairing remains on the computer.
 pub const PAIRED: &str = "agent_desktop_paired";
 
 /// The refusal when the check could not tell.
@@ -80,9 +78,9 @@ pub const CHECK_FAILED: &str = "agent_desktop_check_failed";
 /// What the check found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pairing {
-    /// No entry of the utility.
+    /// No legacy entry.
     Absent,
-    /// At least one entry of the utility.
+    /// At least one legacy entry.
     Paired,
     /// The check could not tell.
     Failed,
@@ -100,7 +98,7 @@ impl Pairing {
     }
 }
 
-/// Whether the utility is paired on this computer. Tests use a fake (`testkit::FakeUtility`).
+/// Whether a legacy pairing remains on this computer. Tests use a fake (`testkit::FakeUtility`).
 pub trait UtilityCheck: Send + Sync {
     fn check(&self) -> Pairing;
 }
@@ -115,11 +113,11 @@ impl UtilityCheck for SystemCheck {
     }
 }
 
-/// macOS: the utility's generic passwords in the user's keychain search list.
+/// macOS: legacy generic passwords in the user's keychain search list.
 ///
-/// The utility (pilot.7, `Lazurio/lazurio-agent-desktop` at `v0.1.0-pilot.7`, `crates/core`) keeps
-/// them with `keyring` 3.6.3 and its feature `apple-native`: `keyring::Entry::new(service,
-/// account)` without a target, which `keyring`'s `macos.rs` writes with
+/// Earlier installations created these entries with `keyring` 3.6.3 and its feature
+/// `apple-native`: `keyring::Entry::new(service, account)` without a target, which
+/// `keyring`'s `macos.rs` writes with
 /// `SecKeychainAddGenericPassword` (`SecKeychain::set_generic_password`) into the keychain of the
 /// user's domain, the login keychain. Such an item is a legacy keychain item with the default
 /// access list and no access control (no user presence).
@@ -152,7 +150,7 @@ static KEYCHAIN_UI_OFF: Mutex<()> = Mutex::new(());
 /// - `kSecUseAuthenticationUIFail`, which would fail an item that needs authentication, is not
 ///   offered by `security-framework` 3.7.0 (only `kSecUseAuthenticationUISkip`), and the crate
 ///   allows no unsafe code to set it; the user interface switch covers the legacy keychains that
-///   hold the utility's items.
+///   hold these items.
 ///
 /// Only `errSecItemNotFound` is `Absent`; every other error is `Failed`.
 #[cfg(target_os = "macos")]
@@ -217,14 +215,13 @@ fn system_check() -> Pairing {
     }
 }
 
-/// Linux and any other system: the utility keeps no entry in a system keystore there (only a file
-/// for development), and Linux is no platform of the pilot, so it never counts as paired.
+/// Other systems have no legacy entries in the system keystore.
 #[cfg(not(any(target_os = "macos", windows)))]
 fn system_check() -> Pairing {
     Pairing::Absent
 }
 
-/// Whether the output of `cmdkey /list` names a target of the utility. The output is in the
+/// Whether the output of `cmdkey /list` names a legacy target. The output is in the
 /// console's code page and its labels are translated ("Target:", "Cíl:"), so only the target's
 /// ASCII end is looked for, in the bytes, ignoring ASCII case.
 #[cfg(any(windows, test))]
@@ -305,7 +302,7 @@ pub trait Watched: Send + Sync {
 
 /// Runs the check before each channel opens and, while a channel is open, every [`CHECK_EVERY`]
 /// from the start of the check before, on one thread for all channels; closes every channel and
-/// stops the agent when it finds the utility or cannot tell.
+/// stops the agent when it finds a legacy pairing or cannot tell.
 pub struct Guard {
     shared: Arc<Shared>,
 }
@@ -357,7 +354,7 @@ impl Shared {
 }
 
 impl Guard {
-    /// A guard that asks `check` every `every` while a channel is open. When it finds the utility,
+    /// A guard that asks `check` every `every` while a channel is open. When it finds a legacy pairing,
     /// it stops the holder of `lock` and records that in `history`; who holds the computer then
     /// goes to `lock_report` with request id 0.
     #[must_use]
@@ -551,7 +548,7 @@ fn trip(shared: &Shared, reason: &'static str) {
 mod tests {
     use super::*;
 
-    /// `cmdkey /list` on an English Windows with two entries of the utility among others.
+    /// `cmdkey /list` on an English Windows with two legacy entries among others.
     const CMDKEY_ENGLISH: &[u8] = b"\r\nCurrently stored credentials:\r\n\r\n    Target: \
         MicrosoftAccount:target=SSO_POP_Device\r\n    Type: Generic \r\n    User: \
         02abcdefghijklmn\r\n    Saved for this logon only\r\n    \r\n    Target: \
@@ -567,7 +564,7 @@ mod tests {
         Typ: Obecn\x82 \r\n    U\xa7ivatel: env:alex-work\r\n    Trvalost m\xa1stn\xa1ho \
         po\x9f\xa1ta\x9fe\r\n    \r\n";
 
-    /// Czech, with only entries of other programs, one of them close to the utility's.
+    /// Czech, with only entries of other programs, one of them close to the legacy format.
     const CMDKEY_CZECH_OTHERS: &[u8] = b"\r\nAktu\xa0ln\xa1 ulo\xa7en\x82 p\xfdihla\xe7ovac\xa1 \
         \xa3daje:\r\n\r\n    C\xa1l: LegacyGeneric:target=git:https://github.com\r\n    Typ: \
         Obecn\x82 \r\n    C\xa1l: LegacyGeneric:target=io.lazurio.agent-desktop-updater\r\n    \
@@ -697,7 +694,7 @@ mod tests {
     /// The keychain check on a real Mac, run by hand:
     /// `cargo test --locked -- --ignored --nocapture guard::tests::the_keychain_check_on_this_mac`.
     ///
-    /// It writes entries of its own service, never the utility's, the way the utility does
+    /// It writes entries of its own service using the original API
     /// (`SecKeychainAddGenericPassword`), and removes them and its keychain again, also when it
     /// fails. Each step is named on standard error with the time since the start before it runs,
     /// and runs on a thread of its own: a step that does not answer within 10 s, for example
@@ -839,7 +836,7 @@ mod tests {
             )
         };
 
-        // (a) An entry in the login keychain, where the utility's go.
+        // (a) An entry in the login keychain, where the legacy entries were stored.
         let login = SecKeychain::default_for_domain(SecPreferencesDomain::User)
             .expect("the login keychain");
         let (into, owner) = (login.clone(), service.clone());

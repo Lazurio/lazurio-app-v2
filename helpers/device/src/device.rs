@@ -1057,12 +1057,12 @@ mod tests {
     fn stop_agent_keeps_the_computer_until_the_old_engine_has_ended() {
         use crate::lock::{Busy, Holder};
         use crate::testkit::{
-            EngineEvent, FakeEngines, Order, PATIENCE, quick_timing, scripted_sessions, spawning,
+            EngineEvent, FakeEngines, Order, PATIENCE, quick_timing, spawning, stop_sessions,
         };
         use serde_json::json;
 
         let _forks = spawning();
-        let (environment, mut orders) = scripted_sessions(2);
+        let (environment, mut orders) = stop_sessions();
         let (a, b) = (orders.remove(0), orders.remove(0));
         let send = |orders: &std::sync::mpsc::Sender<Order>, message| {
             orders
@@ -1149,7 +1149,7 @@ mod tests {
         );
         send(&b, json!({"jsonrpc": "2.0", "id": "p2", "method": "ping"}));
         loop {
-            match engines.next() {
+            match engines.next_before_ping(&environment) {
                 EngineEvent::Got {
                     engine: 2, method, ..
                 } if method == "ping" => break,
@@ -1222,13 +1222,7 @@ mod tests {
         );
         send(&b, call(3, "desktop_click"));
         // A's session closed after its Stop; B's goes on.
-        let answer = loop {
-            if let crate::testkit::Event::Text(message) = environment.next()
-                && message.get("id") == Some(&json!(3))
-            {
-                break message;
-            }
-        };
+        let answer = environment.answer(&json!(3)).0;
         assert_eq!(text(&answer), "desktop_click");
         assert!(device.shutdown(Instant::now() + PATIENCE));
     }

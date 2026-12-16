@@ -106,6 +106,7 @@ const connect = Effect.fn("Helpers.connect")(function* (binary: HelperBinary, qu
   const mark = (
     phase:
       | "shutdown requested"
+      | "stop wait started"
       | "writer ended"
       | "reader ended"
       | "exit code observed"
@@ -228,9 +229,18 @@ const connect = Effect.fn("Helpers.connect")(function* (binary: HelperBinary, qu
       quitStep === undefined
         ? child.exitCode
         : child.exitCode.pipe(Effect.tap(() => Effect.sync(() => mark("exit code observed"))));
+    const wait = Effect.all([exitCode, Fiber.await(reader)]).pipe(Effect.timeout(STOP_WITHIN));
     const inTime = yield* send(nextRequestId, { case: "shutdown", value: {} }).pipe(
       Effect.andThen(Queue.end(outbox)),
-      Effect.andThen(Effect.all([exitCode, Fiber.await(reader)]).pipe(Effect.timeout(STOP_WITHIN))),
+      // Ending the queue does not mean the writer or the helper received Shutdown.
+      Effect.andThen(
+        quitStep === undefined
+          ? wait
+          : Effect.suspend(() => {
+              mark("stop wait started");
+              return wait;
+            }),
+      ),
       Effect.as(true),
       Effect.orElseSucceed(() => false),
     );

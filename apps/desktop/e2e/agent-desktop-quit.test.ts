@@ -148,3 +148,28 @@ it("tracks the oldest writer past a middle exit and resumes only at a fresh boun
     removeUserData(profile);
   }
 });
+
+it("keeps unavailable steps distinct from an empty trace across launches", () => {
+  const profile = temporaryUserData();
+  try {
+    const file = NodePath.join(profile, "e2e-restarts");
+    NodeFS.writeFileSync(file, "");
+    const start = agentDesktopStarts(profile);
+    const first = start();
+    first.child = { exitCode: 0, signalCode: null };
+    assert.isTrue(first.snapshot().endsWith("steps=none"));
+    // The launch mark succeeded, but the file is unreadable at reporting time.
+    NodeFS.unlinkSync(file);
+    NodeFS.mkdirSync(file);
+    const failure = first.failure(new Error("private-fixture")).message;
+    assert.isFalse(failure.includes(profile) || failure.includes("private-fixture"));
+    assert.isTrue(failure.endsWith("steps=unavailable"));
+    const next = start(first);
+    NodeFS.rmdirSync(file);
+    assert.isTrue(
+      next.snapshot().endsWith("previous=1 exit=code 0 lock=unobserved steps=unavailable"),
+    );
+  } finally {
+    removeUserData(profile);
+  }
+});

@@ -112,6 +112,16 @@ export const acceptsBetaUpdateConfig = (
   );
 };
 
+export type BetaUpdateHost = typeof Host.Type;
+
+export const acceptsBetaManifestUrl = (
+  { url, channel }: BetaUpdateHost["source"],
+  address: string,
+) => {
+  // GenericProvider may append Date.now().toString(32) to the manifest only.
+  return address.replace(/\?noCache=[1-9a-v][0-9a-v]{0,10}$/u, "") === `${url}${channel}-mac.yml`;
+};
+
 // The approved source and target architecture come from the host, independently of
 // the offer. Compare the updater's actual ResolvedUpdateFileInfo before download.
 // This cannot establish entitlement, redirect history, file contents or signature.
@@ -132,8 +142,7 @@ export const acceptsBetaUpdate = (
   const { url, channel } = source;
   if (
     !validHost(decoded.value.host) ||
-    // GenericProvider may append Date.now().toString(32) to the manifest only.
-    manifest.url.replace(/\?noCache=[1-9a-v][0-9a-v]{0,10}$/u, "") !== `${url}${channel}-mac.yml` ||
+    !acceptsBetaManifestUrl(source, manifest.url) ||
     channelOfVersion(version) !== channel ||
     !runsAtLeast(version, running) ||
     runsAtLeast(running, version) ||

@@ -175,10 +175,12 @@ export const quitReport = (
   since = 0,
   { tree } = snapshot(child),
   closeStarted?: number,
+  trace?: string,
 ): string =>
   [
-    `app process ${child?.pid}: exitCode ${child?.exitCode}, signal ${child?.signalCode}`,
-    `its processes:\n${tree}`,
+    ...(trace ? [trace] : []),
+    `app process${trace === undefined ? ` ${child?.pid}` : ""}: exitCode ${child?.exitCode}, signal ${child?.signalCode}`,
+    `its processes:\n${trace === undefined ? tree : tree.replace(/^\d+ \d+ /gmu, "")}`,
     `quit steps:\n${quitSteps(userData, since, closeStarted)}${quitOutput(output)}`,
   ].join("\n");
 
@@ -188,6 +190,8 @@ interface QuitDetails {
   readonly output: ReadonlyArray<string>;
   // The steps file's end before this launch, when its data had a launch before.
   readonly since?: number;
+  // Native Chat only. Freeze the event observations before inspecting or stopping processes.
+  readonly closeTrace?: (result: "pending" | "rejected") => string;
   readonly onReported?: () => void;
 }
 
@@ -196,12 +200,20 @@ export const reportAndStop = (
   message: string,
   options: QuitDetails,
   closeStarted?: number,
+  result: "pending" | "rejected" = "pending",
 ): void => {
+  let trace: string | undefined;
+  try {
+    trace = options.closeTrace?.(result);
+  } catch {
+    // Diagnostic failure must not prevent reporting or cleanup.
+    trace = "close trace unavailable";
+  }
   const { child, userData, output, since } = options;
   const family = snapshot(child);
   try {
     process.stderr.write(
-      `${message}\n${quitReport(child, userData, output, since, family, closeStarted)}`,
+      `${message}\n${quitReport(child, userData, output, since, family, closeStarted, trace)}`,
     );
     options.onReported?.();
   } finally {
@@ -232,6 +244,7 @@ export const closeOrTell = async (
   let timer: ReturnType<typeof setTimeout> | undefined;
   // The timer ends with the race, also when the close fails.
   let reason: string;
+  let result: "pending" | "rejected" = "pending";
   const closeStarted = options.timeLastStep
     ? Clock.Clock.defaultValue().currentTimeMillisUnsafe()
     : undefined;
@@ -246,11 +259,12 @@ export const closeOrTell = async (
     if (closed) return;
     reason = `did not end within ${within} ms`;
   } catch {
+    result = "rejected";
     reason = "failed";
   } finally {
     clearTimeout(timer);
   }
   const message = `${options.name}: app.close() ${reason}`;
-  reportAndStop(message, options, closeStarted);
+  reportAndStop(message, options, closeStarted, result);
   throw new Error(message);
 };

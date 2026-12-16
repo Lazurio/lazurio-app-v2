@@ -1,3 +1,4 @@
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -25,6 +26,22 @@ export const keepsRunningInTray = (platform: string): boolean => platform !== "d
 export const beforeQuitStep = (
   decision: "install" | "wait" | "quit",
 ): "install" | "wait" | "end-program" => (decision === "quit" ? "end-program" : decision);
+
+// Race only the quit signal against the window. Closing a still-loading window can reject
+// its load, and must never interrupt the captured wait for work or the handoff.
+export const runUntilQuit = <E, R>(
+  opening: Effect.Effect<unknown, E, R>,
+  quit: Deferred.Deferred<Effect.Effect<void>>,
+  prepared: boolean,
+) => {
+  const running = Effect.andThen(opening, Effect.never);
+  const signal = Deferred.await(quit);
+  // Register before opening can synchronously trigger a prepared quit. Other callers
+  // keep their original window-first order.
+  return Effect.flatten(
+    prepared ? Effect.raceFirst(signal, running) : Effect.raceFirst(running, signal),
+  );
+};
 
 // A quit (a second start with --quit, Cmd+Q) before the program's own before-quit is registered,
 // or after it was released while the app ends, would end Electron without stopping the helpers. It

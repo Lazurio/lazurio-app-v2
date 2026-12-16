@@ -7,6 +7,7 @@ import * as NodePath from "node:path";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@lazurio/app-shared/HostProcess";
+import * as Cause from "effect/Cause";
 import * as Config from "effect/Config";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -772,12 +773,16 @@ const program = Effect.fn("main.program")(function* (
   // the last app.quit() of the program (main's ensuring) passes, and a start that fails quits too.
   let ownQuitReady = false;
   let quitWasHeld = false;
+  let onHeldQuit: (() => void) | undefined;
   yield* Effect.acquireRelease(
     Effect.sync(() => {
       const holdQuit = (event: Electron.Event) => {
         if (Lifecycle.startQuitStep(ownQuitReady) === "pass") return;
         event.preventDefault();
-        if (!quitWasHeld) hooks.quitHeld();
+        if (!quitWasHeld) {
+          onHeldQuit?.();
+          hooks.quitHeld();
+        }
         quitWasHeld = true;
       };
       Electron.app.on("before-quit", holdQuit);
@@ -1389,7 +1394,9 @@ const program = Effect.fn("main.program")(function* (
       signal.addEventListener("abort", () => request.abort());
       request.end();
     }).pipe(Effect.timeout("30 seconds"));
-  const updates = yield* Updates.make({
+  const isQuitting = () => quitting || quitWasHeld;
+  const updates: Updates.Updates = yield* Updates.make({
+    isQuitting,
     appVersion: Electron.app.getVersion(),
     packaged: Electron.app.isPackaged,
     unsupported: updateBoundary.unsupported,
@@ -1410,6 +1417,8 @@ const program = Effect.fn("main.program")(function* (
     // The tailnet nodes hang on their helper's connection, so a failed install brings everything
     // back by starting the app again, unless the person is quitting it.
     restartHelpers: Effect.sync(() => {
+      // During a prepared quit the run loop owns cleanup and the final quit.
+      if (holdForQuit && isQuitting()) return;
       if (!quitting) Electron.app.relaunch();
       Electron.app.exit(0);
     }),
@@ -1421,6 +1430,28 @@ const program = Effect.fn("main.program")(function* (
     Effect.provide(ElectronUpdater.layer),
     Effect.provideService(DeviceActivity, deviceActivity),
   );
+  const holdForQuit = platform === "darwin" ? updates.holdForQuit : undefined;
+  const quitRequested = Deferred.makeUnsafe<Effect.Effect<void>>();
+  const endProgram = (how: string) => () => {
+    if (holdForQuit && Deferred.isDoneUnsafe(quitRequested)) return;
+    if (holdForQuit) quitting = true;
+    // Read once before any wait. An earlier quit before Updates existed chose nothing.
+    // Joining an interrupted owner must still let the program clean up.
+    const finish =
+      holdForQuit && !quitWasHeld
+        ? updates.installOnQuit.pipe(
+            Effect.asVoid,
+            Effect.catchCauseIf(Cause.hasInterruptsOnly, () => Effect.void),
+          )
+        : Effect.void;
+    // The app ends from here on, also without a before-quit (the last window gone): no restart.
+    hooks.programEnds(how);
+    restartGate.quit();
+    Deferred.doneUnsafe(quitRequested, Effect.succeed(finish));
+    if (hooks.fixtures && how === "window-all-closed") hooks.quitStep("window-all-closed handled");
+  };
+  // The startup listener can see a quit before the regular listener takes over.
+  if (holdForQuit) onHeldQuit = endProgram("before-quit");
   yield* releasing("the updates");
   // Windows: the ready update installs by itself while nobody uses the app (QuietInstall.ts). One
   // quiet install per version in a run; one that did not apply is remembered by the updater
@@ -1565,6 +1596,7 @@ const program = Effect.fn("main.program")(function* (
   // Check for updates in the menus: installs the ready update as the window's Restart does,
   // otherwise looks for one now and shows the app's status, where Updates says what it found.
   const checkUpdates = () => {
+    if (holdForQuit && isQuitting()) return;
     const ready = AppMenu.readyVersion(updates.current().state);
     if (ready === null) {
       setStatusShown(true);
@@ -1947,14 +1979,6 @@ const program = Effect.fn("main.program")(function* (
   // The app ends only when it quits: Quit in the tray, Cmd+Q on a Mac, a session that ends, or
   // opening the window failing. Closing the window hides it (Lifecycle.closeStep), so the app and
   // Agent Desktop run on.
-  const quitRequested = yield* Deferred.make<void>();
-  const endProgram = (how: string) => () => {
-    // The app ends from here on, also without a before-quit (the last window gone): no restart.
-    hooks.programEnds(how);
-    restartGate.quit();
-    Deferred.doneUnsafe(quitRequested, Effect.void);
-    if (hooks.fixtures && how === "window-all-closed") hooks.quitStep("window-all-closed handled");
-  };
   const endByLastWindow = endProgram("window-all-closed");
   yield* Effect.acquireRelease(
     Effect.sync(() => {
@@ -1989,6 +2013,10 @@ const program = Effect.fn("main.program")(function* (
         // Quit means quit: no restart that waits or comes later starts the app again.
         restartGate.quit();
         event.preventDefault();
+        if (holdForQuit) {
+          endProgram("before-quit")();
+          return;
+        }
         const step = Lifecycle.beforeQuitStep(
           Updates.quitDecision(
             updates.current().state.phase,
@@ -2230,7 +2258,7 @@ const program = Effect.fn("main.program")(function* (
     hooks.notice(text.tray.hiddenNotice),
   );
   const downloadsFolder = Option.getOrUndefined(hooks.downloads);
-  yield* Effect.raceFirst(
+  yield* Lifecycle.runUntilQuit(
     UnifiedWindow.open({
       ...(hooks.fixtures ? { quitStep: hooks.quitStep } : {}),
       preloadPath: path.join(appPath, "dist-electron", "preload.cjs"),
@@ -2290,17 +2318,22 @@ const program = Effect.fn("main.program")(function* (
           openNativeChat();
         }
       },
-    }).pipe(Effect.andThen(Effect.never)),
-    Deferred.await(quitRequested),
+    }),
+    quitRequested,
+    holdForQuit !== undefined,
   );
   // A downloaded update installs when the app ends, or the install a quit started finishes first.
   // The switches stop before anything else ends, with no notice.
   hooks.quitStep("program left its run");
   quitting = true;
   restartGate.quit();
+  // A displaced selection or an interrupted owner may leave helpers running.
+  // Reserve the computer for cleanup only. Never select another update here.
+  if (holdForQuit && helpersScope.state._tag !== "Closed") yield* holdForQuit;
   yield* switches.appEnds;
   hooks.quitStep("switches ended");
-  yield* updates.installOnQuit;
+  if (holdForQuit) yield* Scope.close(helpersScope, Exit.void);
+  else yield* updates.installOnQuit;
   hooks.quitStep("finalizers start");
 });
 

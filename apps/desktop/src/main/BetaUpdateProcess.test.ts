@@ -8,6 +8,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { vi } from "vite-plus/test";
 
@@ -134,20 +135,29 @@ const fixture = Effect.gen(function* () {
       },
     },
   };
+  const openHistory = (fs: FileSystem.FileSystem, quietNotApplied?: string) =>
+    make(
+      {
+        ...options,
+        notInstalledPath: "memory",
+        ...(quietNotApplied === undefined ? {} : { quietNotApplied }),
+      },
+      input,
+    ).pipe(Scope.provide(scope), Effect.provideService(FileSystem.FileSystem, fs));
   const openWith = (read?: Effect.Effect<string>, remove = Effect.void) =>
-    make(read ? { ...options, notInstalledPath: "memory" } : options, input).pipe(
-      Scope.provide(scope),
-      Effect.provideService(
-        FileSystem.FileSystem,
-        FileSystem.makeNoop(read ? { readFileString: () => read, remove: () => remove } : {}),
-      ),
-    );
+    read
+      ? openHistory(FileSystem.makeNoop({ readFileString: () => read, remove: () => remove }))
+      : make(options, input).pipe(
+          Scope.provide(scope),
+          Effect.provideService(FileSystem.FileSystem, FileSystem.makeNoop({})),
+        );
   return {
     mac,
     native,
     scope,
     open: openWith(),
     openWith,
+    openHistory,
     expire: Scope.close(wait, Exit.void),
     started,
     input,
@@ -201,6 +211,114 @@ describe("Mac Beta process", () => {
         assert.isTrue(f.mac.autoInstallOnAppQuit);
         assert.isUndefined(f.mac.channel);
         assert.isFalse(f.watching());
+      }),
+  );
+
+  const newer = running.slice(0, -1) + "2";
+  const record = (version: string, noticed = false) =>
+    JSON.stringify({ version, reason: "failed", noticed });
+
+  it.effect.each(["remove", "write"] as const)(
+    "does not request a history %s when a read returns after Closed",
+    (step) =>
+      Effect.gen(function* () {
+        const f = yield* fixture;
+        const entered = Promise.withResolvers<Scope.Scope>();
+        const resume = Promise.withResolvers<string>();
+        const requests: string[] = [];
+        const fs = FileSystem.makeNoop({
+          readFileString: () =>
+            Effect.gen(function* () {
+              entered.resolve(yield* currentOwner);
+              return yield* Effect.promise(() => resume.promise);
+            }),
+          remove: () => {
+            requests.push("remove");
+            return Effect.void;
+          },
+          writeFileString: () => {
+            requests.push("write");
+            return Effect.void;
+          },
+        });
+        const opening = yield* Effect.forkChild(
+          f.openHistory(fs, step === "write" ? newer : undefined),
+        );
+        const finish = yield* pauseClose(f.scope, yield* Effect.promise(() => entered.promise));
+        resume.resolve(step === "remove" ? record(running) : "{}");
+        const result = yield* Fiber.await(opening);
+        yield* finish;
+        assert.isTrue(Exit.isFailure(result));
+        assert.deepStrictEqual(requests, []);
+      }),
+  );
+
+  it.effect("stops a late failure report without undoing an issued history write", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const entered = Promise.withResolvers<Scope.Scope>();
+      const resume = Promise.withResolvers<void>();
+      const writes: string[] = [];
+      const fs = FileSystem.makeNoop({
+        readFileString: () => Effect.succeed("{}"),
+        writeFileString: (_, data) =>
+          Effect.gen(function* () {
+            writes.push(data);
+            entered.resolve(yield* currentOwner);
+            yield* Effect.promise(() => resume.promise);
+          }),
+      });
+      const opening = yield* Effect.forkChild(f.openHistory(fs, newer));
+      const finish = yield* pauseClose(f.scope, yield* Effect.promise(() => entered.promise));
+      resume.resolve();
+      const result = yield* Fiber.await(opening);
+      yield* finish;
+      assert.deepStrictEqual(writes, [record(newer)]);
+      assert.isTrue(Exit.hasInterrupts(result));
+    }),
+  );
+
+  it.effect.each(["open", "closing", "closed"] as const)(
+    "checks a captured failure notice at execution while the owner is %s",
+    (phase) =>
+      Effect.gen(function* () {
+        const f = yield* fixture;
+        const seen = Promise.withResolvers<Scope.Scope>();
+        const writes: string[] = [];
+        const service = yield* f.openHistory(
+          FileSystem.makeNoop({
+            readFileString: () =>
+              Effect.map(currentOwner, (owner) => {
+                seen.resolve(owner);
+                return record(newer);
+              }),
+            writeFileString: (_, data) => {
+              writes.push(data);
+              return Effect.void;
+            },
+          }),
+        );
+        const mark = service.markNoticed;
+        const notice = service.unnoticed;
+        assert.isTrue(Option.isSome(notice()));
+        const owner = yield* Effect.promise(() => seen.promise);
+        const finish = phase === "open" ? Effect.void : yield* pauseClose(f.scope, owner);
+        if (phase === "closed") yield* finish;
+        const pending = notice();
+        yield* mark;
+        yield* service.markNoticed;
+        if (phase === "closing") yield* finish;
+        assert.strictEqual(Option.isSome(pending), phase === "open");
+        assert.isTrue(Option.isNone(notice()));
+        assert.deepStrictEqual(writes, phase === "open" ? [record(newer, true)] : []);
+        if (phase !== "open") {
+          yield* service.check;
+          assert.isTrue(Option.isNone(yield* Stream.runHead(service.changes)));
+          assert.isFalse(yield* service.install);
+          assert.isFalse(yield* service.installOnQuit);
+          assert.strictEqual(f.mac.checks, 0);
+          assert.strictEqual(f.mac.stops, 0);
+        }
       }),
   );
 

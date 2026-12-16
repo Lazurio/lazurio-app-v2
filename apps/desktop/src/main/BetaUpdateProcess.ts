@@ -1,8 +1,10 @@
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
 
 import { autoUpdater, MacUpdater } from "electron-updater";
 
@@ -167,11 +169,25 @@ export const make = Effect.fn("BetaUpdateProcess.make")(function* (
     // check ownership at its own synchronous point of action.
     const whileOpen = (effect: Effect.Effect<void>) =>
       Effect.suspend(() => (ownerOpen() ? effect : Effect.void));
+    // A history read can return between Closed and interruption. Defer the
+    // request itself so a stale continuation never calls the file service.
+    const history = <A, E>(request: () => Effect.Effect<A, E>) =>
+      Effect.suspend(() => (ownerOpen() ? request() : Effect.interrupt));
     const updates = yield* Updates.make({
       ...options,
       stopHelpers: whileOpen(options.stopHelpers),
       restartHelpers: whileOpen(options.restartHelpers),
     }).pipe(
+      Effect.updateService(FileSystem.FileSystem, (fs) => ({
+        ...fs,
+        readFileString: (...args) => history(() => fs.readFileString(...args)),
+        remove: (...args) => history(() => fs.remove(...args)),
+        // An issued write may finish. Its late result must not announce a failure.
+        writeFileString: (...args) =>
+          history(() => fs.writeFileString(...args)).pipe(
+            Effect.onExit(() => (ownerOpen() ? Effect.void : Effect.interrupt)),
+          ),
+      })),
       Effect.provideService(ElectronUpdater, {
         ...ordinary,
         setAutoDownload: setting("autoDownload"),
@@ -207,7 +223,14 @@ export const make = Effect.fn("BetaUpdateProcess.make")(function* (
     }
     // Quiet installs are a Windows path without a selected preparation. Preserve
     // the live install getters on this object.
-    return Object.assign(updates, { installQuietly: () => Effect.succeed(false) });
+    const { unnoticed } = updates;
+    return Object.assign(updates, {
+      check: whileOpen(updates.check),
+      changes: updates.changes.pipe(Stream.takeWhile(ownerOpen)),
+      unnoticed: () => (ownerOpen() ? unnoticed() : Option.none()),
+      markNoticed: whileOpen(updates.markNoticed),
+      installQuietly: () => Effect.succeed(false),
+    });
   });
   return yield* open.pipe(
     Scope.provide(owner),

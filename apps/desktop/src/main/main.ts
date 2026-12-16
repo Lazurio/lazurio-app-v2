@@ -52,6 +52,7 @@ import * as DeviceIpc from "./DeviceIpc.ts";
 import * as DevicePanel from "./DevicePanel.ts";
 import * as DeviceService from "./DeviceService.ts";
 import * as DeviceSwitches from "./DeviceSwitches.ts";
+import { waitForStartGate } from "./E2eStartGate.ts";
 import * as ElectronUpdater from "./ElectronUpdater.ts";
 import * as EnvironmentFrame from "./EnvironmentFrame.ts";
 import * as EnvironmentShortcut from "./EnvironmentShortcut.ts";
@@ -291,15 +292,11 @@ const testHooks = Effect.gen(function* () {
   const startGate = Option.match(gate, {
     onNone: () => Effect.void,
     onSome: (file) =>
-      Effect.callback<void>((resume) => {
-        process.stdout.write("lazurio-app-e2e start-gated\n");
-        // The watch starts before the check, so a file made in between is not missed.
-        const watcher = NodeFS.watch(gateDirectory, () => {
-          if (NodeFS.existsSync(file)) resume(Effect.void);
-        });
-        if (NodeFS.existsSync(file)) resume(Effect.void);
-        return Effect.sync(() => watcher.close());
-      }),
+      waitForStartGate(
+        (changed) => NodeFS.watch(gateDirectory, changed),
+        () => NodeFS.existsSync(file),
+        (step) => process.stdout.write(`lazurio-app-e2e ${step}\n`),
+      ),
   });
   const quitHeld = () => {
     process.stdout.write("lazurio-app-e2e quit-held\n");

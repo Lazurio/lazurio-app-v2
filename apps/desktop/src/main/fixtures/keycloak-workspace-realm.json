@@ -92,6 +92,74 @@
           }
         }
       ]
+    },
+    {
+      "name": "lazurio-native-chat-pairing",
+      "description": "Pair native Chat",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "true",
+        "display.on.consent.screen": "false"
+      },
+      "protocolMappers": [
+        {
+          "name": "sub",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-sub-mapper",
+          "consentRequired": false,
+          "config": {
+            "introspection.token.claim": "true",
+            "access.token.claim": "true"
+          }
+        },
+        {
+          "name": "audience lazurio-native-chat-pairing",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.custom.audience": "lazurio-native-chat-pairing",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "userinfo.token.claim": "false",
+            "introspection.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "name": "lazurio-environment-directory",
+      "description": "Read the Environment directory",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "true",
+        "display.on.consent.screen": "false"
+      },
+      "protocolMappers": [
+        {
+          "name": "sub",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-sub-mapper",
+          "consentRequired": false,
+          "config": {
+            "introspection.token.claim": "true",
+            "access.token.claim": "true"
+          }
+        },
+        {
+          "name": "audience lazurio-environment-directory",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.custom.audience": "lazurio-environment-directory",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "userinfo.token.claim": "false",
+            "introspection.token.claim": "true"
+          }
+        }
+      ]
     }
   ],
   "clients": [
@@ -116,7 +184,12 @@
         "post.logout.redirect.uris": ""
       },
       "defaultClientScopes": ["basic"],
-      "optionalClientScopes": ["lazurio-device-entry", "lazurio-network-directory"]
+      "optionalClientScopes": [
+        "lazurio-device-entry",
+        "lazurio-network-directory",
+        "lazurio-native-chat-pairing",
+        "lazurio-environment-directory"
+      ]
     }
   ],
   "users": [

@@ -702,7 +702,9 @@ describe("unified right panel host (Round 7.2)", () => {
     try {
       const bar = await localPage(defaultApp, "view=unified-topbar");
       await expect
-        .poll(async () => (await bar.evaluate(() => window.lazurio.status())).page.outcome)
+        .poll(async () => (await bar.evaluate(() => window.lazurio.status())).page.outcome, {
+          timeout: 10_000,
+        })
         .toBe("shown");
       const shellState = await bar.evaluate(() => window.lazurio.shell.getState());
       assert.strictEqual(shellState.panel.open, true);

@@ -6,6 +6,7 @@ import type { AutoUpdater } from "electron";
 import type { AppUpdater } from "electron-updater";
 
 interface UpdateEvents<Event extends string> {
+  prependListener(event: Event, listener: () => void): void;
   on(event: Event, listener: () => void): void;
   off(event: Event, listener: () => void): void;
 }
@@ -29,12 +30,12 @@ export class MacUpdateHandoff extends Context.Service<
 // from this layer must never grant another attempt.
 export const layerForProcess = (
   native: Pick<AutoUpdater, "checkForUpdates"> &
-    UpdateEvents<"update-downloaded" | "update-not-available">,
+    UpdateEvents<"update-downloaded" | "update-not-available" | "error">,
   updater: Pick<
     AppUpdater,
     "autoDownload" | "autoInstallOnAppQuit" | "autoRunAppAfterInstall" | "quitAndInstall"
   > &
-    UpdateEvents<"error">,
+    UpdateEvents<"error" | "update-not-available">,
 ) => {
   let used = false;
   return Layer.sync(MacUpdateHandoff, () => ({
@@ -47,11 +48,19 @@ export const layerForProcess = (
         }
         used = true;
         let waiting = true;
-        const detach = () => {
-          waiting = false;
-          native.off("update-downloaded", confirmed);
+        // Claim confirmation before older listeners can emit a nested failure. Leave the
+        // actual quit to the ordinary listener, after MacUpdater has seen the confirmation.
+        const stopFailures = () => {
+          native.off("error", failed);
           native.off("update-not-available", failed);
           updater.off("error", failed);
+          updater.off("update-not-available", failed);
+        };
+        const detach = () => {
+          waiting = false;
+          stopFailures();
+          native.off("update-downloaded", stopFailures);
+          native.off("update-downloaded", confirmed);
         };
         const failed = () => {
           if (!waiting) return;
@@ -74,10 +83,13 @@ export const layerForProcess = (
           );
         };
         try {
-          // MacUpdater forwards native errors synchronously. End this wait before the
-          // caller starts recording the failure. Only remove our own listeners.
-          updater.on("error", failed);
-          native.on("update-not-available", failed);
+          // Observe each source before existing listeners, including native error forwarding.
+          // A listener prepended later could still run ahead of these guards.
+          native.prependListener("error", failed);
+          native.prependListener("update-not-available", failed);
+          updater.prependListener("error", failed);
+          updater.prependListener("update-not-available", failed);
+          native.prependListener("update-downloaded", stopFailures);
           native.on("update-downloaded", confirmed);
           native.checkForUpdates();
         } catch {

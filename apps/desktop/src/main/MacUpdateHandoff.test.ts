@@ -78,6 +78,55 @@ describe("MacUpdateHandoff", () => {
     }),
   );
 
+  it.effect("rejects confirmations nested in earlier failure listeners on either emitter", () =>
+    Effect.gen(function* () {
+      for (const source of ["native", "updater"] as const) {
+        for (const event of ["error", "update-not-available"] as const) {
+          const f = fixture();
+          // Run before even the library's error forwarding on the native emitter.
+          f[source].prependListener(event, f.confirm);
+          const first = yield* Effect.forkChild(Effect.flip(f.request(false)));
+          yield* f.checked;
+          f[source].emit(event, new Error("synthetic"));
+          assert.strictEqual((yield* Fiber.join(first)).reason, "failed");
+          assert.strictEqual((yield* Effect.flip(f.request(true))).reason, "used");
+          assert.deepStrictEqual(
+            f.calls,
+            event === "error" ? ["check", "observed", "error"] : ["check", "observed"],
+          );
+        }
+      }
+    }),
+  );
+
+  it.effect("keeps a native confirmation that started before a nested failure", () =>
+    Effect.gen(function* () {
+      for (const relaunch of [true, false]) {
+        const f = fixture();
+        f.native.prependListener("update-downloaded", f.fail);
+        f.native.checkForUpdates = () => {
+          f.confirm();
+          f.updater.emit("update-not-available");
+        };
+        yield* f.request(relaunch);
+        assert.deepStrictEqual(f.calls, ["error", "observed", relaunch ? "restart" : "quit"]);
+      }
+    }),
+  );
+
+  it.effect("keeps the original failure when forwarding it synchronously during check", () =>
+    Effect.gen(function* () {
+      const f = fixture();
+      f.updater.on("error", f.confirm);
+      f.native.checkForUpdates = () => {
+        f.fail();
+        f.confirm();
+      };
+      assert.strictEqual((yield* Effect.flip(f.request(true))).reason, "failed");
+      assert.deepStrictEqual(f.calls, ["error", "observed", "observed"]);
+    }),
+  );
+
   it.effect("disarms synchronously before slow failure handling and reports once", () =>
     Effect.gen(function* () {
       const f = fixture();
@@ -102,7 +151,12 @@ describe("MacUpdateHandoff", () => {
       assert.strictEqual((yield* Effect.flip(f.request(false))).reason, "used");
       yield* Deferred.succeed(saved, undefined);
       yield* Fiber.join(first);
-      assert.deepStrictEqual(f.calls, ["check", "error", "save", "observed", "error"]);
+      // Reporting may start before MacUpdater forwards the first error.
+      assert.deepStrictEqual(
+        f.calls.filter((call) => call !== "save"),
+        ["check", "error", "observed", "error"],
+      );
+      assert.strictEqual(f.calls.filter((call) => call === "save").length, 1);
     }),
   );
 

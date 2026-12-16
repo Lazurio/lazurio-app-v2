@@ -37,6 +37,9 @@ import {
   EnvironmentChatTargetSchema,
   exchangeNativeChatV1,
   selectNativeChatBindings,
+  retireNativeChatExchange,
+  runBoundChatOperation,
+  type NativeChatTarget,
   generateDpopKeyPair,
   importDpopKeyPair,
   isGatewayClockSkewErrorCode,
@@ -1230,6 +1233,8 @@ const exchangeFixture = Effect.gen(function* () {
   const { upstream, proxy, options, attempt } = yield* pairingFixture;
   const state = {
     now: FIXED_NOW_MS,
+    reassigned: false,
+    service: false,
     t: installation,
     d: String(selection.environmentId),
     origin: selection.origin,
@@ -1251,6 +1256,8 @@ const exchangeFixture = Effect.gen(function* () {
   upstream.settings.pairingReply = (proof, response) => {
     const base = answerFor(proof);
     base.authorization.origin = state.origin;
+    if (state.reassigned)
+      base.authorization.authorization_duration = "v1:" + digest("new assignment");
     const a = state.personal
       ? {
           ...base.authorization,
@@ -1258,7 +1265,9 @@ const exchangeFixture = Effect.gen(function* () {
           authorization_duration: null,
           authorization_duration_continuity: "unverified_legacy_personal",
         }
-      : base.authorization;
+      : state.service
+        ? { ...base.authorization, grant: "service" }
+        : base.authorization;
     const answer = { ...base, credential: code, authorization: a };
     const { crv, kty, x, y } = attempt.key.publicJwk;
     const fields: Array<string | number | null> = [
@@ -1303,6 +1312,7 @@ const exchangeFixture = Effect.gen(function* () {
       selection: {
         ...selection,
         environmentId: state.d,
+        grant: state.service ? ("service" as const) : selection.grant,
         origin: state.origin,
         organization: state.personal ? null : selection.organization,
       },
@@ -1399,22 +1409,409 @@ const exchangeFixture = Effect.gen(function* () {
       checkRequests(start, count);
     });
   const clock = yield* Clock.Clock;
+  const withClock = Effect.provideService(Clock.Clock, {
+    currentTimeMillisUnsafe: () => state.now,
+    currentTimeMillis: Effect.sync(() => state.now),
+    currentTimeNanosUnsafe: () => clock.currentTimeNanosUnsafe(),
+    currentTimeNanos: clock.currentTimeNanos,
+    monotonicTimeNanosUnsafe: () => clock.monotonicTimeNanosUnsafe(),
+    monotonicTimeNanos: clock.monotonicTimeNanos,
+    sleep: (duration) => clock.sleep(duration),
+  });
   const select = (
     exchanges: readonly Effect.Success<ReturnType<typeof make>>[],
     registered: readonly string[] = [],
-  ) =>
-    selectNativeChatBindings(currentAccount, () => ({ exchanges, registered })).pipe(
-      Effect.provideService(Clock.Clock, {
-        currentTimeMillisUnsafe: () => state.now,
-        currentTimeMillis: Effect.sync(() => state.now),
-        currentTimeNanosUnsafe: () => clock.currentTimeNanosUnsafe(),
-        currentTimeNanos: clock.currentTimeNanos,
-        monotonicTimeNanosUnsafe: () => clock.monotonicTimeNanosUnsafe(),
-        monotonicTimeNanos: clock.monotonicTimeNanos,
-        sleep: (duration) => clock.sleep(duration),
+  ) => selectNativeChatBindings(currentAccount, () => ({ exchanges, registered })).pipe(withClock);
+  return {
+    currentAccount,
+    withClock,
+    upstream,
+    proxy,
+    attempt,
+    state,
+    make,
+    checkRequests,
+    hidden,
+    refuse,
+    select,
+  };
+});
+
+describe("protected native Chat operations", () => {
+  const pair = Effect.gen(function* () {
+    const { state, make, select, currentAccount, withClock } = yield* exchangeFixture;
+    const x = yield* make();
+    state.d = "55555555-5555-4555-8555-555555555555";
+    state.t = "other";
+    state.origin = "https://" + otherHost;
+    const y = yield* make();
+    const [first, second] = yield* select([x, y]);
+    if (!first || !second) throw Error("missing original bindings");
+    state.d = selection.environmentId;
+    state.t = installation;
+    state.origin = selection.origin;
+    const snapshot = { exchanges: [x, y], registered: new Array<string>() };
+    const calls: string[] = [];
+    const run = (
+      target: NativeChatTarget,
+      name: string,
+      wait = Effect.void,
+      current = () => true,
+    ) =>
+      runBoundChatOperation(
+        currentAccount,
+        () => snapshot,
+        target,
+        current,
+        wait,
+        () => {
+          calls.push(name);
+        },
+      ).pipe(withClock);
+    return {
+      X: { receipt: x, binding: first },
+      Y: { receipt: y, binding: second },
+      snapshot,
+      state,
+      make,
+      select,
+      calls,
+      run,
+    };
+  });
+
+  it.live("does not apply an old operation to a replacement with identical IDs", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        for (const change of ["reassign", "same", "rotate"] as const) {
+          const { X, Y, snapshot, state, make, select, calls, run } = yield* pair;
+          const waiting = Promise.withResolvers<void>();
+          const resume = Promise.withResolvers<void>();
+          const original = { ...X };
+          const pending = yield* Effect.forkChild(
+            run(
+              original,
+              "old X",
+              Effect.promise(() => {
+                waiting.resolve();
+                return resume.promise;
+              }),
+            ),
+          );
+          yield* Effect.promise(() => waiting.promise);
+          retireNativeChatExchange(X.receipt);
+          snapshot.exchanges = [Y.receipt];
+          if (change === "rotate")
+            state.previous = {
+              installationId: installation,
+              sessionExpiresAtMs: state.now + 30000,
+            };
+          if (change === "reassign") state.reassigned = true;
+          const receipt = yield* make();
+          snapshot.exchanges = [Y.receipt, X.receipt, receipt];
+          const [binding, kept] = yield* select(snapshot.exchanges);
+          if (!binding) throw Error("missing replacement");
+          assert.isTrue(binding !== X.binding && kept === Y.binding);
+          assert.deepStrictEqual(Redacted.value(binding), Redacted.value(X.binding));
+          assert.strictEqual(
+            Redacted.value(receipt).authorization.authorization_duration ===
+              Redacted.value(X.receipt).authorization.authorization_duration,
+            change !== "reassign",
+          );
+          original.receipt = receipt;
+          original.binding = binding;
+          resume.resolve();
+          yield* Fiber.join(pending);
+          assert.strictEqual(calls.length, 0);
+          const fresh = run({ receipt, binding }, "new X");
+          assert.strictEqual(yield* fresh, "applied");
+          assert.strictEqual(yield* fresh, "skipped");
+          yield* run(Y, "Y");
+          assert.deepStrictEqual(calls, ["new X", "Y"]);
+        }
       }),
-    );
-  return { upstream, proxy, attempt, state, make, checkRequests, hidden, refuse, select };
+    ),
+  );
+
+  it.live(
+    "refuses copies, crossed pairs, service access, missing continuity and withdrawn attempts",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const { X, Y, run, state, make, snapshot, select, calls } = yield* pair;
+          const copy = Redacted.make({ ...Redacted.value(X.receipt) });
+          snapshot.exchanges.unshift(copy);
+          yield* run({ ...X, receipt: copy }, "copy");
+          yield* run(
+            { ...X, binding: Redacted.make({ ...Redacted.value(X.binding) }) },
+            "copied pair",
+          );
+          yield* run({ ...Y, binding: X.binding }, "cross");
+          yield* run(
+            X,
+            "released",
+            Effect.sync(() => retireNativeChatExchange(X.receipt)),
+          );
+          yield* run(X, "reused");
+          state.personal = true;
+          const receipt = yield* make();
+          snapshot.exchanges = [receipt, Y.receipt];
+          const [binding, kept] = yield* select(snapshot.exchanges);
+          if (!binding) throw Error("missing fresh binding");
+          assert.isTrue(
+            kept === Y.binding &&
+              Redacted.value(receipt).authorization.authorization_duration === null,
+          );
+          yield* run({ receipt, binding }, "legacy recovery");
+          state.personal = false;
+          state.service = true;
+          const service = yield* make();
+          snapshot.exchanges = [service, Y.receipt];
+          const [other] = yield* select(snapshot.exchanges);
+          if (!other || other === Y.binding) throw Error("missing service fixture");
+          yield* run({ receipt: service, binding: other }, "service");
+          yield* run(Y, "Y");
+          assert.deepStrictEqual(calls, ["Y"]);
+        }),
+      ),
+  );
+
+  it.live(
+    "uses the complete live snapshot after each wait and checks time and document again",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          for (const change of [
+            "collision",
+            "expired",
+            "document",
+            "account",
+            "wiped",
+            "binding",
+            "attempt",
+          ]) {
+            const { X, Y, run, state, snapshot, calls } = yield* pair;
+            let present = true;
+            yield* run(
+              X,
+              "late",
+              Effect.sync(() => {
+                if (change === "collision") snapshot.registered.push(installation);
+                if (change === "expired") state.now = Redacted.value(X.receipt).validUntilMs;
+                if (change === "document") present = false;
+                if (change === "account")
+                  state.account = Effect.succeed({ ...verified, sessionId: Option.none() });
+                if (change === "binding") Redacted.wipeUnsafe(X.binding);
+                if (change === "wiped") Redacted.wipeUnsafe(X.receipt);
+                if (change === "attempt") state.retiredD = selection.environmentId;
+              }),
+              () => present,
+            );
+            assert.deepStrictEqual(calls, []);
+            if (change !== "account" && change !== "expired") {
+              yield* run(Y, "Y");
+              assert.deepStrictEqual(calls, ["Y"]);
+            }
+          }
+        }),
+      ),
+  );
+
+  it.live("does not consume another document's snapshot when a delayed account read returns", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { X, Y, run, state, calls } = yield* pair;
+        const waiting = Promise.withResolvers<void>();
+        const resume = Promise.withResolvers<ChatAccountSnapshot>();
+        let present = true;
+        const pending = yield* Effect.forkChild(
+          run(
+            X,
+            "late",
+            Effect.sync(() => {
+              state.account = Effect.promise(() => {
+                waiting.resolve();
+                return resume.promise;
+              });
+            }),
+            () => present,
+          ),
+        );
+        yield* Effect.promise(() => waiting.promise);
+        present = false;
+        state.account = Effect.succeed(verified);
+        resume.resolve({ ...verified, sessionId: Option.none() });
+        yield* Fiber.join(pending);
+        yield* run(Y, "Y");
+        assert.deepStrictEqual(calls, ["Y"]);
+      }),
+    ),
+  );
+
+  it.live("a withdrawn X finishing late does not displace a pending Y read", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { X, Y, run, state, calls } = yield* pair;
+        const entered = Promise.withResolvers<void>();
+        const resume = Promise.withResolvers<void>();
+        const pending = yield* Effect.forkChild(
+          run(
+            X,
+            "old X",
+            Effect.promise(() => {
+              entered.resolve();
+              return resume.promise;
+            }),
+          ),
+        );
+        yield* Effect.promise(() => entered.promise);
+        retireNativeChatExchange(X.receipt);
+        const waiting = Promise.withResolvers<void>();
+        const account = Promise.withResolvers<ChatAccountSnapshot>();
+        state.account = Effect.promise(() => {
+          waiting.resolve();
+          return account.promise;
+        });
+        const y = yield* Effect.forkChild(run(Y, "Y"));
+        yield* Effect.promise(() => waiting.promise);
+        state.account = Effect.succeed(verified);
+        resume.resolve();
+        yield* Fiber.join(pending);
+        account.resolve(verified);
+        yield* Fiber.join(y);
+        assert.deepStrictEqual(calls, ["Y"]);
+      }),
+    ),
+  );
+
+  const hold = (
+    fixture: Effect.Success<typeof pair>,
+    target: NativeChatTarget,
+    name: string,
+    phase: "first" | "last",
+  ) =>
+    Effect.gen(function* () {
+      const { state, run } = fixture;
+      const waiting = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<ChatAccountSnapshot>();
+      let prepared = 0;
+      const pause = () => {
+        state.account = Effect.promise(() => {
+          waiting.resolve();
+          return resume.promise;
+        });
+      };
+      if (phase === "first") pause();
+      const pending = yield* Effect.forkChild(
+        run(
+          target,
+          name,
+          Effect.sync(() => {
+            prepared++;
+            if (phase === "last") pause();
+          }),
+        ),
+      );
+      yield* Effect.promise(() => waiting.promise);
+      state.account = Effect.succeed(verified);
+      return {
+        prepared: () => prepared,
+        interrupt: Fiber.interrupt(pending),
+        finish: (account = verified) => {
+          resume.resolve(account);
+          return Fiber.join(pending);
+        },
+      };
+    });
+
+  const waits = ["first", "last"] as const;
+  const overlaps = waits.flatMap((yPhase) =>
+    waits.flatMap((xPhase) =>
+      (["withdraw", "both", "cancel"] as const).flatMap((mode) =>
+        (mode === "cancel" ? ["interrupt"] : ["Xfirst", "Yfirst"]).map((order) => ({
+          yPhase,
+          xPhase,
+          mode,
+          order,
+        })),
+      ),
+    ),
+  );
+  it.live.each(overlaps)(
+    "overlap/$mode/$yPhase/$xPhase/$order",
+    ({ mode, yPhase, xPhase, order }) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fixture = yield* pair;
+          const { X, Y, calls, select, snapshot } = fixture;
+          const y = yield* hold(fixture, Y, "Y", yPhase);
+          const x = yield* hold(fixture, X, "X", xPhase);
+          if (mode === "withdraw") retireNativeChatExchange(X.receipt);
+          const finishX = () =>
+            Effect.gen(function* () {
+              if (mode === "cancel") yield* x.interrupt;
+              else assert.strictEqual(yield* x.finish(), mode === "both" ? "applied" : "skipped");
+            });
+          if (order !== "Yfirst") yield* finishX();
+          // Join the original Y even when X is still blocked. No resubmission.
+          assert.strictEqual(yield* y.finish(), "applied");
+          assert.strictEqual(y.prepared(), 1);
+          assert.strictEqual(calls.at(-1), "Y");
+          if (order === "Yfirst") yield* finishX();
+          assert.strictEqual(x.prepared(), mode === "both" || xPhase === "last" ? 1 : 0);
+          assert.deepStrictEqual(
+            calls,
+            mode !== "both" ? ["Y"] : order === "Yfirst" ? ["Y", "X"] : ["X", "Y"],
+          );
+          assert.isTrue((yield* select(snapshot.exchanges)).includes(Y.binding));
+        }),
+      ),
+  );
+  it.live(
+    "rechecks the original account across a complete selection without repeating preparation",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fixture = yield* pair;
+          const { Y, state, snapshot, select, calls } = fixture;
+          const changed = { ...verified, sessionId: Option.some("different") };
+          for (const stage of ["original", "fresh", "valid", "collision"]) {
+            const y = yield* hold(fixture, Y, stage, "last");
+            yield* select(snapshot.exchanges);
+            if (stage === "fresh") state.account = Effect.succeed(changed);
+            if (stage === "collision")
+              snapshot.registered.push(Redacted.value(Y.binding).installationId);
+            const result = yield* y.finish(stage === "original" ? changed : verified);
+            state.account = Effect.succeed(verified);
+            assert.strictEqual(y.prepared(), 1);
+            assert.strictEqual(result, stage === "valid" ? "applied" : "skipped");
+          }
+          assert.deepStrictEqual(calls, ["valid"]);
+        }),
+      ),
+  );
+
+  it.live("a late standalone selection cannot retire the other target after an operation", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { X, Y, run, state, calls, select } = yield* pair;
+        const waiting = Promise.withResolvers<void>();
+        const resume = Promise.withResolvers<ChatAccountSnapshot>();
+        state.account = Effect.promise(() => {
+          waiting.resolve();
+          return resume.promise;
+        });
+        const late = yield* Effect.forkChild(select([X.receipt]));
+        yield* Effect.promise(() => waiting.promise);
+        state.account = Effect.succeed(verified);
+        assert.strictEqual(yield* run(X, "X"), "applied");
+        resume.resolve(verified);
+        assert.deepStrictEqual(yield* Fiber.join(late), []);
+        assert.strictEqual(yield* run(Y, "Y"), "applied");
+        assert.deepStrictEqual(calls, ["X", "Y"]);
+      }),
+    ),
+  );
 });
 
 describe("selection of confirmed native Chat bindings", () => {

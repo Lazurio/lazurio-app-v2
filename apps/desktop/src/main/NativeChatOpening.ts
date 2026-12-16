@@ -5,12 +5,19 @@ import type * as Electron from "electron";
 import type { ChatAccountSnapshot } from "./AuthClient.ts";
 import { hardenSession, registerIsolatedLocalView } from "./Hardening.ts";
 import { LOCAL_ENTRY } from "./LocalScheme.ts";
+import {
+  runBoundChatOperation,
+  type NativeChatSnapshot,
+  type NativeChatTarget,
+} from "./NativeChatTransport.ts";
 import { authorizeChatSender, type ChatIpcEvent } from "./NativeChatView.ts";
 
 interface Options {
   readonly hostVersion: string;
   readonly clientVersion: string;
   readonly currentAccount: Effect.Effect<ChatAccountSnapshot>;
+  // One complete live selection per owner. Omitted on document-only openings.
+  readonly readBindings?: NativeChatSnapshot;
   readonly electron: Pick<typeof Electron, "session" | "WebContentsView">;
   // Register the local bundle protocol only. This opening owns the request guard.
   readonly prepare: (session: Electron.Session) => Effect.Effect<void, Error, Scope.Scope>;
@@ -86,7 +93,7 @@ export const makeChatOpening = (options: Options) => {
     const start = Effect.gen(function* () {
       const owner = ownerOf(yield* options.currentAccount);
       if (!owner || !current()) return Option.none();
-      const verified = Effect.map(options.currentAccount, (snapshot) => {
+      const sameOwner = (snapshot: ChatAccountSnapshot) => {
         const live = ownerOf(snapshot);
         if (
           !current() ||
@@ -98,7 +105,8 @@ export const makeChatOpening = (options: Options) => {
           return false;
         }
         return true;
-      });
+      };
+      const verified = Effect.map(options.currentAccount, sameOwner);
 
       // Electron retains named memory partitions after their last view closes.
       const session = options.electron.session.fromPartition(
@@ -170,7 +178,23 @@ export const makeChatOpening = (options: Options) => {
       ) {
         return matches(event) && (yield* verified) && matches(event);
       });
-      return Option.some({ view, authorizeSender });
+      const runOperation = <A, R>(
+        event: ChatIpcEvent,
+        target: NativeChatTarget,
+        prepare: Effect.Effect<A, never, R>,
+        apply: (result: A) => undefined,
+      ) => {
+        if (!matches(event) || !options.readBindings) return Effect.succeed("skipped" as const);
+        return runBoundChatOperation(
+          options.currentAccount,
+          options.readBindings,
+          target,
+          (account) => matches(event) && sameOwner(account),
+          prepare,
+          apply,
+        );
+      };
+      return Option.some({ view, authorizeSender, runOperation });
     });
     return yield* start.pipe(
       Effect.onExit((exit) =>

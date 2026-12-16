@@ -2384,23 +2384,61 @@ const issuerFor = (snapshot: ChatAccountSnapshot, selection: PairingSelection) =
 
 const readExchange = Option.liftThrowable((receipt: ConfirmedExchange) => Redacted.value(receipt));
 
+const readBinding = Option.liftThrowable((binding: ChatBinding) => Redacted.value(binding));
+
+export type NativeChatSnapshot = () => {
+  readonly exchanges: readonly ConfirmedExchange[];
+  readonly registered: readonly string[];
+};
+
+export interface NativeChatTarget {
+  readonly receipt: ConfirmedExchange;
+  readonly binding: ChatBinding;
+}
+
+// Retire at withdrawal, before awaiting teardown. Even identical catalog rows
+// and a live key cannot bring this exact exchange back between two reads.
+export const retireNativeChatExchange = (receipt: ConfirmedExchange) => {
+  confirmedExchanges.delete(receipt);
+};
+
 // Read the entire host selection after the last wait. The result is a snapshot
 // for immediate translation only. Repeat with the original receipt after any
 // wait. The owner must retire withdrawn attempts even between two reads.
-export const selectNativeChatBindings = Effect.fn("NativeChatTransport.selectNativeChatBindings")(
+const visitNativeChatBindings = Effect.fn("NativeChatTransport.selectNativeChatBindings")(
   function* (
     currentAccount: AccountRead,
-    read: () => {
-      readonly exchanges: readonly ConfirmedExchange[];
-      readonly registered: readonly string[];
+    read: NativeChatSnapshot,
+    operation?: {
+      readonly documentCurrent: (account: ChatAccountSnapshot) => boolean;
+      readonly visit: (
+        account: ChatAccountSnapshot,
+        selected: readonly ChatBinding[],
+        clock: Clock.Clock,
+      ) => void;
     },
   ) {
     const clock = yield* Clock.Clock;
-    const previous = reads.get(currentAccount)?.completed;
-    const batch = { completed: previous };
-    reads.set(currentAccount, batch);
-    const account = yield* currentAccount;
-    if (reads.get(currentAccount) !== batch) return [];
+    // A standalone selection can hold a captured list. Keep its latest-started
+    // ordering. Operations take their live snapshot only after the account wait,
+    // so a pending or interrupted operation must not displace another one.
+    let observed = reads.get(currentAccount);
+    const batch = { completed: observed?.completed };
+    if (!operation) reads.set(currentAccount, batch);
+    let account = yield* currentAccount;
+    if (operation) {
+      // Check even the superseded account. Re-read only the account if another
+      // selection intervened. Never repeat preparation or reuse an old result.
+      while (true) {
+        if (!operation.documentCurrent(account)) return [];
+        const latest = reads.get(currentAccount);
+        if (latest === observed) break;
+        observed = latest;
+        account = yield* currentAccount;
+      }
+      reads.set(currentAccount, batch);
+    } else if (reads.get(currentAccount) !== batch) return [];
+    const previous = observed?.completed;
     const { exchanges, registered } = read();
     batch.completed = {};
     const now = clock.currentTimeMillisUnsafe();
@@ -2442,9 +2480,74 @@ export const selectNativeChatBindings = Effect.fn("NativeChatTransport.selectNat
         selected.push(candidate.proof.binding);
       }
     }
+    operation?.visit(account, selected, clock);
     return selected;
   },
 );
+
+export const selectNativeChatBindings = (currentAccount: AccountRead, read: NativeChatSnapshot) =>
+  visitNativeChatBindings(currentAccount, read);
+
+// One wait, then a synchronous use of its result. Only apply may publish.
+// Repeat at each boundary with the original target. This checks the current
+// operation only. Recovery also needs a match against the stored record.
+export const runBoundChatOperation = <A, R>(
+  currentAccount: AccountRead,
+  read: NativeChatSnapshot,
+  { receipt, binding }: NativeChatTarget,
+  documentCurrent: (account: ChatAccountSnapshot) => boolean,
+  prepare: Effect.Effect<A, never, R>,
+  apply: (result: A) => undefined,
+): Effect.Effect<"applied" | "skipped", never, R> => {
+  const proof = confirmedExchanges.get(receipt);
+  let started = false;
+  return Effect.gen(function* () {
+    if (started) return "skipped" as const;
+    started = true;
+    const original = Option.getOrUndefined(readExchange(receipt));
+    if (
+      !proof ||
+      proof.currentAccount !== currentAccount ||
+      proof.binding !== binding ||
+      !original ||
+      original.authorization.grant === "service" ||
+      original.authorization.authorization_duration_continuity !== "proven"
+    )
+      return "skipped" as const;
+    const check = (use: () => void) => {
+      if (confirmedExchanges.get(receipt) !== proof) return Effect.void;
+      return visitNativeChatBindings(currentAccount, read, {
+        documentCurrent: (account) =>
+          confirmedExchanges.get(receipt) === proof &&
+          documentCurrent(account) &&
+          issuerFor(account, original.host) === proof.issuer,
+        visit: (account, selected, clock) => {
+          if (
+            selected.includes(binding) &&
+            proof.current(clock.currentTimeMillisUnsafe()) &&
+            documentCurrent(account) &&
+            confirmedExchanges.get(receipt) === proof &&
+            Option.isSome(readBinding(binding)) &&
+            Option.isSome(readExchange(receipt))
+          )
+            use();
+        },
+      }).pipe(Effect.asVoid);
+    };
+    let ready = false;
+    yield* check(() => {
+      ready = true;
+    });
+    if (!ready) return "skipped" as const;
+    const result = yield* prepare;
+    let applied = false;
+    yield* check(() => {
+      apply(result);
+      applied = true;
+    });
+    return applied ? ("applied" as const) : ("skipped" as const);
+  });
+};
 
 export const makeTransport = (options: NativeChatTransportOptions): NativeChatTransportShape => {
   const timeout = Duration.fromInputUnsafe(options.requestTimeout ?? DEFAULT_REQUEST_TIMEOUT);

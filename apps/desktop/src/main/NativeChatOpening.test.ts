@@ -129,6 +129,7 @@ const setup = (snapshot = verified, hostVersion = next, clientVersion = next) =>
   const host = makeChatOpening({
     hostVersion,
     clientVersion,
+    readBindings: () => ({ exchanges: [], registered: [] }),
     currentAccount: Effect.suspend(() => Effect.as(state.read, state.snapshot)),
     prepare: () =>
       Effect.suspend(() => {
@@ -149,6 +150,31 @@ const setup = (snapshot = verified, hostVersion = next, clientVersion = next) =>
 };
 
 describe("temporary shared Chat opening", () => {
+  it.effect(
+    "rejects a foreign frame and a disposed document before consulting any operation target",
+    () =>
+      Effect.gen(function* () {
+        const h = setup();
+        const opening = Option.getOrThrow(yield* h.host.open);
+        const event = h.event();
+        const unreadable = {
+          get receipt(): never {
+            throw Error("unexpected receipt read");
+          },
+          get binding(): never {
+            throw Error("unexpected binding read");
+          },
+        };
+        const run = (source: typeof event) =>
+          opening.runOperation(source, unreadable, Effect.void, () => {
+            throw Error("unexpected effect");
+          });
+        assert.strictEqual(yield* run({ ...event, senderFrame: new Frame() }), "skipped");
+        h.host.dispose();
+        assert.strictEqual(yield* run(event), "skipped");
+      }),
+  );
+
   it.effect("rejects incomplete ownership and both mixed pairs before touching Electron", () =>
     Effect.gen(function* () {
       for (const snapshot of [

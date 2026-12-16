@@ -3,8 +3,6 @@
 // program's own "window-all-closed" listener went: Electron would then start a second quit by
 // itself, which the start's hold (holdQuit, main.ts) keeps waiting and says as "quit-held". The app
 // keeps a listener to its end, so no second quit comes.
-// @effect-diagnostics-next-line nodeBuiltinImport:off - The test reads the app's data on disk.
-import * as NodeFS from "node:fs";
 // @effect-diagnostics-next-line nodeBuiltinImport:off - The test resolves the app's path.
 import * as NodePath from "node:path";
 
@@ -12,7 +10,8 @@ import { afterAll, afterEach, assert, beforeAll, describe, it } from "@effect/vi
 import { _electron, type ElectronApplication } from "playwright-core";
 
 import { startFakeAuth, type FakeAuthHarness } from "./fake-auth.ts";
-import { closeOrTell, reportAndStop, withinStage } from "./quit-state.ts";
+import { observeClose } from "./native-chat-close.ts";
+import { closeOrTell, quitSteps, reportAndStop, withinStage } from "./quit-state.ts";
 import { removeUserData, temporaryUserData } from "./user-data.ts";
 
 let auth: FakeAuthHarness;
@@ -24,6 +23,8 @@ let stage = "";
 let seen: Record<string, boolean | number> = {};
 const output: Array<string> = [];
 let closeReported = false;
+let closeTrace: ReturnType<typeof observeClose> | undefined;
+const onOutput = (chunk: Buffer) => output.push(chunk.toString("utf8"));
 
 beforeAll(async () => {
   auth = await startFakeAuth();
@@ -37,8 +38,10 @@ afterEach((context) => {
   if (context.task.result?.state === "fail") {
     const details = `quit-native-chat stopped at: ${stage}\nseen: ${JSON.stringify(seen)}`;
     if (closeReported) process.stderr.write(`${details}\n`);
-    else reportAndStop(details, { child, userData, output });
+    else reportAndStop(details, { child, userData, output, closeTrace: closeTrace ?? (() => "") });
   }
+  child?.stdout?.off("data", onOutput);
+  closeTrace = undefined;
   child = undefined;
   if (userData !== undefined) removeUserData(userData);
   userData = undefined;
@@ -95,7 +98,7 @@ describe("a quit with Native Chat and Agent Desktop's window open", () => {
       throw new Error("quit-native-chat: launching the app failed");
     });
     child = running.process();
-    child.stdout?.on("data", (chunk: Buffer) => output.push(chunk.toString("utf8")));
+    child.stdout?.on("data", onOutput);
     // The unified window is up with Native Chat's view in it: its top bar and Chat's page loaded.
     stage = "waiting for the top bar and Chat's page";
     let partition: string | undefined;
@@ -149,7 +152,9 @@ describe("a quit with Native Chat and Agent Desktop's window open", () => {
     });
     // A close that does not end says so and the quit's steps, and fails by name.
     stage = "closing the app";
+    closeTrace = observeClose(child);
     await closeOrTell(running, {
+      closeTrace,
       name: `quit-native-chat (${stage})`,
       child,
       userData,
@@ -159,12 +164,12 @@ describe("a quit with Native Chat and Agent Desktop's window open", () => {
         closeReported = true;
       },
     });
+    closeTrace("resolved");
     stage = "checking the quit's outcome";
     // The app ended by itself, not by a crash after its own end began.
     assert.strictEqual(child.exitCode, 0);
     // The quit went through the program's own end, and nothing quit a second time meanwhile.
-    const restarts = NodePath.join(userData ?? "", "e2e-restarts");
-    assert.include(NodeFS.readFileSync(restarts, "utf8"), "ends before-quit");
+    assert.isTrue(quitSteps(userData).includes("ends before-quit"), "missing before-quit");
     assert.isFalse(output.join("").includes("lazurio-app-e2e quit-held"), "a second quit was held");
   });
 });

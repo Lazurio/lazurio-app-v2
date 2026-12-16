@@ -98,6 +98,51 @@ describe("Chat work protection", () => {
     ),
   );
 
+  it.effect.each(["different material", "different byte", "extra byte"])(
+    "withholds a new protection on inconsistent readback (%s) and preserves it for a clean start",
+    (change) =>
+      run(({ open, fs, file, sealed }) =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const other = yield* fixture;
+            yield* other.open();
+            let calls = 0;
+            const attempt = open({
+              open: () => {
+                calls++;
+                // Both replies have the correct purpose and length. For the file
+                // faults the service returns the original even for different bytes.
+                return String(
+                  change === "different material" && calls === 2 ? other.sealed[0] : sealed[0],
+                );
+              },
+            }).pipe(
+              Effect.provideService(FileSystem.FileSystem, {
+                ...fs,
+                readFile: (name) =>
+                  fs.readFile(name).pipe(
+                    Effect.map((bytes) => {
+                      if (change === "different byte") return new Uint8Array([2]);
+                      if (change === "extra byte") return new Uint8Array([...bytes, 2]);
+                      return bytes;
+                    }),
+                  ),
+              }),
+            );
+            yield* denied(attempt);
+            assert.strictEqual(calls, change === "different material" ? 2 : 1);
+            const stored = yield* fs.readFile(file);
+            assert.isTrue(stored.length === 1 && stored[0] === 1);
+            const next = yield* open();
+            assert.strictEqual(sealed.length, 1);
+            assert.isTrue(
+              String(sealed[0]).includes(btoa(String.fromCharCode(...Redacted.value(next)))),
+            );
+          }),
+        ),
+      ),
+  );
+
   it.effect("returns the same redacted Chat material without rewriting or resealing", () =>
     run(({ open, fs, file, sealed }) =>
       Effect.gen(function* () {

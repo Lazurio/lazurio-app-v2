@@ -62,21 +62,24 @@ export const openChatProtection = Effect.fn("NativeChatProtection.open")(functio
     platform === "win32"
       ? Effect.void
       : Effect.scoped(fs.open(name, { flag: "r" }).pipe(Effect.flatMap((folder) => folder.sync)));
+  // Only the creator has an independent reference for this readback.
+  let created: { readonly text: Redacted.Redacted<string>; readonly bytes: Uint8Array } | undefined;
   const existing = yield* inspect(directory);
   if (!existing) {
     // Exercise both halves before reserving the directory. A locked service
     // must not turn a future first use into a permanently incomplete one.
-    const sealed = yield* Effect.try({
+    created = yield* Effect.try({
       try: () => {
         checkService(keystore, platform);
         const text = encode({ purpose, material: crypto.getRandomValues(new Uint8Array(32)) });
-        const bytes = envelope(keystore.seal(text));
-        if (keystore.open(bytes) !== text) throw unavailable();
+        const bytes = new Uint8Array(envelope(keystore.seal(text)));
+        if (keystore.open(bytes.slice()) !== text) throw unavailable();
         checkService(keystore, platform);
-        return bytes;
+        return { text: Redacted.make(text), bytes };
       },
       catch: unavailable,
     });
+    const sealed = created.bytes.slice();
     yield* fs.makeDirectory(directory, { recursive: false, mode: 0o700 });
     yield* syncDirectory(userData);
     yield* Effect.scoped(
@@ -114,7 +117,15 @@ export const openChatProtection = Effect.fn("NativeChatProtection.open")(functio
   return yield* Effect.try({
     try: () => {
       checkService(keystore, platform);
-      const value = decode(keystore.open(envelope(bytes)));
+      const stored = envelope(bytes);
+      if (
+        created &&
+        (stored.length !== created.bytes.length || !created.bytes.every((b, i) => stored[i] === b))
+      )
+        throw unavailable();
+      const text = keystore.open(stored);
+      if (created && text !== Redacted.value(created.text)) throw unavailable();
+      const value = decode(text);
       checkService(keystore, platform);
       return Redacted.make(value.material);
     },

@@ -13,10 +13,13 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import type { AppUpdater } from "electron-updater";
 import { GenericProvider } from "electron-updater/out/providers/GenericProvider.js";
-import type { ProviderRuntimeOptions } from "electron-updater/out/providers/Provider.js";
+import {
+  parseUpdateInfo,
+  type ProviderRuntimeOptions,
+} from "electron-updater/out/providers/Provider.js";
 
 import { MACOS_BETA_IDENTITY, selfUpdateBoundary } from "./AppIdentity.ts";
-import type { Preparation } from "./BetaUpdateSession.ts";
+import { makeBetaUpdateSession, type Preparation } from "./BetaUpdateSession.ts";
 import { DeviceActivity, type DeviceActivityShape } from "./DeviceActivity.ts";
 import { ElectronUpdater, ElectronUpdaterError, type UpdaterEvent } from "./ElectronUpdater.ts";
 import {
@@ -1931,5 +1934,179 @@ describe("Updates with an injected Mac preparation", () => {
         }),
       );
     }),
+  );
+});
+
+describe("Updates with an injected Beta session", () => {
+  const running = "1.0.0-nightly.20261215.1";
+  const a = "1.0.0-nightly.20261215.2";
+  const b = "1.0.0-nightly.20261215.3";
+  const options = { appVersion: running, channelLocked: true };
+  const fixture = (holdZip?: () => Promise<void>) => {
+    const updater = fakeUpdater();
+    const source = {
+      provider: "generic",
+      channel: "nightly",
+      url: "https://updates.example.test/mac/",
+    } as const;
+    const feed = {
+      version: "",
+      marker: "a",
+      failManifest: false,
+      failZip: false,
+      checks: 0,
+      downloads: 0,
+    };
+    const session = makeBetaUpdateSession(
+      {
+        channel: "nightly",
+        autoDownload: false,
+        autoInstallOnAppQuit: false,
+        allowDowngrade: false,
+        disableDifferentialDownload: true,
+        checkForUpdates: async () => {
+          feed.checks++;
+          if (feed.failManifest) throw new Error("offline");
+          const request = { id: feed.checks, url: source.url + "nightly-mac.yml" };
+          session.beforeRequest({ ...request, method: "GET" });
+          session.headersReceived({ ...request, statusCode: 200 });
+          const version = feed.version;
+          const files = ["arm64", "x64"].map((arch) => ({
+            url: `Lazurio-App-Beta-${version}-${arch}-mac.zip`,
+            size: 12,
+            sha512: btoa(feed.marker.repeat(64)),
+          }));
+          const updateInfo = parseUpdateInfo(
+            JSON.stringify({ version, files, releaseDate: "2026-12-15T12:00:00.000Z" }),
+            "nightly-mac.yml",
+            new URL(request.url),
+          );
+          return {
+            isUpdateAvailable: version !== "",
+            updateInfo,
+            versionInfo: updateInfo,
+            downloadPromise: null,
+          };
+        },
+        downloadUpdate: async () => {
+          feed.downloads++;
+          if (holdZip && feed.version === b) await holdZip();
+          if (feed.failZip) throw new Error("download failed");
+          return [`/fixture/Lazurio-App-Beta-${feed.version}-arm64-mac.zip`];
+        },
+      },
+      MACOS_BETA_IDENTITY,
+      { source, arch: "arm64", running },
+      { ...source, updaterCacheDirName: MACOS_BETA_IDENTITY.updaterCacheDirName },
+    );
+    return {
+      ...updater,
+      feed,
+      session,
+      service: ElectronUpdater.of({ ...updater.service, macPreparation: session }),
+    };
+  };
+
+  it.effect("finishes empty checks and only publishes the session's accepted download", () => {
+    const updater = fixture();
+    const { feed } = updater;
+    return withUpdates({ updater, options }, (updates) =>
+      Effect.gen(function* () {
+        yield* TestClock.adjust("15 seconds");
+        assert.strictEqual(updates.current().state.phase, "idle");
+        assert.strictEqual(feed.checks, 1);
+        yield* updater.emit("update-available", { version: b });
+        yield* updater.emit("update-downloaded", { version: b });
+        yield* Effect.yieldNow;
+        assert.strictEqual(updates.current().state.phase, "idle");
+        feed.version = a;
+        yield* TestClock.adjust("1 hour");
+        assert.deepStrictEqual(updates.current().state, { phase: "ready", version: a });
+        yield* updater.emit("update-not-available");
+        yield* updater.emit("update-downloaded", { version: b });
+        feed.marker = "b";
+        yield* updates.check;
+        assert.strictEqual(feed.downloads, 1);
+        assert.strictEqual(updater.session.current()?.sha512, btoa("a".repeat(64)));
+        assert.deepStrictEqual(updates.current().state, { phase: "ready", version: a });
+        assert.notInclude(updater.calls, "check");
+        assert.notInclude(updater.calls, "download");
+      }),
+    );
+  });
+
+  it.effect(
+    "keeps a preparation through a manifest error but drops a failed replacement and reacquires the same version",
+    () => {
+      const updater = fixture();
+      const { feed } = updater;
+      return withUpdates({ updater, options }, (updates) =>
+        Effect.gen(function* () {
+          feed.version = a;
+          yield* updates.check;
+          assert.strictEqual(updates.current().state.phase, "ready");
+          const original = updates.install;
+          feed.failManifest = true;
+          yield* updates.check;
+          assert.deepStrictEqual(updates.current().state, { phase: "ready", version: a });
+          feed.failManifest = false;
+          feed.failZip = true;
+          feed.version = b;
+          yield* updates.check;
+          assert.strictEqual(updates.current().state.phase, "failed");
+          assert.isFalse(yield* updates.installOnQuit);
+          feed.failZip = false;
+          feed.version = a;
+          feed.marker = "b";
+          yield* TestClock.adjust("15 seconds");
+          assert.strictEqual(feed.downloads, 3);
+          assert.strictEqual(updater.session.current()?.sha512, btoa("b".repeat(64)));
+          assert.isFalse(yield* original);
+          assert.isTrue(yield* updates.install);
+          yield* updates.check;
+          assert.strictEqual(feed.checks, 4);
+          assert.deepStrictEqual(
+            updater.calls.filter((call) => call.startsWith("quitForUpdate")),
+            ["quitForUpdate relaunch=true"],
+          );
+        }),
+      );
+    },
+  );
+  it.effect(
+    "discards provisional events and a late download after an interrupted replacement",
+    () => {
+      const started = Promise.withResolvers<void>();
+      const finish = Promise.withResolvers<void>();
+      const updater = fixture(() => {
+        started.resolve();
+        return finish.promise;
+      });
+      return withUpdates({ updater, options }, (updates) =>
+        Effect.gen(function* () {
+          updater.feed.version = a;
+          yield* updates.check;
+          assert.strictEqual(updates.current().state.phase, "ready");
+          const original = updates.installOnQuit;
+          updater.feed.version = b;
+          const checking = yield* Effect.forkChild(updates.check);
+          yield* Effect.promise(() => started.promise);
+          yield* updater.emit("update-downloaded", { version: b });
+          yield* updater.emit("error", new Error("provisional"));
+          assert.isFalse(yield* updates.install);
+          yield* Fiber.interrupt(checking);
+          assert.strictEqual(updates.current().state.phase, "failed");
+          finish.resolve();
+          yield* updater.emit("update-downloaded", { version: b });
+          assert.isFalse(yield* original);
+          assert.isUndefined(updater.session.current());
+          assert.strictEqual(updates.current().state.phase, "failed");
+          yield* TestClock.adjust("15 seconds");
+          assert.deepStrictEqual(updates.current().state, { phase: "ready", version: b });
+          assert.strictEqual(updater.feed.downloads, 3);
+          assert.isFalse(updater.calls.some((call) => call.startsWith("install")));
+        }),
+      );
+    },
   );
 });

@@ -190,5 +190,14 @@ export const makeBetaUpdateSession = (
       },
       catch: (e) => (isCheckError(e) ? e : new BetaUpdateCheckError({ reason: "failed" })),
     });
-  return { beforeRequest, headersReceived, connectionChanged, check, isPrepared, usePrepared };
+  const currentPreparation = () => (prepared === "using" ? undefined : prepared);
+  return {
+    beforeRequest,
+    headersReceived,
+    connectionChanged,
+    check,
+    current: currentPreparation,
+    isPrepared,
+    usePrepared,
+  };
 };

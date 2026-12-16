@@ -7,8 +7,10 @@ import {
 } from "@lazurio/app-contracts/helper/v1";
 import * as HostProcess from "@lazurio/app-shared/HostProcess";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
@@ -98,7 +100,49 @@ export const forwardOutput = (
   );
 };
 
-type QuitStep = (step: string) => void;
+type QuitStep = ((step: string) => void) & { readonly waitStep?: (step: string) => void };
+
+// Only the first sign-out fixture observes the two branches. Keep the same timeout and
+// delegate its sleep to the current clock. Neither branch's exit alone decides the stop.
+const stopWait = <A, E>(work: Effect.Effect<A, E>, role: string, write: QuitStep["waitStep"]) => {
+  const within = Effect.timeout(STOP_WITHIN);
+  if (write === undefined || (role !== "lazurio-device" && role !== "lazurio-tailnet")) {
+    return within(work);
+  }
+  const record = (step: string) => {
+    try {
+      write(`${role} stop ${step}`);
+    } catch {
+      // A missing file step must leave both exits intact.
+    }
+  };
+  const observe = <B, F>(part: "work" | "sleep", task: Effect.Effect<B, F>) =>
+    Effect.onExitPrimitive(task, (exit) => {
+      const result = Exit.isSuccess(exit)
+        ? "completed"
+        : Cause.hasInterruptsOnly(exit.cause)
+          ? "interrupted"
+          : "failed";
+      record(`${part} ${result}`);
+      return undefined;
+    });
+  return Effect.clockWith((clock) =>
+    Effect.provideService(within(observe("work", work)), Clock.Clock, {
+      currentTimeMillis: clock.currentTimeMillis,
+      currentTimeNanos: clock.currentTimeNanos,
+      monotonicTimeNanos: clock.monotonicTimeNanos,
+      currentTimeMillisUnsafe: () => clock.currentTimeMillisUnsafe(),
+      currentTimeNanosUnsafe: () => clock.currentTimeNanosUnsafe(),
+      monotonicTimeNanosUnsafe: () => clock.monotonicTimeNanosUnsafe(),
+      sleep: (duration) => {
+        const sleep = clock.sleep(duration);
+        // The clock returned its effect. This does not prove a timer was registered.
+        record("sleep called");
+        return observe("sleep", sleep);
+      },
+    }),
+  );
+};
 
 const connect = Effect.fn("Helpers.connect")(function* (binary: HelperBinary, quitStep?: QuitStep) {
   // Only fixed roles and phases reach the E2E trace. The observer must not affect a stop.
@@ -229,7 +273,7 @@ const connect = Effect.fn("Helpers.connect")(function* (binary: HelperBinary, qu
       quitStep === undefined
         ? child.exitCode
         : child.exitCode.pipe(Effect.tap(() => Effect.sync(() => mark("exit code observed"))));
-    const wait = Effect.all([exitCode, Fiber.await(reader)]).pipe(Effect.timeout(STOP_WITHIN));
+    const wait = stopWait(Effect.all([exitCode, Fiber.await(reader)]), role, quitStep?.waitStep);
     const inTime = yield* send(nextRequestId, { case: "shutdown", value: {} }).pipe(
       Effect.andThen(Queue.end(outbox)),
       // Ending the queue does not mean the writer or the helper received Shutdown.

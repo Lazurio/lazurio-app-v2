@@ -16,6 +16,7 @@ import { GenericProvider } from "electron-updater/out/providers/GenericProvider.
 import type { ProviderRuntimeOptions } from "electron-updater/out/providers/Provider.js";
 
 import { MACOS_BETA_IDENTITY, selfUpdateBoundary } from "./AppIdentity.ts";
+import type { Preparation } from "./BetaUpdateSession.ts";
 import { DeviceActivity, type DeviceActivityShape } from "./DeviceActivity.ts";
 import { ElectronUpdater, ElectronUpdaterError, type UpdaterEvent } from "./ElectronUpdater.ts";
 import {
@@ -1392,5 +1393,543 @@ describe("Updates with a locked Beta channel", () => {
         assert.deepStrictEqual(updater.calls, []);
         assert.strictEqual(yield* fileSystem.readFileString(settingsPath), savedBefore);
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+});
+
+const preparedMac = (failInstall = false) => {
+  const gate = Deferred.makeUnsafe<void>();
+  const checking = Deferred.makeUnsafe<void>();
+  const updater = fakeUpdater({ checkGate: gate, failInstall });
+  const claimed: Array<Preparation> = [];
+  let current: Preparation | undefined;
+  const service = ElectronUpdater.of({
+    ...updater.service,
+    checkForUpdates: Deferred.succeed(checking, undefined).pipe(
+      Effect.andThen(updater.service.checkForUpdates),
+    ),
+    macPreparation: {
+      current: () => current,
+      isPrepared: (expected) => current === expected,
+      usePrepared: (expected, use) =>
+        Effect.gen(function* () {
+          if (current !== expected)
+            return yield* Effect.fail({ _tag: "BetaUpdateCheckError" } as const);
+          current = undefined;
+          claimed.push(expected);
+          yield* use;
+        }),
+    },
+  });
+  const publish = (next: Preparation) =>
+    Effect.sync(() => {
+      current = next;
+    }).pipe(Effect.andThen(updater.emit("update-downloaded", next)));
+  return { ...updater, service, publish, claimed, gate, checking };
+};
+
+const build = (version: string, marker: string): Preparation =>
+  Object.freeze({
+    version,
+    name: version + ".zip",
+    size: 12,
+    sha512: btoa(marker.repeat(64)),
+    requested: true,
+  });
+
+describe("Updates with an injected Mac preparation", () => {
+  it.effect("keeps scheduled and manual checks out of a handoff and its recovery", () =>
+    Effect.gen(function* () {
+      const updater = preparedMac();
+      const a = build("0.1.1", "a");
+      const b = Object.freeze({ ...a });
+      const recovering = yield* Deferred.make<Fiber.Fiber<unknown, unknown>>();
+      const resume = yield* Deferred.make<void>();
+      const restartHelpers = Effect.gen(function* () {
+        yield* Deferred.succeed(recovering, yield* Effect.fiber);
+        yield* Deferred.await(resume);
+      });
+      yield* Deferred.succeed(updater.gate, undefined);
+      yield* withUpdates({ updater, options: { restartHelpers } }, (updates) =>
+        Effect.gen(function* () {
+          yield* updater.publish(a);
+          yield* waitFor(updates, "ready");
+          assert.isTrue(yield* updates.installOnQuit);
+          yield* updater.publish(b);
+          yield* waitFor(updates, "ready");
+          yield* TestClock.adjust("15 seconds");
+          yield* updates.check;
+          assert.isFalse(updater.calls.includes("check"));
+          assert.isFalse(yield* updates.install);
+          assert.isUndefined(updates.current().notInstalled);
+          yield* updater.emit("error", new Error("handoff failed"));
+          const recovery = yield* Deferred.await(recovering);
+          yield* updates.check;
+          yield* TestClock.adjust("1 hour");
+          assert.isFalse(updater.calls.includes("check"));
+          assert.isFalse(yield* updates.install);
+          yield* Deferred.succeed(resume, undefined);
+          yield* Fiber.await(recovery);
+          yield* TestClock.adjust("1 hour");
+          assert.strictEqual(updater.calls.filter((call) => call === "check").length, 1);
+          assert.deepStrictEqual(updater.claimed, [a]);
+          assert.isTrue(yield* updates.install);
+          assert.strictEqual(updater.claimed[1], b);
+        }),
+      );
+    }),
+  );
+
+  it.effect("rechecks the prepared attempt when a queued check sees a new ready state", () =>
+    Effect.gen(function* () {
+      const updater = preparedMac();
+      const b = build("0.1.2", "b");
+      const { activity } = yield* fakeActivity;
+      const device = {
+        ...activity,
+        holdForUpdate: Effect.acquireRelease(activity.holdForUpdate, () => updater.publish(b)),
+      };
+      yield* withUpdates({ updater, activity: device }, (updates) =>
+        Effect.gen(function* () {
+          yield* updater.publish(build("0.1.1", "a"));
+          yield* waitFor(updates, "ready");
+          const first = yield* Effect.forkChild(updates.check);
+          yield* Deferred.await(updater.checking);
+          const install = yield* Effect.forkChild(updates.install);
+          yield* Effect.yieldNow;
+          const queued = yield* Effect.forkChild(updates.check);
+          yield* Effect.yieldNow;
+          yield* Deferred.succeed(updater.gate, undefined);
+          yield* Fiber.join(first);
+          assert.isTrue(yield* Fiber.join(install));
+          yield* Fiber.join(queued);
+          assert.deepStrictEqual(updates.current().state, { phase: "ready", version: b.version });
+          assert.strictEqual(updater.calls.filter((call) => call === "check").length, 1);
+          yield* updater.emit("update-available", { version: "0.1.3" });
+          yield* Effect.yieldNow;
+          assert.isFalse(updater.calls.includes("download"));
+          assert.deepStrictEqual(updates.current().state, { phase: "ready", version: b.version });
+        }),
+      );
+    }),
+  );
+
+  it.effect(
+    "waits for the initial check even when a preparation arrives before its rejection",
+    () =>
+      Effect.gen(function* () {
+        const updater = preparedMac();
+        const error = new ElectronUpdaterError({ operation: "check", cause: "unavailable" });
+        const service = ElectronUpdater.of({
+          ...updater.service,
+          checkForUpdates: updater.service.checkForUpdates.pipe(
+            Effect.andThen(updater.emit("error", error)),
+            Effect.andThen(Effect.fail(error)),
+          ),
+        });
+        yield* withUpdates({ updater: { ...updater, service } }, (updates) =>
+          Effect.gen(function* () {
+            const check = yield* Effect.forkChild(updates.check);
+            yield* Deferred.await(updater.checking);
+            const a = build("0.1.1", "a");
+            yield* updater.publish(a);
+            yield* waitFor(updates, "ready");
+            const install = yield* Effect.forkChild(updates.install);
+            yield* Effect.yieldNow;
+            assert.deepStrictEqual(updater.claimed, []);
+            yield* Deferred.succeed(updater.gate, undefined);
+            yield* Fiber.join(check);
+            assert.isTrue(yield* Fiber.join(install));
+            assert.strictEqual(updater.claimed[0], a);
+            assert.isUndefined(updates.current().notInstalled);
+          }),
+        );
+      }),
+  );
+
+  it.effect.each(["install", "installOnQuit"] as const)(
+    "%s keeps the original object across a queued look, even at the same version",
+    (choice) =>
+      Effect.gen(function* () {
+        const updater = preparedMac();
+        const a = build("0.1.1", "a");
+        const b = build(a.version, "b");
+        let stops = 0;
+        yield* withUpdates(
+          {
+            updater,
+            options: {
+              stopHelpers: Effect.sync(() => {
+                stops++;
+              }),
+            },
+          },
+          (updates) =>
+            Effect.gen(function* () {
+              const empty = updates[choice];
+              yield* updater.publish(a);
+              yield* waitFor(updates, "ready");
+              const before = updates[choice];
+              const check = yield* Effect.forkChild(updates.check);
+              yield* Deferred.await(updater.checking);
+              const queued = yield* Effect.forkChild(updates[choice]);
+              yield* Effect.yieldNow;
+              yield* updater.publish(b);
+              yield* Deferred.succeed(updater.gate, undefined);
+              yield* Fiber.join(check);
+              assert.isFalse(yield* Fiber.join(queued));
+              assert.isFalse(yield* before);
+              assert.isFalse(yield* empty);
+              assert.strictEqual(stops, 0);
+              assert.isUndefined(updates.current().notInstalled);
+              assert.isTrue(yield* updates[choice]);
+              assert.strictEqual(stops, 1);
+              assert.strictEqual(updater.claimed[0], b);
+              assert.strictEqual(
+                updater.calls.at(-1),
+                "quitForUpdate relaunch=" + (choice === "install"),
+              );
+            }),
+        );
+      }),
+  );
+
+  it.effect.each(["working", "stopping", "unconfirmed"] as const)(
+    "leaves a replacement available if it arrives while %s",
+    (stage) =>
+      Effect.gen(function* () {
+        const updater = preparedMac();
+        const { activity, setIdle, state } = yield* fakeActivity;
+        const a = build("0.1.1", "a");
+        const b = build(stage === "working" ? "0.1.2" : a.version, "b");
+        const stopped = yield* Deferred.make<void>();
+        const resume = yield* Deferred.make<void>();
+        const calls: string[] = [];
+        const options = {
+          stopHelpers: Effect.gen(function* () {
+            calls.push("stop");
+            yield* Deferred.succeed(stopped, undefined);
+            yield* Deferred.await(resume);
+          }),
+          restartHelpers: Effect.sync(() => {
+            calls.push("restart");
+          }),
+        };
+        yield* withUpdates({ updater, activity, options }, (updates) =>
+          Effect.gen(function* () {
+            yield* updater.publish(a);
+            yield* waitFor(updates, "ready");
+            yield* setIdle(stage !== "working");
+            const owner = yield* Effect.forkChild(updates.install);
+            yield* waitFor(updates, "installing");
+            if (stage !== "working") yield* Deferred.await(stopped);
+            state.confirmed = stage !== "unconfirmed";
+            const joined = updates.installOnQuit;
+            yield* updater.publish(b);
+            yield* waitFor(updates, "ready");
+            yield* setIdle(true);
+            yield* Deferred.succeed(resume, undefined);
+            assert.isFalse(yield* Fiber.join(owner));
+            assert.isFalse(yield* joined);
+            assert.isFalse(state.held);
+            assert.deepStrictEqual(calls, stage === "working" ? [] : ["stop", "restart"]);
+            assert.deepStrictEqual(updater.claimed, []);
+            assert.deepStrictEqual(updates.current().state, { phase: "ready", version: b.version });
+            assert.isUndefined(updates.current().notInstalled);
+            state.confirmed = true;
+            assert.isTrue(yield* updates.installOnQuit);
+            assert.strictEqual(updater.claimed[0], b);
+          }),
+        );
+      }),
+  );
+
+  it.effect("pins quit before reachability and lets a queued request be interrupted", () =>
+    Effect.gen(function* () {
+      const updater = preparedMac();
+      const { activity } = yield* fakeActivity;
+      const asked = yield* Deferred.make<void>();
+      const answer = yield* Deferred.make<boolean>();
+      const reachable = Deferred.succeed(asked, undefined).pipe(
+        Effect.andThen(Deferred.await(answer)),
+      );
+      yield* withUpdates({ updater, activity: { ...activity, reachable } }, (updates) =>
+        Effect.gen(function* () {
+          yield* updater.publish(build("0.1.1", "a"));
+          yield* waitFor(updates, "ready");
+          const quit = yield* Effect.forkChild(updates.installOnQuit);
+          yield* Deferred.await(asked);
+          const check = yield* Effect.forkChild(updates.check);
+          yield* Deferred.await(updater.checking);
+          const queued = yield* Effect.forkChild(updates.install);
+          yield* Effect.yieldNow;
+          yield* Fiber.interrupt(queued);
+          const next = build("0.1.2", "b");
+          yield* updater.publish(next);
+          yield* Deferred.succeed(answer, true);
+          yield* Deferred.succeed(updater.gate, undefined);
+          yield* Fiber.join(check);
+          assert.isFalse(yield* Fiber.join(quit));
+          assert.deepStrictEqual(updater.claimed, []);
+          assert.isTrue(yield* updates.install);
+          assert.strictEqual(updater.claimed[0], next);
+        }),
+      );
+    }),
+  );
+
+  it.effect.each(["working", "stopping", "confirming", "handoff"] as const)(
+    "propagates owner interruption while %s without allowing a retry",
+    (stage) =>
+      Effect.gen(function* () {
+        const updater = preparedMac();
+        const { activity, state, setIdle } = yield* fakeActivity;
+        const entered = yield* Deferred.make<void>();
+        const pause = Deferred.succeed(entered, undefined).pipe(Effect.andThen(Effect.never));
+        let stops = 0;
+        const stopHelpers = Effect.sync(() => {
+          stops++;
+        }).pipe(Effect.andThen(stage === "stopping" ? pause : Effect.void));
+        const device = {
+          ...activity,
+          idleChanges: stage === "working" ? Stream.fromEffect(pause) : activity.idleChanges,
+          confirmStopped: stage === "confirming" ? pause : activity.confirmStopped,
+        };
+        const service =
+          stage === "handoff"
+            ? { ...updater.service, quitForUpdate: () => pause }
+            : updater.service;
+        yield* withUpdates(
+          { updater: { ...updater, service }, activity: device, options: { stopHelpers } },
+          (updates) =>
+            Effect.gen(function* () {
+              yield* updater.publish(build("0.1.1", "a"));
+              yield* waitFor(updates, "ready");
+              yield* setIdle(stage !== "working");
+              const owner = yield* Effect.forkChild(updates.install);
+              yield* Deferred.await(entered);
+              const waiter = yield* Effect.forkChild(updates.installOnQuit);
+              yield* Effect.yieldNow;
+              assert.isUndefined(waiter.pollUnsafe());
+              yield* Fiber.interrupt(owner);
+              yield* Effect.yieldNow;
+              assert.isDefined(waiter.pollUnsafe());
+              assert.isTrue(Exit.hasInterrupts(yield* Fiber.await(waiter)));
+              assert.isTrue(Exit.hasInterrupts(yield* Effect.exit(updates.install)));
+              assert.isFalse(state.held);
+              assert.strictEqual(stops, stage === "working" ? 0 : 1);
+              assert.strictEqual(updater.claimed.length, stage === "handoff" ? 1 : 0);
+              assert.isUndefined(updates.current().notInstalled);
+            }),
+        );
+      }),
+  );
+
+  it.effect("interrupts a waiter without changing the original quit or a surviving join", () =>
+    Effect.gen(function* () {
+      const updater = preparedMac();
+      const { activity, setIdle } = yield* fakeActivity;
+      yield* withUpdates({ updater, activity }, (updates) =>
+        Effect.gen(function* () {
+          const a = build("0.1.1", "a");
+          yield* updater.publish(a);
+          yield* waitFor(updates, "ready");
+          yield* setIdle(false);
+          const owner = yield* Effect.forkChild(updates.installOnQuit);
+          yield* waitFor(updates, "installing");
+          const waiter = yield* Effect.forkChild(updates.install);
+          const survivor = yield* Effect.forkChild(updates.install);
+          yield* Effect.yieldNow;
+          yield* Fiber.interrupt(waiter);
+          assert.isUndefined(owner.pollUnsafe());
+          assert.isUndefined(survivor.pollUnsafe());
+          yield* setIdle(true);
+          assert.isTrue(yield* Fiber.join(owner));
+          assert.isTrue(yield* Fiber.join(survivor));
+          assert.isTrue(yield* updates.install);
+          assert.deepStrictEqual(updater.claimed, [a]);
+          assert.strictEqual(updater.calls.at(-1), "quitForUpdate relaunch=false");
+        }),
+      );
+    }),
+  );
+
+  for (const choice of ["install", "installOnQuit"] as const) {
+    it.effect.each(["returned", "interrupted", "releasing"] as const)(
+      choice + " recovers the original handoff (%s) after a replacement was announced",
+      (stage) =>
+        Effect.gen(function* () {
+          const updater = preparedMac();
+          const a = build("0.1.1", "a");
+          const b = stage === "returned" ? build("0.1.2", "b") : Object.freeze({ ...a });
+          const entered = yield* Deferred.make<void>();
+          const release = yield* Deferred.make<void>();
+          const recovered = yield* Deferred.make<Fiber.Fiber<unknown, unknown>>();
+          let recoveries = 0;
+          const pause = Deferred.succeed(entered, undefined).pipe(
+            Effect.andThen(Deferred.await(release)),
+          );
+          const { activity } = yield* fakeActivity;
+          const service = ElectronUpdater.of({
+            ...updater.service,
+            quitForUpdate: (options) =>
+              stage === "interrupted" && updater.claimed.at(-1) === a
+                ? pause
+                : updater.service.quitForUpdate(options),
+          });
+          yield* withUpdates(
+            {
+              updater: { ...updater, service },
+              activity: {
+                ...activity,
+                holdForUpdate: Effect.acquireRelease(activity.holdForUpdate, () =>
+                  stage === "releasing" ? pause : Effect.void,
+                ),
+              },
+              options: {
+                restartHelpers: Effect.gen(function* () {
+                  recoveries++;
+                  yield* Deferred.succeed(recovered, yield* Effect.fiber);
+                }),
+              },
+            },
+            (updates) =>
+              Effect.gen(function* () {
+                yield* updater.publish(a);
+                yield* waitFor(updates, "ready");
+                const owner = yield* Effect.forkChild(updates[choice]);
+                if (stage === "returned") assert.isTrue(yield* Fiber.join(owner));
+                else yield* Deferred.await(entered);
+                if (stage === "interrupted") yield* Fiber.interrupt(owner);
+                assert.strictEqual(updates.current().state.phase, "restarting");
+                yield* updater.publish(b);
+                yield* waitFor(updates, "ready");
+                const early = updates.install;
+                yield* updater.emit("error", new Error("handoff failed"));
+                yield* Deferred.succeed(release, undefined);
+                yield* Fiber.await(owner);
+                yield* Effect.yieldNow;
+                assert.strictEqual(updates.current().notInstalled?.version, a.version);
+                assert.isTrue(Exit.isSuccess(yield* Fiber.await(yield* Deferred.await(recovered))));
+                assert.strictEqual(recoveries, 1);
+                assert.isFalse(yield* early);
+                assert.deepStrictEqual(updates.current().state, {
+                  phase: "ready",
+                  version: b.version,
+                });
+                assert.deepStrictEqual(updater.claimed, [a]);
+                assert.isTrue(yield* updates.install);
+                assert.strictEqual(updater.claimed[1], b);
+              }),
+          );
+        }),
+    );
+
+    for (const failure of ["install", "event"] as const) {
+      it.effect.each(["0.1.1", "0.1.2"])(
+        choice + " preserves a replacement at %s while recording an " + failure + " error",
+        (version) =>
+          Effect.gen(function* () {
+            const a = build("0.1.1", "a");
+            const b = build(version, "b");
+            const updater = preparedMac();
+            const saving = yield* Deferred.make<void>();
+            const release = yield* Deferred.make<void>();
+            const recovering = yield* Deferred.make<Fiber.Fiber<unknown, unknown>>();
+            const resume = yield* Deferred.make<void>();
+            let recoveries = 0;
+            const error = new ElectronUpdaterError({ operation: "install", cause: "broken" });
+            const service = ElectronUpdater.of({
+              ...updater.service,
+              install: (options) =>
+                failure === "install" && updater.claimed.at(-1) === a
+                  ? Effect.fail(error)
+                  : updater.service.install(options),
+            });
+            yield* withUpdates(
+              {
+                updater: { ...updater, service },
+                options: {
+                  restartHelpers: Effect.gen(function* () {
+                    recoveries++;
+                    yield* Deferred.succeed(recovering, yield* Effect.fiber);
+                    yield* Deferred.await(resume);
+                  }),
+                },
+                fileSystem: (real) =>
+                  FileSystem.FileSystem.of({
+                    ...real,
+                    writeFileString: (path, data, options) =>
+                      Deferred.succeed(saving, undefined).pipe(
+                        Effect.andThen(Deferred.await(release)),
+                        Effect.andThen(real.writeFileString(path, data, options)),
+                      ),
+                  }),
+              },
+              (updates) =>
+                Effect.gen(function* () {
+                  yield* updater.publish(a);
+                  yield* waitFor(updates, "ready");
+                  const first = yield* Effect.forkChild(updates[choice]);
+                  if (failure === "event") {
+                    assert.isTrue(yield* Fiber.join(first));
+                    yield* updater.emit("error", error);
+                  }
+                  yield* Deferred.await(saving);
+                  yield* updater.publish(b);
+                  yield* waitFor(updates, "ready");
+                  const duringWrite = updates.install;
+                  if (failure === "event") {
+                    assert.isFalse(yield* updates.installOnQuit);
+                    assert.isFalse(yield* duringWrite);
+                  }
+                  yield* Deferred.succeed(release, undefined);
+                  const recovery = yield* Deferred.await(recovering);
+                  const duringRecovery = updates.installOnQuit;
+                  yield* updater.emit("error", error);
+                  if (failure === "event") {
+                    assert.isFalse(yield* updates.install);
+                    assert.isFalse(yield* duringRecovery);
+                  }
+                  yield* Deferred.succeed(resume, undefined);
+                  assert.isTrue(Exit.isSuccess(yield* Fiber.await(recovery)));
+                  if (failure === "install") assert.isFalse(yield* Fiber.join(first));
+                  assert.strictEqual(recoveries, 1);
+                  assert.isFalse(yield* duringWrite);
+                  assert.isFalse(yield* duringRecovery);
+                  assert.strictEqual(updates.current().notInstalled?.version, a.version);
+                  assert.deepStrictEqual(updates.current().state, { phase: "ready", version });
+                  assert.deepStrictEqual(updater.claimed, [a]);
+                  assert.isTrue(yield* updates.install);
+                  assert.strictEqual(updater.claimed[1], b);
+                }),
+            );
+          }),
+      );
+    }
+  }
+
+  it.effect("recovers helpers after a failed handoff without restoring the consumed choice", () =>
+    Effect.gen(function* () {
+      const updater = preparedMac(true);
+      let restarts = 0;
+      const restartHelpers = Effect.sync(() => {
+        restarts++;
+      });
+      yield* withUpdates({ updater, options: { restartHelpers } }, (updates) =>
+        Effect.gen(function* () {
+          const a = build("0.1.1", "a");
+          yield* updater.publish(a);
+          yield* waitFor(updates, "ready");
+          const request = updates.install;
+          assert.isFalse(yield* request);
+          assert.isFalse(yield* request);
+          assert.isFalse(yield* updates.installOnQuit);
+          assert.strictEqual(restarts, 1);
+          assert.strictEqual(updates.current().state.phase, "failed");
+          assert.strictEqual(updates.current().notInstalled?.version, a.version);
+          assert.deepStrictEqual(updater.claimed, [a]);
+        }),
+      );
+    }),
   );
 });

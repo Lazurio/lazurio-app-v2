@@ -324,6 +324,31 @@ export const make = Effect.fn("Updates.make")(function* (options: UpdatesOptions
 
     const look = Effect.suspend(() => {
       if (latest.state.phase !== phase || hasPreparedAttempt()) return Effect.void;
+      if (mac?.check) {
+        const previous = mac.current();
+        const ready = previous && mac.isPrepared(previous) ? previous : undefined;
+        // The session owns both requests. Even an interrupted cache lookup can displace
+        // the previous preparation. Reconcile before releasing the transition permit.
+        const request = mac.check(ready?.version);
+        return (
+          phase === "ready"
+            ? request
+            : setState({ phase: "checking" }).pipe(Effect.andThen(request))
+        ).pipe(
+          Effect.onExit((exit) => {
+            const next = Exit.isSuccess(exit) ? Option.getOrElse(exit.value, () => ready) : ready;
+            if (next && mac.isPrepared(next) && offered(next.version)) {
+              if (latest.state.phase === "ready" && latest.state.version === next.version)
+                return Effect.void;
+              return setState({ phase: "ready", version: next.version });
+            }
+            return Exit.isSuccess(exit) && Option.isNone(exit.value)
+              ? setState({ phase: "idle" })
+              : setState({ phase: "failed", problem: "electron-updater failed to check" });
+          }),
+          Effect.ignore,
+        );
+      }
       const request =
         phase === "ready"
           ? updater.checkForUpdates
@@ -676,18 +701,24 @@ export const make = Effect.fn("Updates.make")(function* (options: UpdatesOptions
     yield* updater.setAutoDownload(false);
     yield* updater.setAutoInstallOnAppQuit(false);
     yield* setUpdaterChannel(latest.channel);
-    yield* updater.on("update-available", (info) => run(onAvailable(info)));
-    // A look for a newer update than the ready one finds none: the ready one stays.
-    yield* updater.on("update-not-available", () => {
-      const phase = latest.state.phase;
-      run(
-        phase === "ready" || phase === "installing" || phase === "restarting"
-          ? Effect.void
-          : setState({ phase: "idle" }),
-      );
+    if (!mac?.check) {
+      yield* updater.on("update-available", (info) => run(onAvailable(info)));
+      // A look for a newer update than the ready one finds none: the ready one stays.
+      yield* updater.on("update-not-available", () => {
+        const phase = latest.state.phase;
+        run(
+          phase === "ready" || phase === "installing" || phase === "restarting"
+            ? Effect.void
+            : setState({ phase: "idle" }),
+        );
+      });
+      yield* updater.on("update-downloaded", (info) => run(onDownloaded(info)));
+    }
+    yield* updater.on("error", (error) => {
+      // Session checks report failures through their result. Keep the original
+      // handoff's error listener for failures after the request returned.
+      if (!mac?.check || Option.getOrUndefined(attempt)?.handoff) run(onError(error));
     });
-    yield* updater.on("update-downloaded", (info) => run(onDownloaded(info)));
-    yield* updater.on("error", (error) => run(onError(error)));
     yield* Effect.sleep(FIRST_CHECK).pipe(
       Effect.andThen(check.pipe(Effect.repeat(Schedule.spaced(CHECK_EVERY)))),
       Effect.forkScoped,

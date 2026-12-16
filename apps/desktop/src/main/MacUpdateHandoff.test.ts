@@ -9,7 +9,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import { layerForProcess, MacUpdateHandoff } from "./MacUpdateHandoff.ts";
 
-const fixture = () => {
+const fixture = (replyLimit?: () => AbortSignal) => {
   const calls: string[] = [];
   const checked = Deferred.makeUnsafe<void>();
   const native = Object.assign(new NodeEvents.EventEmitter(), {
@@ -30,7 +30,8 @@ const fixture = () => {
   native.on("error", (error) => updater.emit("error", error));
   native.on("update-downloaded", () => calls.push("observed"));
   updater.on("error", () => calls.push("error"));
-  const owner = layerForProcess(native, updater);
+  const limit = new AbortController();
+  const owner = layerForProcess(native, updater, replyLimit ?? (() => limit.signal));
   const request = (relaunch: boolean) =>
     Effect.gen(function* () {
       const handoff = yield* MacUpdateHandoff;
@@ -38,10 +39,109 @@ const fixture = () => {
     }).pipe(Effect.provide(owner));
   const confirm = () => native.emit("update-downloaded");
   const fail = () => native.emit("error", new Error("native"));
-  return { checked: Deferred.await(checked), calls, native, updater, request, confirm, fail };
+  const assertDetached = () => {
+    assert.strictEqual(NodeEvents.EventEmitter.getEventListeners(limit.signal, "abort").length, 0);
+    assert.strictEqual(native.listenerCount("update-downloaded"), 1);
+    assert.strictEqual(native.listenerCount("error"), 1);
+    assert.strictEqual(native.listenerCount("update-not-available"), 0);
+    assert.strictEqual(updater.listenerCount("error"), 1);
+    assert.strictEqual(updater.listenerCount("update-not-available"), 0);
+  };
+  return {
+    checked: Deferred.await(checked),
+    calls,
+    native,
+    updater,
+    request,
+    confirm,
+    fail,
+    limit,
+    assertDetached,
+  };
 };
 
 describe("MacUpdateHandoff", () => {
+  it.effect("does not issue a native request if waiting was already cancelled", () =>
+    Effect.gen(function* () {
+      const f = fixture();
+      f.limit.abort();
+      f.native.checkForUpdates = () => {
+        f.calls.push("check");
+        f.fail();
+      };
+      const error = yield* Effect.flip(f.request(false));
+      assert.deepStrictEqual(f.calls, []);
+      assert.strictEqual(error.reason, "cancelled");
+      assert.strictEqual((yield* Effect.flip(f.request(true))).reason, "used");
+      f.assertDetached();
+    }),
+  );
+
+  it.effect("detaches without a native request if the host cannot set up the wait", () =>
+    Effect.gen(function* () {
+      const f = fixture(() => {
+        throw new Error("wait setup");
+      });
+      assert.strictEqual((yield* Effect.flip(f.request(true))).reason, "failed");
+      assert.deepStrictEqual(f.calls, []);
+      f.assertDetached();
+    }),
+  );
+
+  it.effect("settles silence as unknown without allowing another attempt or a late exit", () =>
+    Effect.gen(function* () {
+      for (const relaunch of [true, false]) {
+        const f = fixture();
+        const first = yield* Effect.forkChild(Effect.flip(f.request(relaunch)));
+        yield* f.checked;
+        f.limit.abort();
+        f.assertDetached();
+        assert.strictEqual((yield* Fiber.join(first)).reason, "unknown");
+        assert.strictEqual((yield* Effect.flip(f.request(!relaunch))).reason, "used");
+        f.confirm();
+        f.fail();
+        assert.deepStrictEqual(f.calls, ["check", "observed", "error"]);
+      }
+    }),
+  );
+
+  it.effect("keeps the first of confirmation and expiry in the same native call", () =>
+    Effect.gen(function* () {
+      for (const relaunch of [true, false]) {
+        const expired = fixture();
+        expired.native.checkForUpdates = () => {
+          expired.limit.abort();
+          expired.confirm();
+        };
+        assert.strictEqual((yield* Effect.flip(expired.request(relaunch))).reason, "unknown");
+        assert.deepStrictEqual(expired.calls, ["observed"]);
+        expired.assertDetached();
+
+        const confirmed = fixture();
+        confirmed.native.checkForUpdates = () => {
+          confirmed.confirm();
+          confirmed.limit.abort();
+        };
+        yield* confirmed.request(relaunch);
+        assert.deepStrictEqual(confirmed.calls, ["observed", relaunch ? "restart" : "quit"]);
+        confirmed.assertDetached();
+      }
+    }),
+  );
+
+  it.effect("keeps expiry ahead of a confirmation nested in an earlier abort listener", () =>
+    Effect.gen(function* () {
+      const f = fixture();
+      f.limit.signal.addEventListener("abort", f.confirm, { once: true });
+      const first = yield* Effect.forkChild(Effect.flip(f.request(true)));
+      yield* f.checked;
+      f.limit.abort();
+      assert.strictEqual((yield* Fiber.join(first)).reason, "unknown");
+      assert.deepStrictEqual(f.calls, ["check", "observed"]);
+      f.assertDetached();
+    }),
+  );
+
   it.effect("rejects a restart after a failed quit even in a recreated service", () =>
     Effect.gen(function* () {
       const f = fixture();
@@ -103,7 +203,10 @@ describe("MacUpdateHandoff", () => {
     Effect.gen(function* () {
       for (const relaunch of [true, false]) {
         const f = fixture();
-        f.native.prependListener("update-downloaded", f.fail);
+        f.native.prependListener("update-downloaded", () => {
+          f.limit.abort();
+          f.fail();
+        });
         f.native.checkForUpdates = () => {
           f.confirm();
           f.updater.emit("update-not-available");
@@ -117,7 +220,10 @@ describe("MacUpdateHandoff", () => {
   it.effect("keeps the original failure when forwarding it synchronously during check", () =>
     Effect.gen(function* () {
       const f = fixture();
-      f.updater.on("error", f.confirm);
+      f.updater.on("error", () => {
+        f.limit.abort();
+        f.confirm();
+      });
       f.native.checkForUpdates = () => {
         f.fail();
         f.confirm();
@@ -180,6 +286,7 @@ describe("MacUpdateHandoff", () => {
     Effect.gen(function* () {
       const f = fixture();
       yield* Effect.scoped(Effect.forkScoped(f.request(true)).pipe(Effect.andThen(f.checked)));
+      f.assertDetached();
       f.confirm();
       assert.strictEqual((yield* Effect.flip(f.request(false))).reason, "used");
       assert.deepStrictEqual(f.calls, ["check", "observed"]);
@@ -204,9 +311,7 @@ describe("MacUpdateHandoff", () => {
         assert.strictEqual((yield* Effect.flip(f.request(true))).reason, "failed");
         f.confirm();
         assert.strictEqual((yield* Effect.flip(f.request(true))).reason, "used");
-        assert.strictEqual(f.native.listenerCount("update-downloaded"), 1);
-        assert.strictEqual(f.native.listenerCount("update-not-available"), 0);
-        assert.strictEqual(f.updater.listenerCount("error"), 1);
+        f.assertDetached();
       }
     }),
   );

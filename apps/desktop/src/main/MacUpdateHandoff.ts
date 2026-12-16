@@ -14,7 +14,7 @@ interface UpdateEvents<Event extends string> {
 class HandoffError extends Schema.TaggedError<HandoffError, { readonly brand: unique symbol }>()(
   "MacUpdateHandoffError",
   {
-    reason: Schema.Literals(["automatic", "used", "failed"]),
+    reason: Schema.Literals(["automatic", "used", "cancelled", "failed", "unknown"]),
   },
 ) {}
 
@@ -36,6 +36,8 @@ export const layerForProcess = (
     "autoDownload" | "autoInstallOnAppQuit" | "autoRunAppAfterInstall" | "quitAndInstall"
   > &
     UpdateEvents<"error" | "update-not-available">,
+  // The host bounds only the wait for a native reply, starting at handoff.
+  replyLimit: () => AbortSignal,
 ) => {
   let used = false;
   return Layer.sync(MacUpdateHandoff, () => ({
@@ -46,11 +48,14 @@ export const layerForProcess = (
         if (updater.autoDownload || updater.autoInstallOnAppQuit) {
           return resume(Effect.fail(new HandoffError({ reason: "automatic" })));
         }
+        // Reserve the one process slot even if setting up the wait fails.
         used = true;
+        let limit: AbortSignal | undefined;
         let waiting = true;
         // Claim confirmation before older listeners can emit a nested failure. Leave the
         // actual quit to the ordinary listener, after MacUpdater has seen the confirmation.
         const stopFailures = () => {
+          limit?.removeEventListener("abort", failed);
           native.off("error", failed);
           native.off("update-not-available", failed);
           updater.off("error", failed);
@@ -59,13 +64,21 @@ export const layerForProcess = (
         const detach = () => {
           waiting = false;
           stopFailures();
-          native.off("update-downloaded", stopFailures);
+          native.off("update-downloaded", claimConfirmation);
           native.off("update-downloaded", confirmed);
         };
         const failed = () => {
           if (!waiting) return;
+          // A missing reply tells us nothing about the outcome of the OS request.
+          const reason = limit?.aborted ? "unknown" : "failed";
           detach();
-          resume(Effect.fail(new HandoffError({ reason: "failed" })));
+          resume(Effect.fail(new HandoffError({ reason })));
+        };
+        const claimConfirmation = () => {
+          // An earlier abort listener can synchronously emit a native confirmation.
+          if (limit?.aborted) return failed();
+          native.off("update-downloaded", claimConfirmation);
+          stopFailures();
         };
         const confirmed = () => {
           if (!waiting) return;
@@ -83,14 +96,20 @@ export const layerForProcess = (
           );
         };
         try {
+          limit = replyLimit();
           // Observe each source before existing listeners, including native error forwarding.
           // A listener prepended later could still run ahead of these guards.
           native.prependListener("error", failed);
           native.prependListener("update-not-available", failed);
           updater.prependListener("error", failed);
           updater.prependListener("update-not-available", failed);
-          native.prependListener("update-downloaded", stopFailures);
+          native.prependListener("update-downloaded", claimConfirmation);
           native.on("update-downloaded", confirmed);
+          if (limit.aborted) {
+            detach();
+            return resume(Effect.fail(new HandoffError({ reason: "cancelled" })));
+          }
+          limit.addEventListener("abort", failed, { once: true });
           native.checkForUpdates();
         } catch {
           failed();

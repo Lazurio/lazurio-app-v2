@@ -301,10 +301,9 @@ export interface AppStatus {
   // After a sign-in of another account than the last one on this computer: its name, empty when
   // unknown (AuthClient.otherAccount); absent otherwise.
   readonly otherAccount?: string;
-  // The last sign-out ended the session here, but Lazurio Auth did not revoke its token and the
-  // app could not keep it (AuthClient.signOutUnrevoked): "retrying" while this run still tries,
-  // "expires" once nothing will and the session at Auth ends on its own.
-  readonly signOutUnrevoked?: "retrying" | "expires";
+  // Remote sign-out pending after local removal, or local restoration withheld.
+  // "unsaved" means the warning itself may not survive another restart.
+  readonly signOutUnrevoked?: "retrying" | "expires" | "blocked" | "unsaved";
   // Where the tailnets come from: the computer's IT policy, the person's own setting, the person's
   // directory at Lazurio Auth (after a sign-in), the list built into the app, or development's.
   readonly tailnetSource: "policy" | "user-setting" | "lazurio-auth" | "built-in" | "development";

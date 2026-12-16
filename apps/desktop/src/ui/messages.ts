@@ -45,13 +45,15 @@ export interface Text {
     readonly signInShort: string;
     // Another account than the last one signed in (AuthClient.otherAccount), and what to do.
     readonly otherAccount: string;
-    // A sign-out the Lazurio account has not ended yet (AppStatus.signOutUnrevoked): the label,
+    // A pending or uncertain sign-out (AppStatus.signOutUnrevoked): the label,
     // and the sentence while the app still tries again or once the sign-in expires on its own.
     readonly signOutUnfinished: string;
     // Below 560 px one button names the reason and opens the bubble with the sentence and action.
     readonly signOutUnfinishedActionNarrow: string;
     readonly signOutUnfinishedRetrying: string;
     readonly signOutUnfinishedExpires: string;
+    readonly signOutBlocked: string;
+    readonly signOutUnsaved: string;
     readonly otherAccountAction: string;
     // The action in the strip, short so that the label fits at 600 px.
     readonly otherAccountActionShort: string;
@@ -378,6 +380,7 @@ export interface DeviceText {
   readonly address: string;
   readonly remove: string;
   readonly actionFailed: string;
+  readonly signOutFailed: string;
   // "{name}" stands for the Environment's name.
   readonly switchLabel: string;
   readonly retry: string;
@@ -603,6 +606,10 @@ const cs: Text = {
       "V aplikaci jste odhlášeni. Účet Lazurio ale přihlášení této aplikace zatím nezrušil. Aplikace to zkusí znovu, jinak přihlášení časem vyprší samo.",
     signOutUnfinishedExpires:
       "V aplikaci jste odhlášeni. Účet Lazurio ale přihlášení této aplikace zatím nezrušil. Přihlášení časem vyprší samo.",
+    signOutBlocked:
+      "Odhlášení se nepodařilo dokončit. Chat zůstane zavřený. Pokud chcete pokračovat, přihlaste se znovu.",
+    signOutUnsaved:
+      "Odhlášení se nepodařilo uložit. Po restartu se účet může znovu přihlásit. Zatím počítač nikomu nepředávejte.",
     otherAccountAction: "Odhlásit a zkusit znovu",
     otherAccountActionShort: "Odhlásit",
     otherAccountActionNarrow: "Jiný účet",
@@ -796,6 +803,7 @@ const cs: Text = {
     address: "Adresa",
     remove: "Odebrat Prostředí",
     actionFailed: "To se nepovedlo. Zkuste to znovu.",
+    signOutFailed: "Odhlášení se nepodařilo dokončit. Zkontrolujte stav v hlavním okně aplikace.",
     switchLabel: "Agenti z Prostředí {name} na tomto počítači",
     retry: "Zkusit znovu",
     howToFix: "Jak to opravit",
@@ -1110,6 +1118,9 @@ const en: Text = {
       "You are signed out in the app. Your Lazurio account has not ended this app's sign-in yet. The app will try again; otherwise the sign-in will expire on its own.",
     signOutUnfinishedExpires:
       "You are signed out in the app. Your Lazurio account has not ended this app's sign-in yet. The sign-in will expire on its own.",
+    signOutBlocked: "Sign-out could not finish. Chat will stay closed. Sign in again to continue.",
+    signOutUnsaved:
+      "The app couldn’t save your sign-out. Your account may sign in again after a restart. Keep this computer with you for now.",
     otherAccountAction: "Sign out and try again",
     otherAccountActionShort: "Sign out",
     otherAccountActionNarrow: "Other account",
@@ -1304,6 +1315,7 @@ const en: Text = {
     address: "Address",
     remove: "Remove Environment",
     actionFailed: "That did not work. Try again.",
+    signOutFailed: "Sign-out could not finish. Check the status in the main app window.",
     switchLabel: "Agents from the Environment {name} on this computer",
     retry: "Try again",
     howToFix: "How to fix it",

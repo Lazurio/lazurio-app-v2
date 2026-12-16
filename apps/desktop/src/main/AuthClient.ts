@@ -238,6 +238,8 @@ export interface AuthClientOptions {
   readonly keystore: Keystore;
   // Where the sealed session lives, in the app's userData.
   readonly sessionPath: string;
+  // The existing one-shot restart warning also applies before session restoration.
+  readonly unrevokedOnRestart?: boolean;
   // Development builds only: Linux without a keystore seals with Chromium's fixed password.
   // Otherwise a session without a keystore lives in memory only.
   readonly allowWithoutKeystore: boolean;
@@ -303,6 +305,7 @@ export interface AuthClientShape {
   readonly revokeLeftOver: Effect.Effect<void>;
   // The last sign-out's token was neither revoked nor kept to try again; a sign-in clears it.
   readonly signOutUnrevoked: Effect.Effect<boolean>;
+  readonly signOutLocalProblem: Effect.Effect<Option.Option<"blocked" | "unsaved">>;
   // Whether this run still tries to revoke it: its token waits in memory for revokeLeftOver.
   readonly signOutRetries: Effect.Effect<boolean>;
   // `origin` is `https://<the host of the Environment's Launchpad>`.
@@ -704,8 +707,11 @@ export const layer = (options: AuthClientOptions) =>
       // The token of the last sign-out that was neither revoked nor kept, until a later attempt
       // in this run revokes it or a sign-in starts anew.
       let unrevokedAtSignOut: Option.Option<string> = Option.none();
-      // An earlier run's sign-out stayed unrevoked (the mark); its token is gone with that run.
+      // An earlier run left an anonymous warning on disk or in the restart arguments.
       let unrevokedEarlier = false;
+      // A warning is not an account identifier. A remaining file cannot be used or
+      // discarded on that evidence alone, even if a remote revocation succeeds.
+      let localProblem: "blocked" | "unsaved" | undefined;
       const markUnrevoked = (marked: boolean) =>
         (marked
           ? fileSystem
@@ -767,6 +773,11 @@ export const layer = (options: AuthClientOptions) =>
           );
           savedSession = { sessionId: saved.sessionId, refreshToken: saved.refreshToken };
           retained = [];
+          // A fresh in-memory sign-in may first persist on a later rotation.
+          if (localProblem !== undefined || unrevokedEarlier || Option.isSome(unrevokedAtSignOut)) {
+            localProblem = undefined;
+            yield* markUnrevoked(false);
+          }
         },
         Effect.catch(() =>
           Effect.logWarning(
@@ -792,7 +803,12 @@ export const layer = (options: AuthClientOptions) =>
         const exists = yield* fileSystem
           .exists(options.sessionPath)
           .pipe(Effect.orElseSucceed(() => true));
-        if (!exists) return Option.none<Session>();
+        if (!exists) {
+          localProblem = undefined;
+          return Option.none<Session>();
+        }
+        // Only a queued revocation can justify inspecting this file for cleanup.
+        if (localProblem !== undefined && unrevoked.length === 0) return Option.none<Session>();
         const opened = yield* openSealed(options.sessionPath).pipe(
           Effect.map(decodeSessionRecord),
           Effect.orElseSucceed(() => Option.none<typeof SessionRecord.Type>()),
@@ -812,9 +828,10 @@ export const layer = (options: AuthClientOptions) =>
         // Before even migrating a legacy record, and before publishing any signed-in state.
         if (unrevoked.includes(opened.value.refreshToken)) {
           retained = [opened.value.refreshToken];
-          yield* removeSession;
+          if (yield* removeSession) localProblem = undefined;
           return Option.none<Session>();
         }
+        if (localProblem !== undefined) return Option.none<Session>();
         const existingSessionId = opened.value.sessionId?.trim();
         const restoredSessionId =
           existingSessionId !== undefined && existingSessionId.length > 0
@@ -910,7 +927,9 @@ export const layer = (options: AuthClientOptions) =>
       const endSession = Effect.gen(function* () {
         const ended = session;
         session = Option.none();
-        const removed = yield* removeSession;
+        // A second sign-out, or one for a memory-only replacement, must not
+        // remove an unrelated file withheld on the strength of a warning.
+        const removed = localProblem === undefined && (yield* removeSession);
         if (Option.isSome(ended)) {
           yield* SubscriptionRef.set(chatAccountRef, SIGNED_OUT_CHAT_ACCOUNT);
           yield* SubscriptionRef.set(state, "signedOut");
@@ -1244,7 +1263,6 @@ export const layer = (options: AuthClientOptions) =>
               yield* saveSession(next);
               unrevokedAtSignOut = Option.none();
               unrevokedEarlier = false;
-              yield* markUnrevoked(false);
               yield* SubscriptionRef.set(chatAccountRef, chatAccountSnapshotOf(session));
               yield* SubscriptionRef.set(state, "signedIn");
             }),
@@ -1319,26 +1337,26 @@ export const layer = (options: AuthClientOptions) =>
         );
         if (answered.size > 0) {
           yield* files.withPermits(1)(
-            Effect.suspend(() => {
+            Effect.gen(function* () {
               unrevoked = unrevoked.filter((token) => !answered.has(token));
-              return saveRevocations();
+              yield* saveRevocations();
+              const pending = Option.getOrUndefined(unrevokedAtSignOut);
+              if (
+                pending !== undefined &&
+                outcomes.some(([token, outcome]) => token === pending && outcome === "revoked")
+              ) {
+                unrevokedAtSignOut = Option.none();
+                if (localProblem === undefined) yield* markUnrevoked(false);
+              }
             }),
           );
-        }
-        const pending = Option.getOrUndefined(unrevokedAtSignOut);
-        if (
-          pending !== undefined &&
-          outcomes.some(([token, outcome]) => token === pending && outcome === "revoked")
-        ) {
-          unrevokedAtSignOut = Option.none();
-          yield* markUnrevoked(false);
         }
         return new Map(outcomes);
       }, revoking.withPermits(1));
 
-      unrevokedEarlier = yield* fileSystem
-        .exists(unrevokedMarkPath)
-        .pipe(Effect.orElseSucceed(() => false));
+      const marked = yield* fileSystem.exists(unrevokedMarkPath).pipe(Effect.option);
+      unrevokedEarlier = !Option.contains(marked, false) || options.unrevokedOnRestart === true;
+      if (unrevokedEarlier) localProblem = Option.contains(marked, true) ? "blocked" : "unsaved";
       // One sign-in at a time, here or elsewhere.
       const oneSignIn = (elsewhere: boolean) =>
         Effect.suspend(() => {
@@ -1529,13 +1547,15 @@ export const layer = (options: AuthClientOptions) =>
                 }
                 kept = yield* leaveToRevoke(token);
               }
-              // Not kept: the warning is marked before Auth is asked, so a quit while it answers
-              // leaves it for the next start; the revocation, once through, removes it.
-              if (!kept && Option.isSome(session)) {
-                unrevokedAtSignOut = Option.some(Redacted.value(session.value.refreshToken));
-                yield* markUnrevoked(true);
+              // Record uncertainty before contacting Auth. A remote answer cannot
+              // establish that the local file was removed.
+              const markedHere = !kept && (yield* markUnrevoked(true));
+              const result = yield* endSession;
+              if (!kept && Option.isSome(result.ended)) {
+                unrevokedAtSignOut = Option.some(Redacted.value(result.ended.value.refreshToken));
+                if (!result.removed) localProblem = markedHere ? "blocked" : "unsaved";
               }
-              return { ...(yield* endSession), kept };
+              return { ...result, kept };
             }),
           );
           const { ended, removed, kept } = ending;
@@ -1554,10 +1574,14 @@ export const layer = (options: AuthClientOptions) =>
             }
             revoked = outcome === "revoked";
           }
-          if (!removed) return yield* new SignOutError({ reason: "session-not-removed" });
+          if (!removed && Option.isSome(ended))
+            return yield* new SignOutError({ reason: "session-not-removed" });
           if (!kept && !revoked) return yield* new SignOutError({ reason: "revocation-not-saved" });
         }).pipe(Effect.withSpan("AuthClient.signOut")),
         signOutUnrevoked: Effect.sync(() => Option.isSome(unrevokedAtSignOut) || unrevokedEarlier),
+        signOutLocalProblem: Effect.sync(() =>
+          Option.isNone(session) ? Option.fromNullishOr(localProblem) : Option.none(),
+        ),
         signOutRetries: Effect.sync(() =>
           Option.match(unrevokedAtSignOut, {
             onNone: () => false,

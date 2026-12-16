@@ -6,7 +6,7 @@ import * as NodeFS from "node:fs";
 import { afterEach, assert, it, vi } from "@effect/vitest";
 
 import { childGoneCleanup } from "./child-process-gone-cleanup.ts";
-import { removeUserData, temporaryUserData } from "./user-data.ts";
+import { REMOVE_USER_DATA_OPTIONS, removeUserData, temporaryUserData } from "./user-data.ts";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -31,7 +31,7 @@ const fixture = () => {
 it("needs no callback from a missing or unstarted server", async () => {
   const { cleanup, server } = fixture();
   await cleanup.run(undefined, undefined, undefined);
-  await cleanup.run(undefined, undefined, { ...server, listening: false });
+  await childGoneCleanup().run(undefined, undefined, { ...server, listening: false });
   assert.strictEqual(server.close.mock.calls.length, 0);
 });
 
@@ -105,4 +105,77 @@ it("distinguishes a missing server callback from a pending Electron close", asyn
   const message = await result.catch((failure: Error) => failure.message);
   assert.strictEqual(message, "GPU test: server close pending");
   assert.strictEqual(writes.length, 1);
+});
+
+it.each(["resolve", "reject"])(
+  "reports pending removal and stops the server only once on late %s",
+  async (settlement) => {
+    const { cleanup, server, child, writes } = fixture();
+    const profile = temporaryUserData();
+    const removal = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+    const rm = vi.spyOn(NodeFS.promises, "rm").mockImplementation(() => {
+      started.resolve();
+      return removal.promise;
+    });
+    try {
+      Object.assign(child, { exitCode: 0 });
+      const result = cleanup.run({ process: () => child, close: async () => {} }, profile, server);
+      await started.promise;
+      assert.strictEqual(server.close.mock.calls.length, 0);
+      assert.isTrue(
+        rm.mock.calls[0]?.[0] === profile && rm.mock.calls[0]?.[1] === REMOVE_USER_DATA_OPTIONS,
+      );
+      const duplicate = await cleanup
+        .run(undefined, undefined, server)
+        .catch((error: Error) => error.message);
+      assert.strictEqual(duplicate, "GPU test: cleanup already started");
+      cleanup.reportPending();
+      cleanup.reportPending();
+      assert.strictEqual(server.close.mock.calls.length, 1);
+      if (settlement === "reject") removal.reject(new Error(profile));
+      else removal.resolve();
+      const message = await result.catch((error: Error) => error.message);
+      assert.isTrue(String(message).startsWith("GPU test: profile removal pending"));
+      assert.strictEqual(
+        String(message).includes("profile removal failed"),
+        settlement === "reject",
+      );
+      assert.isFalse([message, ...writes].join("").includes(profile));
+      assert.strictEqual(rm.mock.calls.length, 1);
+      assert.strictEqual(server.closeAllConnections.mock.calls.length, 1);
+      assert.strictEqual(server.close.mock.calls.length, 1);
+    } finally {
+      removeUserData(profile);
+    }
+  },
+);
+
+it("preserves close and removal failures when the remaining budget expires on the server", async () => {
+  const { cleanup, child, server, writes } = fixture();
+  const profile = temporaryUserData();
+  const error = new Error(profile);
+  const closing = Promise.withResolvers<(error?: Error) => void>();
+  server.close.mockImplementation((done) => closing.resolve(done));
+  vi.spyOn(NodeFS.promises, "rm").mockRejectedValue(error);
+  try {
+    Object.assign(child, { signalCode: "SIGTERM" });
+    const result = cleanup.run(
+      { process: () => child, close: () => Promise.reject(error) },
+      profile,
+      server,
+    );
+    const done = await closing.promise;
+    cleanup.reportPending();
+    done(error);
+    const message = await result.catch((failure: Error) => failure.message);
+    assert.isTrue(String(message).startsWith("GPU test: Electron close rejected"));
+    assert.isTrue(
+      String(message).endsWith("profile removal failed; server close pending; server close failed"),
+    );
+    assert.isFalse([message, ...writes].join("").includes(profile));
+    assert.strictEqual(server.close.mock.calls.length, 1);
+  } finally {
+    removeUserData(profile);
+  }
 });

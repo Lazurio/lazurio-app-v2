@@ -1,8 +1,11 @@
+// @effect-diagnostics-next-line nodeBuiltinImport:off - Keep the Vitest hook deadline live during profile removal.
+import * as NodeFS from "node:fs";
+
 import type { ElectronApplication } from "playwright-core";
 
 import { observeClose } from "./native-chat-close.ts";
 import { readQuitSteps } from "./quit-state.ts";
-import { removeUserData } from "./user-data.ts";
+import { REMOVE_USER_DATA_OPTIONS } from "./user-data.ts";
 
 interface PageServer {
   readonly listening: boolean;
@@ -13,6 +16,7 @@ interface PageServer {
 // The nested suite has one 60 s hook budget. Vitest can finish that hook while
 // its promise is still pending. The surrounding hook reports what is left, without waiting.
 export const childGoneCleanup = () => {
+  let started = false;
   let pending: (() => void) | undefined;
 
   const run = async (
@@ -20,6 +24,10 @@ export const childGoneCleanup = () => {
     profile: string | undefined,
     server: PageServer | undefined,
   ) => {
+    // One instance belongs to the suite's single afterAll, including its late callbacks.
+    if (started) throw new Error("GPU test: cleanup already started");
+    started = true;
+    let expired = false;
     const failures: string[] = [];
     const fail = (message: string) => {
       failures.push(message);
@@ -59,7 +67,6 @@ export const childGoneCleanup = () => {
           child.signalCode !== null ? "signalled" : child.exitCode !== null ? "exited" : "running";
         fail(`Electron close ${result}, process=${state}, last=${last}, ${trace}`);
       };
-      let expired = false;
       pending = () => {
         expired = true;
         report("pending");
@@ -75,19 +82,25 @@ export const childGoneCleanup = () => {
       }
       pending = undefined;
       // Never remove a profile on a late settlement or while the owner may still use it.
-      if (child.exitCode !== null || child.signalCode !== null) {
+      if (profile !== undefined && (child.exitCode !== null || child.signalCode !== null)) {
+        pending = () => {
+          expired = true;
+          fail("profile removal pending");
+          void stopServer(true);
+        };
         try {
-          removeUserData(profile);
+          await NodeFS.promises.rm(profile, REMOVE_USER_DATA_OPTIONS);
         } catch {
           fail("profile removal failed");
         }
+        pending = undefined;
       } else if (profile !== undefined) {
         fail("profile retained: exit unconfirmed");
       }
     } else if (profile !== undefined) {
       fail("profile retained: launch unconfirmed");
     }
-    await stopServer();
+    if (!expired) await stopServer();
     if (failures.length) throw new Error(`GPU test: ${failures.join("; ")}`);
   };
 

@@ -1437,6 +1437,115 @@ const build = (version: string, marker: string): Preparation =>
   });
 
 describe("Updates with an injected Mac preparation", () => {
+  it.effect("keeps scheduled and manual checks out of a handoff and its recovery", () =>
+    Effect.gen(function* () {
+      const updater = preparedMac();
+      const a = build("0.1.1", "a");
+      const b = Object.freeze({ ...a });
+      const recovering = yield* Deferred.make<Fiber.Fiber<unknown, unknown>>();
+      const resume = yield* Deferred.make<void>();
+      const restartHelpers = Effect.gen(function* () {
+        yield* Deferred.succeed(recovering, yield* Effect.fiber);
+        yield* Deferred.await(resume);
+      });
+      yield* Deferred.succeed(updater.gate, undefined);
+      yield* withUpdates({ updater, options: { restartHelpers } }, (updates) =>
+        Effect.gen(function* () {
+          yield* updater.publish(a);
+          yield* waitFor(updates, "ready");
+          assert.isTrue(yield* updates.installOnQuit);
+          yield* updater.publish(b);
+          yield* waitFor(updates, "ready");
+          yield* TestClock.adjust("15 seconds");
+          yield* updates.check;
+          assert.isFalse(updater.calls.includes("check"));
+          assert.isFalse(yield* updates.install);
+          assert.isUndefined(updates.current().notInstalled);
+          yield* updater.emit("error", new Error("handoff failed"));
+          const recovery = yield* Deferred.await(recovering);
+          yield* updates.check;
+          yield* TestClock.adjust("1 hour");
+          assert.isFalse(updater.calls.includes("check"));
+          assert.isFalse(yield* updates.install);
+          yield* Deferred.succeed(resume, undefined);
+          yield* Fiber.await(recovery);
+          yield* TestClock.adjust("1 hour");
+          assert.strictEqual(updater.calls.filter((call) => call === "check").length, 1);
+          assert.deepStrictEqual(updater.claimed, [a]);
+          assert.isTrue(yield* updates.install);
+          assert.strictEqual(updater.claimed[1], b);
+        }),
+      );
+    }),
+  );
+
+  it.effect("rechecks the prepared attempt when a queued check sees a new ready state", () =>
+    Effect.gen(function* () {
+      const updater = preparedMac();
+      const b = build("0.1.2", "b");
+      const { activity } = yield* fakeActivity;
+      const device = {
+        ...activity,
+        holdForUpdate: Effect.acquireRelease(activity.holdForUpdate, () => updater.publish(b)),
+      };
+      yield* withUpdates({ updater, activity: device }, (updates) =>
+        Effect.gen(function* () {
+          yield* updater.publish(build("0.1.1", "a"));
+          yield* waitFor(updates, "ready");
+          const first = yield* Effect.forkChild(updates.check);
+          yield* Deferred.await(updater.checking);
+          const install = yield* Effect.forkChild(updates.install);
+          yield* Effect.yieldNow;
+          const queued = yield* Effect.forkChild(updates.check);
+          yield* Effect.yieldNow;
+          yield* Deferred.succeed(updater.gate, undefined);
+          yield* Fiber.join(first);
+          assert.isTrue(yield* Fiber.join(install));
+          yield* Fiber.join(queued);
+          assert.deepStrictEqual(updates.current().state, { phase: "ready", version: b.version });
+          assert.strictEqual(updater.calls.filter((call) => call === "check").length, 1);
+          yield* updater.emit("update-available", { version: "0.1.3" });
+          yield* Effect.yieldNow;
+          assert.isFalse(updater.calls.includes("download"));
+          assert.deepStrictEqual(updates.current().state, { phase: "ready", version: b.version });
+        }),
+      );
+    }),
+  );
+
+  it.effect(
+    "waits for the initial check even when a preparation arrives before its rejection",
+    () =>
+      Effect.gen(function* () {
+        const updater = preparedMac();
+        const error = new ElectronUpdaterError({ operation: "check", cause: "unavailable" });
+        const service = ElectronUpdater.of({
+          ...updater.service,
+          checkForUpdates: updater.service.checkForUpdates.pipe(
+            Effect.andThen(updater.emit("error", error)),
+            Effect.andThen(Effect.fail(error)),
+          ),
+        });
+        yield* withUpdates({ updater: { ...updater, service } }, (updates) =>
+          Effect.gen(function* () {
+            const check = yield* Effect.forkChild(updates.check);
+            yield* Deferred.await(updater.checking);
+            const a = build("0.1.1", "a");
+            yield* updater.publish(a);
+            yield* waitFor(updates, "ready");
+            const install = yield* Effect.forkChild(updates.install);
+            yield* Effect.yieldNow;
+            assert.deepStrictEqual(updater.claimed, []);
+            yield* Deferred.succeed(updater.gate, undefined);
+            yield* Fiber.join(check);
+            assert.isTrue(yield* Fiber.join(install));
+            assert.strictEqual(updater.claimed[0], a);
+            assert.isUndefined(updates.current().notInstalled);
+          }),
+        );
+      }),
+  );
+
   it.effect.each(["install", "installOnQuit"] as const)(
     "%s keeps the original object across a queued look, even at the same version",
     (choice) =>

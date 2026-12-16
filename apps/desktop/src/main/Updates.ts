@@ -313,35 +313,33 @@ export const make = Effect.fn("Updates.make")(function* (options: UpdatesOptions
       );
     });
 
+  // A replacement may already be ready while the original handoff still owns the
+  // updater's untagged error events, including through helper recovery.
+  const hasPreparedAttempt = () => Option.getOrUndefined(attempt)?.expected !== undefined;
   const check = Effect.suspend(() => {
-    if (inactive) return Effect.void;
+    if (inactive || hasPreparedAttempt()) return Effect.void;
     const phase = latest.state.phase;
-    // A ready update stays ready while the app looks for a newer one, which replaces it; a failed
-    // look leaves it as it is.
-    // It takes its turn with starting an install (transitions), so no install starts under it, and
-    // a look that waited for its turn behind an install no longer runs.
-    if (phase === "ready") {
-      return Semaphore.withPermit(
-        transitions,
-        Effect.suspend(() =>
-          latest.state.phase !== "ready"
-            ? Effect.void
-            : updater.checkForUpdates.pipe(
-                Effect.catch((error) =>
-                  Effect.logWarning(
-                    "no newer update than the ready one could be found",
-                    error.message,
-                  ),
-                ),
-              ),
-        ),
+    if (phase !== "ready" && phase !== "idle" && phase !== "failed" && phase !== "no-release")
+      return Effect.void;
+
+    const look = Effect.suspend(() => {
+      if (latest.state.phase !== phase || hasPreparedAttempt()) return Effect.void;
+      const request =
+        phase === "ready"
+          ? updater.checkForUpdates
+          : setState({ phase: "checking" }).pipe(Effect.andThen(updater.checkForUpdates));
+      return request.pipe(
+        Effect.catch((error) => {
+          const nowReady = latest.state.phase === "ready";
+          return phase === "ready" || (mac && nowReady)
+            ? Effect.logWarning("no newer update than the ready one could be found", error.message)
+            : failed(error.message);
+        }),
       );
-    }
-    if (phase !== "idle" && phase !== "failed" && phase !== "no-release") return Effect.void;
-    return setState({ phase: "checking" }).pipe(
-      Effect.andThen(updater.checkForUpdates),
-      Effect.catch((error) => failed(error.message)),
-    );
+    });
+    // With an injected preparation even the initial check can announce a ready
+    // object before its promise settles. Keep its turn until the answer arrives.
+    return mac || phase === "ready" ? Semaphore.withPermit(transitions, look) : look;
   }).pipe(Effect.withSpan("Updates.check"));
 
   const onAvailable = (info: unknown) =>
@@ -349,7 +347,8 @@ export const make = Effect.fn("Updates.make")(function* (options: UpdatesOptions
       const version = decodeVersion(info);
       const ready = latest.state;
       // A late answer of a look while ready never touches an install under way.
-      if (ready.phase === "installing" || ready.phase === "restarting") return Effect.void;
+      if (hasPreparedAttempt() || ready.phase === "installing" || ready.phase === "restarting")
+        return Effect.void;
       // While an update is ready, only a newer one of the channel replaces it.
       if (
         ready.phase === "ready" &&

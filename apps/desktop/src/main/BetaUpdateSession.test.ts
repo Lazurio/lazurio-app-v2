@@ -105,6 +105,46 @@ const fixture = (
 };
 
 describe("exclusive macOS Beta update session", () => {
+  it.effect("retires the original object without reviving it on a route change", () =>
+    Effect.gen(function* () {
+      const f = fixture({ prior: true });
+      const first = Option.getOrThrow(yield* f.session.check());
+      const request = f.session.usePrepared(first, Effect.die("retired"));
+      const queued = f.session.check();
+      f.session.connectionChanged();
+      assert.isTrue(f.session.isPrepared(first));
+      f.session.retire();
+      f.session.connectionChanged();
+      assert.isUndefined(f.session.current());
+      assert.strictEqual((yield* Effect.flip(request)).reason, "refused");
+      assert.strictEqual((yield* Effect.flip(queued)).reason, "refused");
+      assert.deepStrictEqual(f.calls, ["manifest", "download"]);
+    }),
+  );
+
+  it.effect("keeps the guards until an interrupted library download settles", () =>
+    Effect.gen(function* () {
+      const f = fixture();
+      f.answer.resolve();
+      const check = yield* Effect.forkChild(f.session.check());
+      yield* Effect.promise(() => f.downloading.promise);
+      yield* Fiber.interrupt(check);
+      const detached = Promise.withResolvers<void>();
+      let releases = 0;
+      f.session.retire(() => {
+        releases++;
+        detached.resolve();
+      });
+      assert.strictEqual(releases, 0);
+      assert.isTrue(f.session.beforeRequest(zip).cancel);
+      f.finish.resolve();
+      yield* Effect.promise(() => detached.promise);
+      assert.strictEqual(releases, 1);
+      assert.isUndefined(f.session.current());
+      assert.strictEqual((yield* Effect.flip(f.session.check())).reason, "refused");
+    }),
+  );
+
   it.effect(
     "downloads in the background and distinguishes a cache hit from an observed ZIP response",
     () =>

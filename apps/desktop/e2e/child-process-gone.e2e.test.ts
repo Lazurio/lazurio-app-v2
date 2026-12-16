@@ -6,46 +6,86 @@ import * as NodeHttp from "node:http";
 // @effect-diagnostics-next-line nodeBuiltinImport:off - The test resolves the app on disk.
 import * as NodePath from "node:path";
 
-import { afterAll, assert, beforeAll, describe, it } from "@effect/vitest";
+import { afterAll, aroundAll, assert, beforeAll, describe, it } from "@effect/vitest";
 import { _electron, type ElectronApplication } from "playwright-core";
 
+import { childGoneCleanup } from "./child-process-gone-cleanup.ts";
 import { localPage } from "./local-page.ts";
-import { removeUserData, temporaryUserData } from "./user-data.ts";
+import { temporaryUserData } from "./user-data.ts";
 
 describe("Lazurio App GEN4 when Chromium's GPU process ends", () => {
-  let userData: string;
+  const cleanup = childGoneCleanup();
+  let stage = "server start";
+  let stopping = false;
+  const collect = (chunk: Buffer) => output.push(chunk.toString("utf8"));
+  let stopWatching: (() => void) | undefined;
+  let userData: string | undefined;
   let server: NodeHttp.Server;
   let app: ElectronApplication;
   const output: Array<string> = [];
 
+  aroundAll(async (runSuite) => {
+    await runSuite();
+    cleanup.reportPending();
+  });
+
   beforeAll(async () => {
-    server = NodeHttp.createServer((_request, response) => {
-      response.writeHead(200, { "content-type": "text/html" });
-      response.end("<!doctype html><title>page</title><p>page</p>");
-    });
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const address = server.address();
-    if (address === null || typeof address === "string") throw new Error("no server address");
-    userData = temporaryUserData();
-    app = await _electron.launch({
-      args: [NodePath.resolve(import.meta.dirname, "..")],
-      chromiumSandbox: process.env["LAZURIO_APP_E2E_OS_SANDBOX"] === "true",
-      env: {
-        ...process.env,
-        LAZURIO_APP_E2E: "true",
-        LAZURIO_APP_E2E_USER_DATA: userData,
-        LAZURIO_APP_E2E_REMOTE_URL: `http://127.0.0.1:${address.port}/`,
-      },
-    });
-    app.process().stdout?.on("data", (chunk: Buffer) => output.push(chunk.toString("utf8")));
-    await localPage(app, "view=unified-topbar");
+    try {
+      server = NodeHttp.createServer((_request, response) => {
+        response.writeHead(200, { "content-type": "text/html" });
+        response.end("<!doctype html><title>page</title><p>page</p>");
+      });
+      await new Promise<void>((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(0, "127.0.0.1", () => {
+          server.off("error", reject);
+          resolve();
+        });
+      });
+      if (stopping) {
+        server.close();
+        return;
+      }
+      const address = server.address();
+      if (address === null || typeof address === "string") throw new Error("no server address");
+      stage = "profile creation";
+      userData = temporaryUserData();
+      stage = "Electron launch";
+      app = await _electron.launch({
+        args: [NodePath.resolve(import.meta.dirname, "..")],
+        chromiumSandbox: process.env["LAZURIO_APP_E2E_OS_SANDBOX"] === "true",
+        env: {
+          ...process.env,
+          LAZURIO_APP_E2E: "true",
+          LAZURIO_APP_E2E_USER_DATA: userData,
+          LAZURIO_APP_E2E_REMOTE_URL: `http://127.0.0.1:${address.port}/`,
+        },
+      });
+      if (stopping) {
+        await app.close();
+        return;
+      }
+      stage = "top bar";
+      app.process().stdout?.on("data", collect);
+      await localPage(app, "view=unified-topbar");
+      stage = "GPU lookup";
+    } catch {
+      throw new Error(`GPU test: ${stage} failed`);
+    }
   });
 
   afterAll(async () => {
-    await app?.close();
-    removeUserData(userData);
-    server?.closeAllConnections();
-    await new Promise<void>((resolve) => server?.close(() => resolve()));
+    stopping = true;
+    stopWatching?.();
+    app?.process().stdout?.off("data", collect);
+    if (stage !== "passed" && stage !== "skipped") {
+      try {
+        process.stderr.write(`GPU test stopped at ${stage} before cleanup\n`);
+      } catch {
+        // Preserve the original test failure and still release the fixture.
+      }
+    }
+    await cleanup.run(app, userData, server);
   });
 
   // Resolves with the app's output from the mark on, once it has the line.
@@ -54,33 +94,51 @@ describe("Lazurio App GEN4 when Chromium's GPU process ends", () => {
       const check = () => {
         const text = output.join("").slice(from);
         if (!text.includes(line)) return;
-        app.process().stdout?.off("data", check);
+        stopWatching?.();
         resolve(text);
       };
+      stopWatching = () => app.process().stdout?.off("data", check);
       app.process().stdout?.on("data", check);
       check();
     });
 
   it("logs the GPU process's end with its type, reason and exit code only", async (context) => {
-    const gpu = await app.evaluate(
-      ({ app: electronApp }) =>
-        electronApp.getAppMetrics().find((metric) => metric.type === "GPU")?.pid,
-    );
+    const gpu = await app
+      .evaluate(
+        ({ app: electronApp }) =>
+          electronApp.getAppMetrics().find((metric) => metric.type === "GPU")?.pid,
+      )
+      .catch(() => {
+        throw new Error("GPU test: GPU lookup failed");
+      });
+    if (stopping || context.signal.aborted) return;
     // A run without a GPU process (software rendering in the browser process) has nothing to end,
     // and says so as skipped.
     if (gpu === undefined) {
+      stage = "skipped";
       context.skip();
       return;
     }
     const from = output.join("").length;
-    process.kill(gpu, "SIGKILL");
+    stage = "GPU stop";
+    try {
+      process.kill(gpu, "SIGKILL");
+    } catch {
+      throw new Error("GPU test: GPU stop failed");
+    }
+    stage = "GPU log";
     const text = await printed("child process gone", from);
     // The log's colours are no part of what it says.
     const plain = text.replaceAll(new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, "gu"), "");
     const line = plain.slice(plain.indexOf("child process gone")).split("\n").slice(0, 4).join(" ");
-    assert.match(line, /type: '?GPU'?/u);
-    assert.match(line, /reason: '?(crashed|killed|abnormal-exit)'?/u);
-    assert.match(line, /exitCode: -?\d+/u);
-    assert.notMatch(line, /serviceName|\bname:/u);
+    stage = "GPU type";
+    assert.isTrue(/type: '?GPU'?/u.test(line), stage);
+    stage = "GPU reason";
+    assert.isTrue(/reason: '?(crashed|killed|abnormal-exit)'?/u.test(line), stage);
+    stage = "GPU exit code";
+    assert.isTrue(/exitCode: -?\d+/u.test(line), stage);
+    stage = "GPU unexpected name";
+    assert.isFalse(/serviceName|\bname:/u.test(line), stage);
+    stage = "passed";
   });
 });

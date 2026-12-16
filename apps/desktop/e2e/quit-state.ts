@@ -162,11 +162,16 @@ export const quitSteps = (
   return (steps === "" ? `(no quit step written ${label})\n` : `(${label})\n${steps}\n`) + timing;
 };
 
-// stdout can contain a sign-in URL. Keep only the fixed signal of a second, held quit.
-export const quitOutput = (output: ReadonlyArray<string>): string =>
-  output.join("").split("\n").includes("lazurio-app-e2e quit-held")
-    ? "stdout observed quit-held\n"
-    : "";
+// stdout can contain a sign-in URL. Report only fixed signals from this launch.
+export const quitOutput = (output: ReadonlyArray<string>, observeWait = false): string => {
+  const lines = output.join("").split("\n");
+  const held = lines.includes("lazurio-app-e2e quit-held") ? "stdout observed quit-held\n" : "";
+  if (!observeWait) return held;
+  lines.pop(); // A partial last line cannot confirm a callback.
+  const start = lines.lastIndexOf("lazurio-app-e2e quit lazurio-device stop wait started");
+  const seen = start >= 0 && lines.includes("lazurio-app-e2e device-wait-loop", start + 1);
+  return held + `Device wait: main loop callback after 2 s ${seen ? "observed" : "unconfirmed"}\n`;
+};
 
 export const quitReport = (
   child: AppProcess | undefined,
@@ -181,7 +186,7 @@ export const quitReport = (
     ...(trace ? [trace] : []),
     `app process${trace === undefined ? ` ${child?.pid}` : ""}: exitCode ${child?.exitCode}, signal ${child?.signalCode}`,
     `its processes:\n${trace === undefined ? tree : tree.replace(/^\d+ \d+ /gmu, "")}`,
-    `quit steps:\n${quitSteps(userData, since, closeStarted)}${quitOutput(output)}`,
+    `quit steps:\n${quitSteps(userData, since, closeStarted)}${quitOutput(output, closeStarted !== undefined)}`,
   ].join("\n");
 
 interface QuitDetails {

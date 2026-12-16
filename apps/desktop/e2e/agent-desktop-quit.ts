@@ -1,6 +1,6 @@
 import type { ElectronApplication } from "playwright-core";
 
-import { quitSteps, quitStepsMark } from "./quit-state.ts";
+import { quitStepsMark, readQuitSteps } from "./quit-state.ts";
 
 // Playwright can repeat this exact log line in a colored launch error.
 const color = new RegExp(`\u001b\\[[0-9;]*m`, "gu");
@@ -53,17 +53,14 @@ const agentDesktopStart = (
     // With two possible writers the file cannot attribute a step to this generation.
     if (overlap) return "ambiguous";
     if (mark === undefined) return "unavailable";
-    try {
-      return (
-        quitSteps(profile, mark)
-          .split("\n")
-          .filter((line) => line.startsWith("quit "))
-          .slice(-12)
-          .join(", ") || "none"
-      );
-    } catch {
-      return "unavailable";
-    }
+    const trace = readQuitSteps(profile, mark);
+    if (trace === undefined) return "unavailable";
+    return (
+      trace.steps
+        .filter((line) => line.startsWith("quit "))
+        .slice(-12)
+        .join(", ") || "none"
+    );
   };
   let partial = "";
   let locked = false;

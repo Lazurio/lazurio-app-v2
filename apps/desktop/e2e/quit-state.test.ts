@@ -278,3 +278,44 @@ it("never dates a previous step from a missing, partial or unrelated final write
     removeUserData(userData);
   }
 });
+
+it("keeps the filtered steps in the first report when only the timing read fails", async () => {
+  // Apply and restore the one-shot failure on the built-in module's ESM bindings.
+  const { syncBuiltinESMExports } = process.getBuiltinModule("node:module");
+  const userData = temporaryUserData();
+  try {
+    const file = NodePath.join(userData, "e2e-restarts");
+    const steps = "quit ending the helpers\nquit lazurio-device stop wait started\n";
+    NodeFS.writeFileSync(file, "quit private-fixture\n" + steps);
+    const writes: string[] = [];
+    vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
+      writes.push(String(chunk));
+      return true;
+    });
+    const stat = vi
+      .spyOn(process.getBuiltinModule("node:fs"), "statSync")
+      .mockImplementationOnce(() => {
+        throw new Error("private-fixture");
+      });
+    syncBuiltinESMExports();
+    const result = await closeOrTell(
+      {
+        close: async () => {
+          throw new Error("private-fixture");
+        },
+      },
+      { name: "test", child: undefined, userData, output: [], timeLastStep: true },
+    ).catch((error: unknown) => (error instanceof Error ? error.message : "unknown"));
+    assert.strictEqual(result, "test: app.close() failed");
+    assert.strictEqual(stat.mock.calls.length, 1);
+    assert.isTrue(stat.mock.calls[0]?.[0] === file);
+    assert.strictEqual(writes.length, 1);
+    const report = writes.join("");
+    assert.isFalse(report.includes(userData) || report.includes("private-fixture"));
+    assert.isTrue(report.includes(steps + "last step timing unavailable"));
+  } finally {
+    vi.restoreAllMocks();
+    syncBuiltinESMExports();
+    removeUserData(userData);
+  }
+});

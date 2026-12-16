@@ -113,37 +113,52 @@ const allowed = [
 
 const fixedStep = (line: string) => allowed.some((pattern) => pattern.test(line));
 
-// The file is append-only. Its modification time estimates the last write only when the
-// snapshot still has the same size and ends with a complete, recognized step of this launch.
+// Keep a failed read distinct from a launch with no steps, including when a caller
+// saves the current snapshot before the next launch.
+export const readQuitSteps = (userData: string | undefined, since: number) => {
+  const file = restartsFile(userData);
+  if (file === undefined) return { steps: [] };
+  try {
+    const bytes = NodeFS.readFileSync(file);
+    const lines = bytes.subarray(since).toString("utf8").split("\n");
+    const complete = lines.pop() === "";
+    // Discard the first fragment if the previous launch stopped mid-line.
+    if (since > 0 && bytes[since - 1] !== 0x0a) lines.shift();
+    const lastWrite =
+      complete && fixedStep(lines.at(-1) ?? "") ? { file, size: bytes.length } : undefined;
+    return { steps: lines.filter(fixedStep), lastWrite };
+  } catch (error) {
+    // The first step creates the file. Other errors must not expose the profile path.
+    if (since === 0 && error instanceof Error && "code" in error && error.code === "ENOENT") {
+      return { steps: [] };
+    }
+    return undefined;
+  }
+};
+
+// The file is append-only. A missing modification time or a later write invalidates
+// the estimate alone. The fixed steps still describe the original snapshot.
 export const quitSteps = (
   userData: string | undefined,
   since = 0,
   closeStarted?: number,
 ): string => {
-  const file = restartsFile(userData);
-  const label = since > 0 ? "since this launch" : "of this data";
+  const trace = readQuitSteps(userData, since);
   let timing = closeStarted === undefined ? "" : "last step timing unavailable\n";
-  let steps = "";
-  try {
-    if (file !== undefined && NodeFS.existsSync(file)) {
-      const bytes = NodeFS.readFileSync(file);
-      const lines = bytes.subarray(since).toString("utf8").split("\n");
-      const complete = lines.pop() === "";
-      // Discard the first fragment if the previous launch stopped mid-line.
-      if (since > 0 && bytes[since - 1] !== 0x0a) lines.shift();
-      steps = lines.filter(fixedStep).join("\n");
-      if (closeStarted !== undefined && complete && fixedStep(lines.at(-1) ?? "")) {
-        const { size, mtimeMs } = NodeFS.statSync(file);
-        const now = Clock.Clock.defaultValue().currentTimeMillisUnsafe();
-        if (size === bytes.length && mtimeMs >= closeStarted && mtimeMs <= now) {
-          timing = `last step at +${Math.round(mtimeMs - closeStarted)} ms, age ${Math.round(now - mtimeMs)} ms (file estimate)\n`;
-        }
+  if (trace === undefined) return `(quit steps unavailable)\n${timing}`;
+  if (closeStarted !== undefined && trace.lastWrite !== undefined) {
+    try {
+      const { size, mtimeMs } = NodeFS.statSync(trace.lastWrite.file);
+      const now = Clock.Clock.defaultValue().currentTimeMillisUnsafe();
+      if (size === trace.lastWrite.size && mtimeMs >= closeStarted && mtimeMs <= now) {
+        timing = `last step at +${Math.round(mtimeMs - closeStarted)} ms, age ${Math.round(now - mtimeMs)} ms (file estimate)\n`;
       }
+    } catch {
+      // Preserve the steps and the original close failure if metadata is unavailable.
     }
-  } catch {
-    // A diagnostic read must not replace the original failure or reveal a profile path.
-    return `(quit steps unavailable)\n${timing}`;
   }
+  const label = since > 0 ? "since this launch" : "of this data";
+  const steps = trace.steps.join("\n");
   return (steps === "" ? `(no quit step written ${label})\n` : `(${label})\n${steps}\n`) + timing;
 };
 

@@ -6,6 +6,7 @@ import type { ChatAccountSnapshot } from "./AuthClient.ts";
 import { hardenSession, registerIsolatedLocalView } from "./Hardening.ts";
 import {
   applyChatText,
+  makeChatTextState,
   type ChatTextRequest,
   type ChatTextStore,
   type ChatTextResult,
@@ -201,6 +202,7 @@ export const makeChatOpening = (options: Options) => {
           apply,
         );
       };
+      const textState = makeChatTextState();
       // Capture the document, pair and flat text values at invocation, even
       // when the caller schedules this one-shot effect later.
       const runText = (
@@ -216,7 +218,7 @@ export const makeChatOpening = (options: Options) => {
         const request = Object.freeze({ ...input });
         let outcome: ReturnType<typeof applyChatText> | undefined;
         const access = runOperation(source, original, Effect.void, () => {
-          outcome = applyChatText(store, owner.issuer, original, request);
+          outcome = applyChatText(store, owner.issuer, original, request, textState);
         });
         return Effect.gen(function* () {
           if ((yield* access) !== "applied" || !outcome) return "skipped" as const;

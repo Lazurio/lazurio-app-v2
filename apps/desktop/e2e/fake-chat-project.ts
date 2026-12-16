@@ -124,10 +124,16 @@ interface Activity {
   invalid: number;
 }
 
+interface Subscription {
+  configured: boolean;
+  subscribed: boolean;
+}
+
 const serveRpc = (
   socket: NodeNet.Socket,
   head: Buffer,
   activity: Activity,
+  client: Subscription,
   prompts: readonly string[],
 ) => {
   const send = (message: unknown) => {
@@ -149,11 +155,13 @@ const serveRpc = (
     const chunk = (...values: readonly unknown[]) => send({ _tag: "Chunk", requestId, values });
     switch (tag) {
       case "subscribeServerConfig":
+        client.configured = true;
         return chunk({ version: 1, type: "snapshot", config });
       case "subscribeTerminalMetadata":
         return chunk({ type: "snapshot", terminals: [] });
       case "orchestration.subscribeShell":
         activity.shells++;
+        client.subscribed = true;
         return chunk({ kind: "snapshot", snapshot }, { kind: "synchronized" });
       case "orchestration.getArchivedShellSnapshot":
         return send({
@@ -203,6 +211,8 @@ const expires = (seconds: number) =>
 
 export const startFakeChatProject = async (directory: string, prompts: readonly string[]) => {
   const activity: Activity = { shells: 0, dispatches: 0, promptMessages: 0, invalid: 0 };
+  const tickets = new Set<string>();
+  const clients = new Set<Subscription>();
   const certificate = selfSigned([host]);
   const ca = NodePath.join(directory, "project.pem");
   NodeFS.writeFileSync(ca, certificate.cert);
@@ -231,8 +241,11 @@ export const startFakeChatProject = async (directory: string, prompts: readonly 
             expires_in: 900,
             scope: "orchestration:read orchestration:operate",
           });
-        case "POST /api/auth/websocket-ticket/rpc":
-          return json({ ticket: disposable(), expiresAt: expires(40) });
+        case "POST /api/auth/websocket-ticket/rpc": {
+          const ticket = disposable();
+          tickets.add(ticket);
+          return json({ ticket, expiresAt: expires(40) });
+        }
         case "GET /.well-known/t3/environment":
           return json(config.environment);
         case "GET /api/orchestration/shell":
@@ -254,8 +267,18 @@ export const startFakeChatProject = async (directory: string, prompts: readonly 
       socket.destroy();
       return;
     }
+    const ticket = new URL(request.url, `https://${host}`).searchParams.get("wsTicket");
+    if (!ticket || !tickets.delete(ticket)) {
+      socket.destroy();
+      return;
+    }
+    const client = { configured: false, subscribed: false };
+    clients.add(client);
     sockets.add(socket);
-    socket.on("close", () => sockets.delete(socket));
+    socket.on("close", () => {
+      clients.delete(client);
+      sockets.delete(socket);
+    });
     const accept = NodeCrypto.createHash("sha1")
       .update(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
       .digest("base64");
@@ -269,7 +292,7 @@ export const startFakeChatProject = async (directory: string, prompts: readonly 
         "",
       ].join("\r\n"),
     );
-    serveRpc(socket, head, activity, prompts);
+    serveRpc(socket, head, activity, client, prompts);
   });
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
@@ -279,6 +302,17 @@ export const startFakeChatProject = async (directory: string, prompts: readonly 
   if (!address || typeof address === "string") throw new Error("Missing test project port");
   return {
     activity,
+    // Arm before sign-in or cold launch. Late upgrades cannot reuse old tickets, and
+    // old sockets can only update their own detached records, even on a duplicate.
+    beginVisit: () => {
+      tickets.clear();
+      clients.clear();
+    },
+    hasShell: () => {
+      // Chat also opens a probe socket. Both subscriptions must belong to the same live client.
+      const configured = [...clients].filter((client) => client.configured);
+      return configured.length === 1 && configured[0]?.subscribed === true;
+    },
     env: {
       NODE_EXTRA_CA_CERTS: ca,
       LAZURIO_FAKE_UPSTREAM: `127.0.0.1:${address.port}`,

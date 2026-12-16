@@ -7,6 +7,7 @@ import * as NodePath from "node:path";
 
 import { afterEach, assert, describe, it, vi } from "@effect/vitest";
 
+import { observeDeviceWait } from "../src/main/E2eDeviceWait.ts";
 import {
   closeOrTell,
   processTree,
@@ -318,4 +319,46 @@ it("keeps the filtered steps in the first report when only the timing read fails
     syncBuiltinESMExports();
     removeUserData(userData);
   }
+});
+
+it("only accepts the complete independent callback after this Device wait on a timed close", () => {
+  const started = "lazurio-app-e2e quit lazurio-device stop wait started\n";
+  const line = "lazurio-app-e2e device-wait-loop";
+  const hidden = "private-fixture\n";
+  const seen = "Device wait: main loop callback after 2 s observed\n";
+  const unknown = "Device wait: main loop callback after 2 s unconfirmed\n";
+  assert.strictEqual(quitOutput([started, line, "\n"]), "");
+  assert.strictEqual(quitOutput([hidden, started, line, "\n"], true), seen);
+  assert.strictEqual(quitOutput([hidden, started, line], true), unknown);
+  assert.strictEqual(quitOutput([line, "\n", started], true), unknown);
+  assert.strictEqual(quitOutput([started, line, "-extra\n"], true), unknown);
+  assert.strictEqual(quitOutput([], true), unknown);
+});
+
+it("observes a separate callback only once while the Device wait remains pending", async () => {
+  vi.useFakeTimers();
+  const writes: string[] = [];
+  vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+    writes.push(String(chunk));
+    return true;
+  });
+  const observe = observeDeviceWait();
+  observe("lazurio-tailnet stop wait started");
+  observe("lazurio-device shutdown requested");
+  assert.strictEqual(vi.getTimerCount(), 0);
+  observe("lazurio-device stop wait started");
+  await vi.advanceTimersByTimeAsync(2000);
+  assert.strictEqual(writes.length, 0);
+  await vi.advanceTimersByTimeAsync(18_000);
+  assert.isTrue(writes.length === 1 && writes[0] === "lazurio-app-e2e device-wait-loop\n");
+  assert.strictEqual(vi.getTimerCount(), 0);
+});
+
+it.each(["completed", "failed"])("cancels the independent callback on stop wait %s", (result) => {
+  vi.useFakeTimers();
+  const observe = observeDeviceWait();
+  observe("lazurio-device stop wait started");
+  assert.strictEqual(vi.getTimerCount(), 1);
+  observe(`lazurio-device stop wait ${result}`);
+  assert.strictEqual(vi.getTimerCount(), 0);
 });

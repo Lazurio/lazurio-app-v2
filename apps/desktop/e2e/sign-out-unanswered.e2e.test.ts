@@ -139,7 +139,7 @@ const revocationsFile = () => NodePath.join(userData, "auth", "revocations.seale
 // the same data, and a failure shows only the current launch's steps.
 let stepsMark = 0;
 
-const launch = async () => {
+const launch = async (observeWait = false) => {
   output.length = 0;
   stepsMark = quitStepsMark(userData);
   app = await _electron.launch({
@@ -148,6 +148,7 @@ const launch = async () => {
     env: {
       ...process.env,
       LAZURIO_APP_E2E: "true",
+      LAZURIO_APP_E2E_DEVICE_WAIT_LOOP: String(observeWait),
       LAZURIO_APP_E2E_USER_DATA: userData,
       LAZURIO_APP_E2E_REMOTE_URL: ENVIRONMENT,
       LAZURIO_APP_E2E_NETWORK_MISSING: "true",
@@ -197,7 +198,7 @@ beforeAll(async () => {
   if (address === null || typeof address === "string") throw new Error("no port");
   issuer = `http://127.0.0.1:${address.port}/realms/workspace`;
   userData = temporaryUserData();
-  await launch();
+  await launch(true);
 });
 
 // Failures name the wait and its quit steps without printing the browser sign-in URL.

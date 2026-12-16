@@ -179,3 +179,45 @@ it("preserves close and removal failures when the remaining budget expires on th
     removeUserData(profile);
   }
 });
+
+it.each(["rejected", "pending"])(
+  "reports a %s close without reading the profile and stops the server even if reporting throws",
+  async (state) => {
+    const { cleanup, child, server, writes } = fixture();
+    const profile = temporaryUserData();
+    const { syncBuiltinESMExports } = process.getBuiltinModule("node:module");
+    const read = vi.spyOn(process.getBuiltinModule("node:fs"), "readFileSync");
+    try {
+      syncBuiltinESMExports();
+      vi.mocked(process.stderr.write).mockImplementation((chunk) => {
+        writes.push(String(chunk));
+        throw new Error(profile);
+      });
+      const late = Promise.withResolvers<void>();
+      const close = () =>
+        state === "rejected" ? Promise.reject(new Error(profile)) : late.promise;
+      const result = cleanup.run({ process: () => child, close }, profile, server);
+      if (state === "pending") {
+        cleanup.reportPending();
+        cleanup.reportPending();
+        assert.strictEqual(server.close.mock.calls.length, 1);
+        late.resolve();
+      }
+      const message = await result.catch((error: Error) => error.message);
+      if (state === "rejected") {
+        assert.isTrue(String(message).startsWith("GPU test: Electron close rejected"));
+      }
+      assert.isTrue(writes[0]?.includes(`Electron close ${state}, process=running`));
+      assert.isTrue(writes[0]?.includes(`promise=${state} exit=unobserved`));
+      assert.isFalse([message, ...writes].join("").includes(profile));
+      assert.isFalse(read.mock.calls.some(([path]) => String(path).includes(profile)));
+      assert.strictEqual(server.closeAllConnections.mock.calls.length, 1);
+      assert.strictEqual(server.close.mock.calls.length, 1);
+      assert.isTrue(NodeFS.existsSync(profile));
+    } finally {
+      read.mockRestore();
+      syncBuiltinESMExports();
+      removeUserData(profile);
+    }
+  },
+);

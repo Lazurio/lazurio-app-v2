@@ -4,7 +4,6 @@ import * as NodeFS from "node:fs";
 import type { ElectronApplication } from "playwright-core";
 
 import { observeClose } from "./native-chat-close.ts";
-import { readQuitSteps } from "./quit-state.ts";
 import { REMOVE_USER_DATA_OPTIONS } from "./user-data.ts";
 
 interface PageServer {
@@ -60,12 +59,11 @@ export const childGoneCleanup = () => {
       const child = app.process();
       const snapshot = observeClose(child);
       const report = (result: "pending" | "rejected") => {
+        // The hook budget may already be exhausted. Report from memory without reading the profile.
         const trace = snapshot(result);
-        const steps = readQuitSteps(profile, 0);
-        const last = steps ? (steps.steps.at(-1) ?? "none") : "unavailable";
         const state =
           child.signalCode !== null ? "signalled" : child.exitCode !== null ? "exited" : "running";
-        fail(`Electron close ${result}, process=${state}, last=${last}, ${trace}`);
+        fail(`Electron close ${result}, process=${state}, ${trace}`);
       };
       pending = () => {
         expired = true;

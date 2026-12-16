@@ -1,6 +1,8 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
@@ -15,6 +17,7 @@ import {
   keepsRunningInTray,
   loginItem,
   noticeOnce,
+  runUntilQuit,
   startQuitStep,
   startsHidden,
   trayMenu,
@@ -22,6 +25,67 @@ import {
 } from "./Lifecycle.ts";
 
 describe("Lifecycle", () => {
+  it.effect("keeps waiting for work when closing the loading window rejects its load", () =>
+    Effect.gen(function* () {
+      const quit = yield* Deferred.make<Effect.Effect<void>>();
+      const waiting = yield* Deferred.make<void>();
+      const idle = yield* Deferred.make<void>();
+      const steps: Array<string> = [];
+      const finish = Effect.gen(function* () {
+        steps.push("waiting");
+        yield* Deferred.succeed(waiting, undefined);
+        yield* Deferred.await(idle);
+        steps.push("stopped");
+      });
+      const opening = Effect.gen(function* () {
+        yield* Deferred.succeed(quit, finish);
+        yield* Deferred.await(waiting);
+        return yield* Effect.fail("window closed during load");
+      });
+      const program = yield* Effect.forkChild(runUntilQuit(opening, quit, true));
+      yield* Deferred.await(waiting);
+      yield* Effect.yieldNow;
+      assert.deepStrictEqual(steps, ["waiting"]);
+      yield* Deferred.succeed(idle, undefined);
+      yield* Fiber.join(program);
+      assert.deepStrictEqual(steps, ["waiting", "stopped"]);
+    }),
+  );
+
+  it.effect("listens for a prepared quit before opening, even if opening fails synchronously", () =>
+    Effect.gen(function* () {
+      const quit = yield* Deferred.make<Effect.Effect<void>>();
+      let finishes = 0;
+      const finish = Effect.sync(() => {
+        finishes += 1;
+      });
+      const opening = Effect.gen(function* () {
+        yield* Deferred.succeed(quit, finish);
+        yield* Deferred.succeed(quit, finish);
+        return yield* Effect.fail("window closed");
+      });
+      yield* runUntilQuit(opening, quit, true);
+      assert.strictEqual(finishes, 1);
+    }),
+  );
+
+  it.effect("keeps the original window-first order without a prepared updater", () =>
+    Effect.gen(function* () {
+      const quit = yield* Deferred.make<Effect.Effect<void>>();
+      yield* Deferred.succeed(quit, Effect.void);
+      const error = yield* Effect.flip(runUntilQuit(Effect.fail("load failed"), quit, false));
+      assert.strictEqual(error, "load failed");
+    }),
+  );
+
+  it.effect("reports a window failure before any quit request", () =>
+    Effect.gen(function* () {
+      const quit = yield* Deferred.make<Effect.Effect<void>>();
+      const error = yield* Effect.flip(runUntilQuit(Effect.fail("load failed"), quit, true));
+      assert.strictEqual(error, "load failed");
+    }),
+  );
+
   it("hides the window when it closes, and closes it only while the app quits", () => {
     assert.strictEqual(closeStep(false), "hide");
     assert.strictEqual(closeStep(true), "close");

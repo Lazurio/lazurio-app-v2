@@ -1431,7 +1431,7 @@ const program = Effect.fn("main.program")(function* (
     Effect.provideService(DeviceActivity, deviceActivity),
   );
   const holdForQuit = platform === "darwin" ? updates.holdForQuit : undefined;
-  const quitRequested = Deferred.makeUnsafe<void>();
+  const quitRequested = Deferred.makeUnsafe<Effect.Effect<void>>();
   const endProgram = (how: string) => () => {
     if (holdForQuit && Deferred.isDoneUnsafe(quitRequested)) return;
     if (holdForQuit) quitting = true;
@@ -1447,7 +1447,7 @@ const program = Effect.fn("main.program")(function* (
     // The app ends from here on, also without a before-quit (the last window gone): no restart.
     hooks.programEnds(how);
     restartGate.quit();
-    Deferred.doneUnsafe(quitRequested, finish);
+    Deferred.doneUnsafe(quitRequested, Effect.succeed(finish));
     if (hooks.fixtures && how === "window-all-closed") hooks.quitStep("window-all-closed handled");
   };
   // The startup listener can see a quit before the regular listener takes over.
@@ -2258,7 +2258,7 @@ const program = Effect.fn("main.program")(function* (
     hooks.notice(text.tray.hiddenNotice),
   );
   const downloadsFolder = Option.getOrUndefined(hooks.downloads);
-  yield* Effect.raceFirst(
+  yield* Lifecycle.runUntilQuit(
     UnifiedWindow.open({
       ...(hooks.fixtures ? { quitStep: hooks.quitStep } : {}),
       preloadPath: path.join(appPath, "dist-electron", "preload.cjs"),
@@ -2318,8 +2318,9 @@ const program = Effect.fn("main.program")(function* (
           openNativeChat();
         }
       },
-    }).pipe(Effect.andThen(Effect.never)),
-    Deferred.await(quitRequested),
+    }),
+    quitRequested,
+    holdForQuit !== undefined,
   );
   // A downloaded update installs when the app ends, or the install a quit started finishes first.
   // The switches stop before anything else ends, with no notice.

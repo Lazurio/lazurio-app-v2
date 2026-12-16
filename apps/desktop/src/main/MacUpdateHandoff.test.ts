@@ -88,6 +88,57 @@ describe("MacUpdateHandoff", () => {
     }),
   );
 
+  it.effect("cancels before dispatch when the limit expires during listener setup", () =>
+    Effect.gen(function* () {
+      const f = fixture();
+      f.native.once("newListener", () => f.limit.abort());
+      f.native.checkForUpdates = () => {
+        f.calls.push("check");
+        f.fail();
+      };
+      assert.strictEqual((yield* Effect.flip(f.request(false))).reason, "cancelled");
+      assert.deepStrictEqual(f.calls, []);
+      f.assertDetached();
+    }),
+  );
+
+  it.effect.each([
+    ["quit", "silence"],
+    ["quit", "late confirmation"],
+    ["restart", "silence"],
+    ["restart", "late confirmation"],
+  ] as const)("%s observes expiry despite stopImmediatePropagation with %s", ([choice, response]) =>
+    Effect.gen(function* () {
+      const relaunch = choice === "restart";
+      const late = response === "late confirmation";
+      const f = fixture();
+      f.limit.signal.addEventListener("abort", (event) => {
+        f.calls.push("abort");
+        event.stopImmediatePropagation();
+      });
+      const listeners = () => [
+        NodeEvents.EventEmitter.getEventListeners(f.limit.signal, "abort"),
+        f.native.listeners("update-downloaded"),
+        f.native.listeners("error"),
+        f.native.listeners("update-not-available"),
+        f.updater.listeners("error"),
+        f.updater.listeners("update-not-available"),
+      ];
+      const original = listeners();
+      const first = yield* Effect.forkChild(Effect.flip(f.request(relaunch)));
+      yield* f.checked;
+      f.limit.abort();
+      // A late event must not be needed to finish the wait or clean up.
+      const atExpiry = listeners();
+      if (late) f.confirm();
+      assert.deepStrictEqual(atExpiry, original);
+      assert.strictEqual((yield* Fiber.join(first)).reason, "unknown");
+      assert.strictEqual((yield* Effect.flip(f.request(!relaunch))).reason, "used");
+      assert.deepStrictEqual(listeners(), original);
+      assert.deepStrictEqual(f.calls, late ? ["check", "abort", "observed"] : ["check", "abort"]);
+    }),
+  );
+
   it.effect("settles silence as unknown without allowing another attempt or a late exit", () =>
     Effect.gen(function* () {
       for (const relaunch of [true, false]) {
@@ -276,6 +327,7 @@ describe("MacUpdateHandoff", () => {
       assert.deepStrictEqual(f.calls, ["check"]);
       yield* TestClock.adjust("1 second");
       assert.isTrue(Option.isNone(yield* Fiber.join(waiting)));
+      f.assertDetached();
       f.confirm();
       assert.strictEqual((yield* Effect.flip(f.request(true))).reason, "used");
       assert.deepStrictEqual(f.calls, ["check", "observed"]);

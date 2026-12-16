@@ -1,3 +1,6 @@
+// Node's addAbortListener observes expiry even if an earlier listener stops propagation.
+import * as NodeEvents from "node:events";
+
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -51,11 +54,13 @@ export const layerForProcess = (
         // Reserve the one process slot even if setting up the wait fails.
         used = true;
         let limit: AbortSignal | undefined;
+        let abortListener: Disposable | undefined;
         let waiting = true;
         // Claim confirmation before older listeners can emit a nested failure. Leave the
         // actual quit to the ordinary listener, after MacUpdater has seen the confirmation.
         const stopFailures = () => {
-          limit?.removeEventListener("abort", failed);
+          abortListener?.[Symbol.dispose]();
+          abortListener = undefined;
           native.off("error", failed);
           native.off("update-not-available", failed);
           updater.off("error", failed);
@@ -105,11 +110,12 @@ export const layerForProcess = (
           updater.prependListener("update-not-available", failed);
           native.prependListener("update-downloaded", claimConfirmation);
           native.on("update-downloaded", confirmed);
+          abortListener = NodeEvents.EventEmitter.addAbortListener(limit, failed);
+          // An already aborted signal schedules the callback later. Do not dispatch in that gap.
           if (limit.aborted) {
             detach();
             return resume(Effect.fail(new HandoffError({ reason: "cancelled" })));
           }
-          limit.addEventListener("abort", failed, { once: true });
           native.checkForUpdates();
         } catch {
           failed();

@@ -1,6 +1,6 @@
 //! Test doubles for the attach channel: a fake Environment of contract v3 (its gateway and its
 //! Launchpad) over real TLS with a certificate that only the tests trust, a fake tailnet proxy, a
-//! server that never answers, a fake check for the utility Lazurio Agent Desktop, and pipes for
+//! server that never answers, a fake check for legacy pairing records, and pipes for
 //! `serve`. Every double reports what it saw as events, so tests wait for events and never for
 //! time.
 
@@ -969,7 +969,7 @@ impl FakeEngines {
     }
 }
 
-/// A fake check for the utility Lazurio Agent Desktop: answers what the test sets, counts how
+/// A fake check for legacy pairing records: answers what the test sets, counts how
 /// often it was asked, and can hang, as a search that waits on a prompt does.
 #[derive(Default)]
 pub struct FakeUtility {

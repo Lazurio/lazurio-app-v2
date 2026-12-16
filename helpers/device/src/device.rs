@@ -2,8 +2,8 @@
 //!
 //! The helper answers every request of the package and checks it. The lock of one agent with the
 //! device lock around it (`lock`), the history without content (`history`), the attach channel of
-//! each Environment (`channel`, contract v3) and the guard against the utility Lazurio Agent
-//! Desktop (`guard`) are in place. `StartChannel` arrives decoded apart with its secrets, the
+//! each Environment (`channel`, contract v3) and the check for old pairing records
+//! (`guard`) are in place. `StartChannel` arrives decoded apart with its secrets, the
 //! hand-over among them, in self-wiping types (`secret_start`); after its checks its secrets move
 //! into the channel's thread, which sends the hand-over once. Each session passes the Environment's
 //! MCP messages to the engine next to the helper's binary (`engine`, `tap`), and a tool call
@@ -75,7 +75,7 @@ struct Channels {
     ender: channel::Ender,
     /// How a channel releases the mouse button after its engine with physical input ended.
     pointer_release: channel::PointerRelease,
-    /// Whether the utility Lazurio Agent Desktop is paired, and how often to ask while a channel is
+    /// Whether a legacy pairing remains, and how often to ask while a channel is
     /// open.
     utility: Arc<dyn UtilityCheck>,
     utility_every: Duration,
@@ -168,8 +168,8 @@ impl Device {
         self
     }
 
-    /// Channels that dial `connector` with `timing`, start no engine and find the utility Lazurio
-    /// Agent Desktop not paired, for tests against a fake Environment.
+    /// Channels that dial `connector` with `timing`, start no engine and find no legacy pairing
+    /// records, for tests against a fake Environment.
     #[cfg(test)]
     #[must_use]
     pub(crate) fn with_channels(mut self, connector: Connector, timing: Timing) -> Self {
@@ -180,7 +180,7 @@ impl Device {
         self
     }
 
-    /// A guard that asks `check` every `every`, for tests of the utility Lazurio Agent Desktop.
+    /// A guard that asks `check` every `every`, for tests of legacy pairing records.
     #[cfg(test)]
     #[must_use]
     pub(crate) fn with_utility(
@@ -1543,7 +1543,7 @@ mod tests {
         let asked = utility.asked();
         utility.wait_asked_more_than(asked);
 
-        // The utility is paired now: within one interval the agent stops and both channels close.
+        // A legacy pairing appears now: within one interval the agent stops and both channels close.
         utility.set(guard::Pairing::Paired);
         assert_eq!(
             engines.until(|event| matches!(event, EngineEvent::Ended(1))),
@@ -1591,7 +1591,7 @@ mod tests {
             "the stop is in the history: {kinds:?}"
         );
 
-        // The utility's entries are gone: a new StartChannel, with a new hand-over, opens.
+        // The old entries are gone: a new StartChannel, with a new hand-over, opens.
         utility.set(guard::Pairing::Absent);
         start_env(&mut device, "env-a", &crate::testkit::hand_over(3));
         assert_eq!(
@@ -2739,7 +2739,7 @@ mod tests {
         assert!(device.shutdown(Instant::now() + PATIENCE));
     }
 
-    /// A utility paired while a channel is open closes it with `paired`, and a check that never
+    /// A legacy pairing detected during a session closes it with `paired`, and a check that never
     /// answers closes it with `check failed` after asking once more. What it checks is the
     /// outcome, not its time; the period is the test above.
     #[test]

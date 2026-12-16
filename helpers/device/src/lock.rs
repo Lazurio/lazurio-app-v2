@@ -3,9 +3,8 @@
 //! The lock has two layers. Inside the helper, the hold of contract v1: while a tool of one
 //! Environment runs, or less than [`HOLD_AFTER_LAST_CALL`] after its last call, every tool call of
 //! another Environment is refused. Around it, the device lock of the person's session: an
-//! exclusive lock on one file that Lazurio App and the pilot application Lazurio Agent Desktop
-//! both take before they serve any tool call. The operating system releases it when its holder
-//! ends, crashes included, so no process can serve a tool while another holds it.
+//! exclusive lock on one file that each Lazurio App process must take before serving a tool call.
+//! The operating system releases the lock when its holder exits, even after a crash.
 //!
 //! The hold's rules take the time as an argument, so they are tested without waiting.
 //! [`SharedLock`] ends a passed hold on its own, with a thread that wakes at the hold's deadline,

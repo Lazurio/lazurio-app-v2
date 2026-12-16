@@ -31,7 +31,7 @@ nix = { version = "=0.31.3", default-features = false, features = [
 ] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-# Asks the keychain whether the utility Lazurio Agent Desktop is paired, by attributes only
+# Asks the keychain whether a legacy pairing remains, by attributes only
 # (`guard`). Already in the lock through rustls-native-certs.
 security-framework = { version = "=3.7.0", default-features = false }
 

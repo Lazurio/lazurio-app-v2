@@ -2110,3 +2110,82 @@ describe("Updates with an injected Beta session", () => {
     },
   );
 });
+
+describe("prepared Mac shutdown", () => {
+  it.effect.each([false, true])(
+    "keeps the first quit selection even when initially ready is %s",
+    (ready) =>
+      Effect.gen(function* () {
+        const updater = preparedMac();
+        let closing = false;
+        const isQuitting = () => closing;
+        yield* withUpdates({ updater, options: { isQuitting } }, (updates) =>
+          Effect.gen(function* () {
+            if (ready) {
+              yield* updater.publish(build("0.1.1", "a"));
+              yield* waitFor(updates, "ready");
+            }
+            closing = true;
+            const original = updates.installOnQuit;
+            yield* updater.publish(build("0.1.2", "b"));
+            yield* waitFor(updates, "ready");
+            assert.isFalse(yield* original);
+            assert.isFalse(yield* updates.install);
+            assert.deepStrictEqual(updater.claimed, []);
+          }),
+        );
+      }),
+  );
+
+  it.effect("rechecks a missed idle change for cleanup and never treats time as a hold", () =>
+    Effect.gen(function* () {
+      const updater = preparedMac();
+      const { activity, state } = yield* fakeActivity;
+      state.idle = false;
+      yield* withUpdates({ updater, activity }, (updates) =>
+        Effect.gen(function* () {
+          const hold = updates.holdForQuit;
+          assert.isDefined(hold);
+          if (!hold) return;
+          const cleanup = yield* Effect.forkChild(Effect.scoped(hold));
+          yield* TestClock.adjust("30 seconds");
+          assert.isUndefined(cleanup.pollUnsafe());
+          state.idle = true;
+          yield* TestClock.adjust(29999);
+          assert.isUndefined(cleanup.pollUnsafe());
+          yield* TestClock.adjust(1);
+          assert.isTrue(yield* Fiber.join(cleanup));
+          assert.isFalse(state.held);
+          assert.deepStrictEqual(updater.claimed, []);
+        }),
+      );
+    }),
+  );
+
+  it.effect("leaves an unreachable helper without a claim and releases the joined quit", () =>
+    Effect.gen(function* () {
+      const updater = preparedMac();
+      const { activity, state } = yield* fakeActivity;
+      state.idle = false;
+      yield* withUpdates(
+        { updater, activity, options: { stopHelpers: Effect.die("no hold") } },
+        (updates) =>
+          Effect.gen(function* () {
+            yield* updater.publish(build("0.1.1", "a"));
+            yield* waitFor(updates, "ready");
+            const owner = yield* Effect.forkChild(updates.install);
+            yield* waitFor(updates, "installing");
+            const join = yield* Effect.forkChild(updates.installOnQuit);
+            yield* TestClock.adjust(1);
+            state.reachable = false;
+            yield* TestClock.adjust("30 seconds");
+            assert.isDefined(owner.pollUnsafe());
+            assert.isFalse(yield* Fiber.join(owner));
+            assert.isFalse(yield* Fiber.join(join));
+            assert.strictEqual(updates.current().state.phase, "ready");
+            assert.deepStrictEqual(updater.claimed, []);
+          }),
+      );
+    }),
+  );
+});

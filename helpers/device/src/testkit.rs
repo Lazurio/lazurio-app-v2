@@ -114,6 +114,11 @@ pub enum Event {
     Pings(usize),
     /// The computer's side of the connection ended.
     Closed,
+    /// The two-session Stop test labels the close itself, never a separate, racing event.
+    ScriptClosed {
+        role: &'static str,
+        stage: &'static str,
+    },
     /// A scripted session stopped reading on the test's order.
     Paused,
     /// The proxy's request line and whether its credentials matched.
@@ -149,6 +154,7 @@ pub type ServerSocket = WebSocket<StreamOwned<ServerConnection, TcpStream>>;
 /// One accepted session of the fake Environment.
 pub struct Session {
     pub socket: ServerSocket,
+    role: Option<&'static str>,
     pub events: Sender<Event>,
 }
 
@@ -231,8 +237,8 @@ pub enum Order {
 
 impl Session {
     /// Carries out `orders` while reporting every text frame of the computer, until the
-    /// computer's side ends or the test orders the session closed, then reports `Closed`.
-    pub fn follow(&mut self, orders: &Receiver<Order>) {
+    /// computer's side ends or the test orders the session closed. The caller reports the end.
+    fn follow(&mut self, orders: &Receiver<Order>) -> &'static str {
         let tcp = self.socket.get_ref().get_ref();
         tcp.set_read_timeout(Some(Duration::from_millis(5)))
             .expect("a read timeout");
@@ -248,14 +254,15 @@ impl Session {
                 match order {
                     Some(Order::Send(message)) => {
                         paused = false;
-                        self.send(&message);
+                        if !self.send(&message) && self.role.is_some() {
+                            return "script-write";
+                        }
                     }
                     Some(Order::Close) => {
                         let _ = self.socket.close(None);
                         let _ = self.socket.flush();
                         let _ = self.socket.get_ref().get_ref().shutdown(Shutdown::Both);
-                        let _ = self.events.send(Event::Closed);
-                        return;
+                        return "ordered-close";
                     }
                     Some(Order::Pause) => {
                         paused = true;
@@ -270,17 +277,17 @@ impl Session {
                         serde_json::from_str(&text).unwrap_or(Value::Null),
                     ));
                 }
-                Ok(Message::Close(_)) => break,
+                Ok(Message::Close(_)) => return "peer-close",
                 Ok(_) => {}
                 Err(tungstenite::Error::Io(error))
                     if matches!(
                         error.kind(),
                         io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
                     ) => {}
-                Err(_) => break,
+                Err(tungstenite::Error::Io(_)) => return "read-io",
+                Err(_) => return "read-websocket",
             }
         }
-        let _ = self.events.send(Event::Closed);
     }
 }
 
@@ -296,10 +303,27 @@ pub fn scripted_environment() -> (FakeEnvironment, Sender<Order>) {
 /// their own orders, and whose later sessions wait until closed.
 #[must_use]
 pub fn scripted_sessions(count: usize) -> (FakeEnvironment, Vec<Sender<Order>>) {
+    scripts(count, &[])
+}
+
+/// Only for the Stop test. A has answered before B starts, so the first two
+/// accepted connections and the first two scripts have the same order.
+#[must_use]
+pub fn stop_sessions() -> (FakeEnvironment, Vec<Sender<Order>>) {
+    scripts(2, &["A", "B"])
+}
+
+fn scripts(count: usize, roles: &'static [&'static str]) -> (FakeEnvironment, Vec<Sender<Order>>) {
     let (senders, inboxes): (Vec<_>, Vec<_>) = (0..count).map(|_| mpsc::channel()).unzip();
     let inboxes = Mutex::new(std::collections::VecDeque::from(inboxes));
-    let environment = FakeEnvironment::start(move |session: &mut Session| {
+    let behaviour = move |session: &mut Session| {
         if !session.ready() {
+            if let Some(role) = session.role {
+                let _ = session.events.send(Event::ScriptClosed {
+                    role,
+                    stage: "ready-write",
+                });
+            }
             return;
         }
         let next = inboxes
@@ -307,10 +331,14 @@ pub fn scripted_sessions(count: usize) -> (FakeEnvironment, Vec<Sender<Order>>) 
             .unwrap_or_else(PoisonError::into_inner)
             .pop_front();
         match next {
-            Some(orders) => session.follow(&orders),
+            Some(orders) => {
+                let stage = session.follow(&orders);
+                let _ = session.events.send(closed(session.role, stage));
+            }
             None => session.until_closed(),
         }
-    });
+    };
+    let environment = FakeEnvironment::serve(checking_gateway(), None, roles, behaviour);
     (environment, senders)
 }
 
@@ -350,6 +378,10 @@ fn checking_gateway() -> Box<Gateway> {
     })
 }
 
+fn closed(role: Option<&'static str>, stage: &'static str) -> Event {
+    role.map_or(Event::Closed, |role| Event::ScriptClosed { role, stage })
+}
+
 impl FakeEnvironment {
     /// An Environment whose gateway checks each upgrade as contract v3 does.
     pub fn start(behaviour: impl Fn(&mut Session) + Send + Sync + 'static) -> Self {
@@ -376,6 +408,15 @@ impl FakeEnvironment {
         retry_after: Option<&'static str>,
         behaviour: impl Fn(&mut Session) + Send + Sync + 'static,
     ) -> Self {
+        Self::serve(gateway, retry_after, &[], behaviour)
+    }
+
+    fn serve(
+        gateway: Box<Gateway>,
+        retry_after: Option<&'static str>,
+        roles: &'static [&'static str],
+        behaviour: impl Fn(&mut Session) + Send + Sync + 'static,
+    ) -> Self {
         let gateway: Arc<Gateway> = Arc::from(gateway);
         let (server, roots) = tls();
         let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback port");
@@ -383,8 +424,10 @@ impl FakeEnvironment {
         let (sender, events) = mpsc::channel();
         let behaviour = Arc::new(behaviour);
         thread::spawn(move || {
+            let mut roles = roles.iter().copied();
             for tcp in listener.incoming() {
                 let Ok(tcp) = tcp else { continue };
+                let role = roles.next();
                 let _ = sender.send(Event::Tcp);
                 let (server, sender, behaviour, gateway) = (
                     Arc::clone(&server),
@@ -430,7 +473,7 @@ impl FakeEnvironment {
                         },
                     );
                     let Ok(socket) = accepted else {
-                        let _ = sender.send(Event::Closed);
+                        let _ = sender.send(closed(role, "upgrade"));
                         return;
                     };
                     if let Some(upgraded) =
@@ -440,6 +483,7 @@ impl FakeEnvironment {
                     }
                     behaviour(&mut Session {
                         socket,
+                        role,
                         events: sender,
                     });
                 });
@@ -488,6 +532,17 @@ impl FakeEnvironment {
             match self.next() {
                 Event::Text(message) if message.get("id") == Some(id) => return (message, before),
                 Event::Text(message) => before.push(message),
+                Event::ScriptClosed { role, stage } => {
+                    let waiting = match (id.as_str(), id.as_u64()) {
+                        (Some("a0"), _) => "\"a0\"",
+                        (Some("b0"), _) => "\"b0\"",
+                        (Some("p2"), _) => "\"p2\"",
+                        (_, Some(1)) => "1",
+                        (_, Some(2)) => "2",
+                        _ => "another request",
+                    };
+                    panic!("the session closed before the answer to {waiting}: {role} {stage}");
+                }
                 Event::Closed => panic!("the session closed before the answer to {id}"),
                 _ => {}
             }

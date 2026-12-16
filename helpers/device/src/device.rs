@@ -1057,12 +1057,12 @@ mod tests {
     fn stop_agent_keeps_the_computer_until_the_old_engine_has_ended() {
         use crate::lock::{Busy, Holder};
         use crate::testkit::{
-            EngineEvent, FakeEngines, Order, PATIENCE, quick_timing, scripted_sessions, spawning,
+            EngineEvent, FakeEngines, Order, PATIENCE, quick_timing, spawning, stop_sessions,
         };
         use serde_json::json;
 
         let _forks = spawning();
-        let (environment, mut orders) = scripted_sessions(2);
+        let (environment, mut orders) = stop_sessions();
         let (a, b) = (orders.remove(0), orders.remove(0));
         let send = |orders: &std::sync::mpsc::Sender<Order>, message| {
             orders

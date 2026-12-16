@@ -72,6 +72,21 @@ const shot = async (page: import("playwright-core").Page, name: string) => {
   }
 };
 
+// Bound only the diagnostic calls. Each read and the release can stall independently.
+const boundedProbe = async <A>(operation: () => Promise<A>): Promise<A | null> => {
+  const signal = AbortSignal.timeout(500);
+  const deadline = Promise.withResolvers<null>();
+  const expire = () => deadline.resolve(null);
+  signal.addEventListener("abort", expire);
+  try {
+    return await Promise.race([operation(), deadline.promise]);
+  } catch {
+    return null;
+  } finally {
+    signal.removeEventListener("abort", expire);
+  }
+};
+
 // Keep the original window selection. Compare it with the owner of the measured page
 // without guessing if multiple contents have the same address. Only sizes and flags
 // cross back from the probe, never the address, page contents or window identifiers.
@@ -120,6 +135,7 @@ const checkStripWidth = async (
     },
     { wanted: width, address: strip.url() },
   );
+  let cleanup: void | null;
   try {
     // A Playwright error can carry launch details. Keep only the failure category.
     const reason = await strip
@@ -128,19 +144,22 @@ const checkStripWidth = async (
         () => null,
         (error: unknown) => (error instanceof errors.TimeoutError ? "timeout" : "wait failed"),
       );
-    if (reason === null) return;
-    const [bounds, page] = await Promise.all([
-      probe.evaluate((read) => read()).catch(() => null),
-      strip
-        .evaluate(() => ({ size: [innerWidth, innerHeight], hidden: document.hidden }))
-        .catch(() => null),
-    ]);
-    throw new Error(
-      `network-layout ${name} ${width}x800 ${reason} ${JSON.stringify({ bounds, page })}`,
-    );
+    if (reason !== null) {
+      const [bounds, page] = await Promise.all([
+        boundedProbe(() => probe.evaluate((read) => read())),
+        boundedProbe(() =>
+          strip.evaluate(() => ({ size: [innerWidth, innerHeight], hidden: document.hidden })),
+        ),
+      ]);
+      throw new Error(
+        `network-layout ${name} ${width}x800 ${reason} ${JSON.stringify({ bounds, page })}`,
+      );
+    }
   } finally {
-    await probe.dispose();
+    cleanup = await boundedProbe(() => probe.dispose());
   }
+  // Report cleanup trouble only if there was no earlier failure to preserve.
+  if (cleanup === null) throw new Error(`network-layout ${name} ${width}x800 cleanup failed`);
 };
 
 // The top bar at narrow and normal widths of the window: nothing wraps out of its 46 px, the label

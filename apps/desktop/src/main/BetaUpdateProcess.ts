@@ -1,5 +1,6 @@
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as Scope from "effect/Scope";
 
@@ -120,7 +121,15 @@ export const make = Effect.fn("BetaUpdateProcess.make")(function* (
             Effect.mapError((cause) => new ElectronUpdaterError({ operation: "install", cause })),
           ),
       }),
+      // Providing a scope alone does not interrupt a suspended history read.
+      // Let the owner stop startup before it can resume and configure the singleton.
+      Effect.forkScoped,
+      Effect.flatMap(Fiber.join),
     );
+    // The owner can also end between startup completing and the caller resuming.
+    if (owner.state._tag === "Closed") {
+      return yield* new ElectronUpdaterError({ operation: "check", cause: "closed" });
+    }
     // Quiet installs are a Windows path without a selected preparation. Preserve
     // the live install getters on this object.
     return Object.assign(updates, { installQuietly: () => Effect.succeed(false) });

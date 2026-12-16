@@ -29,6 +29,7 @@ class Mac extends NodeEvents.EventEmitter {
   stops = 0;
   handoffs = 0;
   quits = 0;
+  channel?: string;
   autoDownload = true;
   autoInstallOnAppQuit = true;
   disableDifferentialDownload = false;
@@ -127,15 +128,20 @@ const fixture = Effect.gen(function* () {
       },
     },
   };
-  const open = make(options, input).pipe(
-    Scope.provide(scope),
-    Effect.provideService(FileSystem.FileSystem, FileSystem.makeNoop({})),
-  );
+  const openWith = (read?: Effect.Effect<string>) =>
+    make(read ? { ...options, notInstalledPath: "memory" } : options, input).pipe(
+      Scope.provide(scope),
+      Effect.provideService(
+        FileSystem.FileSystem,
+        FileSystem.makeNoop(read ? { readFileString: () => read } : {}),
+      ),
+    );
   return {
     mac,
     native,
     scope,
-    open,
+    open: openWith(),
+    openWith,
     expire: Scope.close(wait, Exit.void),
     started,
     input,
@@ -145,6 +151,57 @@ const fixture = Effect.gen(function* () {
 });
 
 describe("Mac Beta process", () => {
+  it.effect.each(["pending", "resolved"] as const)(
+    "ends startup with the owner while the history read is %s",
+    (timing) =>
+      Effect.gen(function* () {
+        const f = yield* fixture;
+        const reading = Promise.withResolvers<AbortSignal>();
+        const history = Promise.withResolvers<string>();
+        const read = Effect.promise((signal) => {
+          reading.resolve(signal);
+          return history.promise;
+        });
+        const opening = yield* Effect.forkChild(f.openWith(read));
+        const signal = yield* Effect.promise(() => reading.promise);
+        assert.isTrue(f.watching());
+        // Also cover a resolved promise whose continuation has not run yet.
+        if (timing === "resolved") history.resolve("{}");
+        yield* Scope.close(f.scope, Exit.void);
+        assert.isFalse(f.watching());
+        assert.isNull(f.mac.before);
+        assert.isNull(f.mac.headers);
+        assert.isFalse(f.mac.disableDifferentialDownload);
+        assert.isTrue(signal.aborted);
+        assert.isTrue(Exit.hasInterrupts(yield* Fiber.await(opening)));
+        if (timing === "pending") history.resolve("{}");
+        yield* Effect.promise(() => history.promise);
+        yield* TestClock.adjust("15 seconds");
+        assert.isTrue(f.mac.autoDownload);
+        assert.isTrue(f.mac.autoInstallOnAppQuit);
+        assert.isUndefined(f.mac.channel);
+        assert.strictEqual(f.mac.listenerCount("error"), 0);
+        assert.strictEqual(f.mac.checks, 0);
+        yield* Effect.flip(f.open);
+      }),
+  );
+
+  it.effect("keeps the initialized service alive after the creating fiber exits", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const creator = yield* Effect.forkChild(f.openWith(Effect.succeed("{}")));
+      const updates = yield* Fiber.join(creator);
+      assert.isTrue(f.watching());
+      assert.strictEqual(f.mac.channel, "nightly");
+      yield* TestClock.adjust("15 seconds");
+      assert.strictEqual(f.mac.checks, 1);
+      assert.strictEqual(updates.current().state.phase, "ready");
+      yield* Scope.close(f.scope, Exit.void);
+      assert.isFalse(f.watching());
+      assert.isFalse(yield* updates.install);
+    }),
+  );
+
   it.effect("spends the process attempt before another check can stop helpers again", () =>
     Effect.gen(function* () {
       const f = yield* fixture;

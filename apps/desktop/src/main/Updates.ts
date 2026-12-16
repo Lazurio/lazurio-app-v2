@@ -111,6 +111,8 @@ export interface UpdatesOptions {
   readonly stopHelpers: Effect.Effect<void>;
   // After a failed install, brings the stopped helpers back.
   readonly restartHelpers: Effect.Effect<void>;
+  // A prepared Mac quit has already selected its update, including no update.
+  readonly isQuitting?: () => boolean;
   // Windows: a ready update installs at the app's next start, before any window, and a quit only
   // quits (StartInstall.ts). Each downloaded version is noted here for that start.
   readonly installAtStart?: { readonly readyPath: string };
@@ -138,6 +140,8 @@ export interface Updates {
   // quit during an install joins that install. It leaves alone an update that could not install
   // before (notInstalled) until the person asks again or a newer version is ready.
   readonly installOnQuit: Effect.Effect<boolean>;
+  // Only an injected Mac preparation needs a final hold when its selection did not install.
+  readonly holdForQuit?: Effect.Effect<boolean, never, Scope.Scope>;
   // The install while nobody uses the app on Windows (QuietInstall.ts): as the window's Restart, but
   // it asks the Device helper's lock once, and asks `stillQuiet` again once it holds it, right
   // before it stops anything. While an agent works or once the app is in use again it installs
@@ -198,22 +202,23 @@ export const failureState = (hasRelease: Option.Option<boolean>, problem: string
     ? { phase: "no-release" }
     : { phase: "failed", problem };
 
-// Holds the computer for the install: asks the Device's activity until it answers `true`, waiting
-// for it to become idle in between.
-const holdComputer = (activity: DeviceActivityShape): Effect.Effect<void, never, Scope.Scope> =>
-  activity.holdForUpdate.pipe(
-    Effect.flatMap((held) =>
-      held
-        ? Effect.void
-        : activity.idleChanges.pipe(
-            Stream.filter((idle) => idle),
-            Stream.runHead,
-            Effect.flatMap((idle) => (Option.isSome(idle) ? Effect.void : Effect.never)),
-            Effect.timeoutOrElse({ duration: IDLE_RECHECK, orElse: () => Effect.void }),
-            Effect.andThen(Effect.suspend(() => holdComputer(activity))),
-          ),
-    ),
-  );
+// A missed idle notification only prompts another request. A lost helper cannot grant a
+// hold. The prepared Mac path can still finish cleanup without installing in that case.
+const holdComputer = Effect.fn("Updates.holdComputer")(function* (
+  activity: DeviceActivityShape,
+  stopOnLoss: boolean,
+) {
+  while (true) {
+    if (stopOnLoss && !(yield* activity.reachable)) return false;
+    if (yield* activity.holdForUpdate) return true;
+    yield* activity.idleChanges.pipe(
+      Stream.filter((idle) => idle),
+      Stream.runHead,
+      Effect.flatMap((idle) => (Option.isSome(idle) ? Effect.void : Effect.never)),
+      Effect.timeoutOrElse({ duration: IDLE_RECHECK, orElse: () => Effect.void }),
+    );
+  }
+});
 
 export const make = Effect.fn("Updates.make")(function* (options: UpdatesOptions) {
   const updater = yield* ElectronUpdater;
@@ -509,8 +514,8 @@ export const make = Effect.fn("Updates.make")(function* (options: UpdatesOptions
           if (!(yield* activity.holdForUpdate)) return yield* new AgentWorking();
           yield* writeQuietMarker(version);
           if (!(yield* stillQuiet.value)) return yield* new QuietEnded();
-        } else {
-          yield* holdComputer(activity);
+        } else if (!(yield* holdComputer(activity, expected !== undefined))) {
+          return yield* Effect.as(displaced, false);
         }
         if (expected && !mac?.isPrepared(expected)) return yield* Effect.as(displaced, false);
         yield* options.stopHelpers;
@@ -794,7 +799,10 @@ export const make = Effect.fn("Updates.make")(function* (options: UpdatesOptions
   };
   return {
     ...updates,
+    holdForQuit: holdComputer(activity, true),
     get install() {
+      // The menu and IPC use this same getter. Neither can replace a pending quit.
+      if (options.isQuitting?.()) return Effect.succeed(false);
       return selected(true);
     },
     get installOnQuit() {

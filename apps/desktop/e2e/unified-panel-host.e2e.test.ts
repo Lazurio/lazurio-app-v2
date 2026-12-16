@@ -14,6 +14,7 @@ import * as NodePath from "node:path";
 import { afterAll, assert, beforeAll, describe, expect, it } from "@effect/vitest";
 import { _electron, type ElectronApplication } from "playwright-core";
 
+import { NARROW_STATUS_WIDTH } from "../src/main/UnifiedLayout.ts";
 import { selfSigned } from "./certificate.ts";
 import { startFakeAuth, type FakeAuthHarness } from "./fake-auth.ts";
 import { localPage } from "./local-page.ts";
@@ -153,20 +154,55 @@ const unifiedPanelViews = (target: ElectronApplication = app) =>
       .map((view) => view.webContents.getURL());
   });
 
-const unifiedWaitingCount = (target: ElectronApplication = app) =>
-  target.evaluate(({ BaseWindow }) => {
-    const window = BaseWindow.getAllWindows().find((each) =>
-      each.contentView.children.some(
-        (child) =>
-          "webContents" in child &&
-          (child as Electron.WebContentsView).webContents.getURL().includes("view=unified-topbar"),
-      ),
-    );
-    if (window === undefined) return 0;
-    return window.contentView.children
-      .filter((child): child is Electron.WebContentsView => "webContents" in child)
-      .filter((view) => view.getVisible() && view.webContents.getURL().includes("#waiting")).length;
-  });
+const unifiedWaitingCount = async (
+  target: ElectronApplication = app,
+  record?: (sample: string) => void,
+) => {
+  const result = await target.evaluate(
+    ({ BaseWindow, session }, narrowAt) => {
+      const window = BaseWindow.getAllWindows().find((each) =>
+        each.contentView.children.some(
+          (child) =>
+            "webContents" in child &&
+            (child as Electron.WebContentsView).webContents
+              .getURL()
+              .includes("view=unified-topbar"),
+        ),
+      );
+      if (window === undefined) return { count: 0, sample: "no-window" };
+      const views = window.contentView.children.filter(
+        (child): child is Electron.WebContentsView => "webContents" in child,
+      );
+      const count = views.filter(
+        (view) => view.getVisible() && view.webContents.getURL().includes("#waiting"),
+      ).length;
+      if (narrowAt === undefined || count === 1) return { count };
+
+      // Only the first Environment wait needs to distinguish a hidden cover from a missing one.
+      const live = views.filter((view) => !view.webContents.isDestroyed());
+      const panels = live.filter(
+        ({ webContents }) =>
+          webContents.session !== session.defaultSession &&
+          !/[/\\]lazurio-chat(?:-account-v1-[0-9a-f]{64})?[/\\]*$/u.test(
+            webContents.session.getStoragePath() ?? "",
+          ),
+      );
+      const loading = panels.some((view) => view.webContents.isLoadingMainFrame());
+      const shown = panels.some((view) => view.getVisible());
+      const hidden = live.filter(
+        (view) => !view.getVisible() && view.webContents.getURL().includes("#waiting"),
+      ).length;
+      const narrow = window.getContentBounds().width < narrowAt;
+      return {
+        count,
+        sample: `panels=${panels.length} loading=${loading} shown=${shown} hiddenCovers=${hidden} narrow=${narrow}`,
+      };
+    },
+    record === undefined ? undefined : NARROW_STATUS_WIDTH,
+  );
+  if (result.sample !== undefined) record?.(result.sample);
+  return result.count;
+};
 
 type PanelStep = "toggle" | "staged" | "back" | "first";
 
@@ -602,7 +638,16 @@ describe("unified right panel host (Round 7.2)", () => {
         .toBe("running");
 
       await bar.evaluate(() => window.lazurio.shell.command({ _tag: "PanelToggle" }));
-      await expect.poll(() => unifiedWaitingCount(envApp), { timeout: 10_000 }).toBe(1);
+      let last = "no-sample";
+      const remember = (sample: string) => {
+        last = sample;
+      };
+      try {
+        await expect.poll(() => unifiedWaitingCount(envApp, remember), { timeout: 10_000 }).toBe(1);
+      } catch (error) {
+        if (error instanceof Error) error.message += ` (waiting: ${last})`;
+        throw error;
+      }
 
       // Waiting cover on an Environment panel must show Retry ("Try again"), never Overview.
       const waitingCover = await localPage(envApp, "problem=waiting");

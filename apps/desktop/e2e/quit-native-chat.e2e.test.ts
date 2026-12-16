@@ -3,6 +3,8 @@
 // program's own "window-all-closed" listener went: Electron would then start a second quit by
 // itself, which the start's hold (holdQuit, main.ts) keeps waiting and says as "quit-held". The app
 // keeps a listener to its end, so no second quit comes.
+// @effect-diagnostics-next-line nodeBuiltinImport:off - The test reads the app's data on disk.
+import * as NodeFS from "node:fs";
 // @effect-diagnostics-next-line nodeBuiltinImport:off - The test resolves the app's path.
 import * as NodePath from "node:path";
 
@@ -11,7 +13,7 @@ import { _electron, type ElectronApplication } from "playwright-core";
 
 import { startFakeAuth, type FakeAuthHarness } from "./fake-auth.ts";
 import { observeClose } from "./native-chat-close.ts";
-import { closeOrTell, quitSteps, reportAndStop, withinStage } from "./quit-state.ts";
+import { closeOrTell, reportAndStop, withinStage } from "./quit-state.ts";
 import { removeUserData, temporaryUserData } from "./user-data.ts";
 
 let auth: FakeAuthHarness;
@@ -169,7 +171,14 @@ describe("a quit with Native Chat and Agent Desktop's window open", () => {
     // The app ended by itself, not by a crash after its own end began.
     assert.strictEqual(child.exitCode, 0);
     // The quit went through the program's own end, and nothing quit a second time meanwhile.
-    assert.isTrue(quitSteps(userData).includes("ends before-quit"), "missing before-quit");
+    const restarts = NodePath.join(userData ?? "", "e2e-restarts");
+    let beforeQuit: boolean;
+    try {
+      beforeQuit = NodeFS.readFileSync(restarts, "utf8").includes("ends before-quit");
+    } catch {
+      throw new Error("quit-native-chat: could not read quit steps");
+    }
+    assert.isTrue(beforeQuit, "missing before-quit");
     assert.isFalse(output.join("").includes("lazurio-app-e2e quit-held"), "a second quit was held");
   });
 });

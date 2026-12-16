@@ -532,6 +532,8 @@ impl FakeEnvironment {
             match self.next() {
                 Event::Text(message) if message.get("id") == Some(id) => return (message, before),
                 Event::Text(message) => before.push(message),
+                // Only the Stop test labels sessions. By B's last call A has answered STOPPED.
+                Event::ScriptClosed { role: "A", .. } if id.as_u64() == Some(3) => {}
                 Event::ScriptClosed { role, stage } => {
                     let waiting = match (id.as_str(), id.as_u64()) {
                         (Some("a0"), _) => "\"a0\"",
@@ -539,6 +541,7 @@ impl FakeEnvironment {
                         (Some("p2"), _) => "\"p2\"",
                         (_, Some(1)) => "1",
                         (_, Some(2)) => "2",
+                        (_, Some(3)) => "3",
                         _ => "another request",
                     };
                     panic!("the session closed before the answer to {waiting}: {role} {stage}");
@@ -923,6 +926,20 @@ impl FakeEngines {
         self.events
             .recv_timeout(PATIENCE)
             .expect("a fake engine reports")
+    }
+
+    /// Only inspect the other stream once the ping can no longer arrive.
+    /// Engine 2 reports its messages and then its end on the same sender.
+    pub fn next_before_ping(&self, environment: &FakeEnvironment) -> EngineEvent {
+        let next = self.events.recv_timeout(PATIENCE);
+        if matches!(next, Ok(EngineEvent::Ended(2)) | Err(_)) {
+            for event in environment.events.try_iter() {
+                if let Event::ScriptClosed { role, stage } = event {
+                    panic!(r#"the session closed before the answer to "p2": {role} {stage}"#);
+                }
+            }
+        }
+        next.expect("a fake engine reports")
     }
 
     /// Skips events until one matches.

@@ -1149,7 +1149,7 @@ mod tests {
         );
         send(&b, json!({"jsonrpc": "2.0", "id": "p2", "method": "ping"}));
         loop {
-            match engines.next() {
+            match engines.next_before_ping(&environment) {
                 EngineEvent::Got {
                     engine: 2, method, ..
                 } if method == "ping" => break,
@@ -1222,13 +1222,7 @@ mod tests {
         );
         send(&b, call(3, "desktop_click"));
         // A's session closed after its Stop; B's goes on.
-        let answer = loop {
-            if let crate::testkit::Event::Text(message) = environment.next()
-                && message.get("id") == Some(&json!(3))
-            {
-                break message;
-            }
-        };
+        let answer = environment.answer(&json!(3)).0;
         assert_eq!(text(&answer), "desktop_click");
         assert!(device.shutdown(Instant::now() + PATIENCE));
     }

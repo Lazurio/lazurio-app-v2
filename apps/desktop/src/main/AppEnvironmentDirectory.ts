@@ -83,3 +83,6 @@ export const classifyDirectory = (status: number, body: unknown) => {
   });
   return { status: "read", rows } as const;
 };
+
+// Share the closed v1 shapes with the opt-in decoder before the diagnostic projection.
+export { View as DirectoryView, row as directoryRow };

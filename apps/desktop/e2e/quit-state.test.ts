@@ -338,11 +338,7 @@ it("only accepts the complete independent callback after this Device wait on a t
 it("observes a separate callback only once while the Device wait remains pending", async () => {
   vi.useFakeTimers();
   const writes: string[] = [];
-  vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
-    writes.push(String(chunk));
-    return true;
-  });
-  const observe = observeDeviceWait();
+  const observe = observeDeviceWait((line) => writes.push(line));
   observe("lazurio-tailnet stop wait started");
   observe("lazurio-device shutdown requested");
   assert.strictEqual(vi.getTimerCount(), 0);
@@ -360,5 +356,19 @@ it.each(["completed", "failed"])("cancels the independent callback on stop wait 
   observe("lazurio-device stop wait started");
   assert.strictEqual(vi.getTimerCount(), 1);
   observe(`lazurio-device stop wait ${result}`);
+  assert.strictEqual(vi.getTimerCount(), 0);
+});
+
+it("leaves a lost diagnostic write unconfirmed without listening for stream errors", async () => {
+  vi.useFakeTimers();
+  const listeners = process.stdout.listenerCount("error");
+  const write = vi.fn(() => {
+    throw new Error("private-fixture");
+  });
+  const observe = observeDeviceWait(write);
+  observe("lazurio-device stop wait started");
+  await vi.advanceTimersByTimeAsync(2100);
+  assert.strictEqual(write.mock.calls.length, 1);
+  assert.strictEqual(process.stdout.listenerCount("error"), listeners);
   assert.strictEqual(vi.getTimerCount(), 0);
 });

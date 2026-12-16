@@ -242,8 +242,7 @@ const testHooks = Effect.gen(function* () {
       : Option.none<Helpers.HelperBinary>();
   const authIssuer = yield* Config.option(Config.String("LAZURIO_APP_E2E_AUTH_ISSUER"));
   const observeWait =
-    Option.isSome(authIssuer) &&
-    Option.contains(yield* Config.option(Config.String("LAZURIO_APP_E2E_DEVICE_WAIT_LOOP")), "true")
+    Option.isSome(authIssuer) && process.argv.includes("--lazurio-e2e-device-wait-loop")
       ? observeDeviceWait()
       : undefined;
   // A test that holds Lazurio Auth's answer for a while lets the sign-out wait longer than 5 s.
@@ -364,9 +363,13 @@ const testHooks = Effect.gen(function* () {
       NodeFS.appendFileSync(`${Electron.app.getPath("userData")}/e2e-restarts`, `ends ${how}\n`),
     // A quit's steps in the output and, since a quit may cut the output off, in the file too.
     quitStep: (step: string) => {
-      NodeFS.appendFileSync(`${Electron.app.getPath("userData")}/e2e-restarts`, `quit ${step}\n`);
-      process.stdout.write(`lazurio-app-e2e quit ${step}\n`);
-      observeWait?.(step);
+      try {
+        NodeFS.appendFileSync(`${Electron.app.getPath("userData")}/e2e-restarts`, `quit ${step}\n`);
+        process.stdout.write(`lazurio-app-e2e quit ${step}\n`);
+      } finally {
+        // A missing terminal step must still cancel the independent callback.
+        observeWait?.(step);
+      }
     },
     // The real quit of a restart, without the new process a test cannot follow.
     restartApp: (args: ReadonlyArray<string>) =>

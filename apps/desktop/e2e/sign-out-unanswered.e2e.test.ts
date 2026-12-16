@@ -143,12 +143,15 @@ const launch = async (observeWait = false) => {
   output.length = 0;
   stepsMark = quitStepsMark(userData);
   app = await _electron.launch({
-    args: [NodePath.resolve(import.meta.dirname, "..")],
+    // A per-launch switch cannot leak into other Auth fixtures through their inherited environment.
+    args: [
+      NodePath.resolve(import.meta.dirname, ".."),
+      ...(observeWait ? ["--lazurio-e2e-device-wait-loop"] : []),
+    ],
     chromiumSandbox: process.env["LAZURIO_APP_E2E_OS_SANDBOX"] === "true",
     env: {
       ...process.env,
       LAZURIO_APP_E2E: "true",
-      LAZURIO_APP_E2E_DEVICE_WAIT_LOOP: String(observeWait),
       LAZURIO_APP_E2E_USER_DATA: userData,
       LAZURIO_APP_E2E_REMOTE_URL: ENVIRONMENT,
       LAZURIO_APP_E2E_NETWORK_MISSING: "true",

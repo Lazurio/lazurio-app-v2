@@ -3910,7 +3910,8 @@ describe("confirmed Chat text", () => {
         assert.strictEqual(yield* stale(), "skipped");
         assert.strictEqual(yield* run({ ...stash, threadId: "two" }), "failed");
         assert.strictEqual(yield* run({ ...stash, order: 2 }), "failed");
-        const later = { ...stash, base: 2, revision: 3, order: 2 };
+        assert.strictEqual(yield* run({ ...stash, base: 2, revision: 3, order: 2 }), "failed");
+        const later = { ...stash, base: 2, revision: 3, order: 3 };
         assert.strictEqual(yield* run(later), "delivered");
         assert.strictEqual(yield* run(remove), "uncertain");
         assert.strictEqual(yield* run(read), "delivered");
@@ -3936,6 +3937,180 @@ describe("confirmed Chat text", () => {
         assert.strictEqual(c.lastRead().draft?.text, "newer");
         assert.strictEqual(c.lastRead().stash.length, 0);
         assert.strictEqual(c.counts.effects, 5);
+      }),
+    ),
+  );
+
+  it.live.each([
+    { release: "take", newer: false },
+    { release: "take", newer: true },
+    { release: "remove", newer: false },
+    { release: "remove", newer: true },
+  ] as const)(
+    "retires a full-list gesture across $release with newer typing = $newer",
+    ({ release, newer }) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const c = yield* fixture;
+          const run = (q: ChatTextRequest) => c.run(c.x, q);
+          for (let order = 1; order <= 100; order++) {
+            const base = (order - 1) * 2;
+            assert.strictEqual(
+              yield* run({ ...stash, threadId: "two", base, revision: base + 1, order }),
+              "delivered",
+            );
+          }
+          assert.strictEqual(yield* run(draft), "delivered");
+          const waiting = { ...stash, base: 1, order: 101 };
+          const delayed = yield* hold(c, run(waiting), 2);
+          assert.strictEqual(yield* run(waiting), "failed");
+          assert.strictEqual(c.counts.effects, 101);
+          const edit = newer ? { ...draft, base: 1, revision: 2, text: "newer" } : draft;
+          if (newer) assert.strictEqual(yield* run(edit), "delivered");
+          const entryId = JSON.stringify(["two", 1]);
+          assert.strictEqual(
+            yield* run(
+              release === "remove"
+                ? { kind: release, threadId: "three", entryId }
+                : { kind: release, threadId: "three", entryId, base: 0, revision: 0, text: "" },
+            ),
+            "delivered",
+          );
+          const effects = c.counts.effects;
+          assert.strictEqual(yield* delayed(), "failed");
+          assert.strictEqual(yield* run({ ...stash, threadId: "four", order: 101 }), "failed");
+          assert.strictEqual(c.counts.effects, effects);
+          assert.strictEqual(yield* run(read), "delivered");
+          assert.strictEqual(c.lastRead().stash.length, 99);
+          assert.strictEqual(c.lastRead().lastOrder, 100);
+          assert.strictEqual(c.lastRead().draft?.text, edit.text);
+          const fresh = { ...waiting, order: 102 };
+          assert.strictEqual(yield* run(fresh), "delivered");
+          assert.strictEqual(yield* run(waiting), "failed");
+          assert.strictEqual(yield* run(fresh), "delivered");
+          assert.strictEqual(c.counts.effects, effects + 1);
+          assert.strictEqual(yield* run(read), "delivered");
+          assert.strictEqual(c.lastRead().stash.length, 100);
+          assert.strictEqual(c.lastRead().draft?.text, newer ? edit.text : undefined);
+        }),
+      ),
+  );
+
+  it.live.each([0, 1])(
+    "checks the previous edit verbatim after a newer save from base %i",
+    (base) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const c = yield* fixture;
+          const run = (q: ChatTextRequest) => c.run(c.x, q);
+          assert.strictEqual(yield* run(draft), "delivered");
+          const collision = { ...stash, base, text: "collision" };
+          const duplicate = yield* hold(c, run(collision), 2);
+          const valid = yield* hold(c, run({ ...stash, base, order: 3 }), 2);
+          assert.strictEqual(yield* run(collision), "failed");
+          assert.strictEqual(
+            yield* run({ ...draft, base: 1, revision: 2, text: "newer" }),
+            "delivered",
+          );
+          assert.strictEqual(yield* duplicate(), "failed");
+          assert.strictEqual(yield* run({ ...collision, order: 2 }), "failed");
+          assert.strictEqual(c.counts.effects, 2);
+          assert.strictEqual(yield* valid(), "delivered");
+          assert.strictEqual(yield* run(read), "delivered");
+          assert.strictEqual(c.lastRead().draft?.text, "newer");
+          assert.deepStrictEqual(
+            c.lastRead().stash.map((e) => e.text),
+            [draft.text],
+          );
+        }),
+      ),
+  );
+
+  it.live("preserves every destination character and separates only nonempty text", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        for (const text of [
+          "",
+          "abc",
+          "abc  ",
+          "  ",
+          "\t \r\n",
+          "abc\r\n\t",
+          "abc\u00a0",
+          "\n\n",
+        ]) {
+          const c = yield* fixture;
+          assert.strictEqual(yield* c.run(c.x, stash), "delivered");
+          assert.strictEqual(
+            yield* c.run(c.x, {
+              kind: "take",
+              threadId: "two",
+              entryId: JSON.stringify(["one", 1]),
+              base: 0,
+              revision: 1,
+              text,
+            }),
+            "delivered",
+          );
+          assert.strictEqual(yield* c.run(c.x, { ...read, threadId: "two" }), "delivered");
+          assert.strictEqual(
+            c.lastRead().draft?.text,
+            (text === "" ? "" : text + "\n\n") + draft.text,
+          );
+        }
+      }),
+    ),
+  );
+
+  it.live("requires a fresh revision and gesture for normalized text", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const c = yield* fixture;
+        const normalized = { ...stash, base: 1, text: draft.text.trim() };
+        assert.strictEqual(yield* c.run(c.x, draft), "delivered");
+        assert.strictEqual(yield* c.run(c.x, normalized), "failed");
+        assert.strictEqual(yield* c.run(c.x, { ...normalized, revision: 2 }), "failed");
+        assert.strictEqual(
+          yield* c.run(c.x, { ...normalized, revision: 2, order: 2 }),
+          "delivered",
+        );
+        assert.strictEqual(yield* c.run(c.x, read), "delivered");
+        assert.strictEqual(c.lastRead().stash[0]?.text, normalized.text);
+        assert.strictEqual(c.lastRead().stash[0]?.revision, 2);
+        assert.strictEqual(c.counts.effects, 2);
+      }),
+    ),
+  );
+
+  it.live("refuses unverifiable older edits and forgets failed orders on a fresh opening", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const c = yield* fixture;
+        const run = (q: ChatTextRequest) => c.run(c.x, q);
+        assert.strictEqual(yield* run(draft), "delivered");
+        assert.strictEqual(
+          yield* run({ ...draft, base: 1, revision: 2, text: "two" }),
+          "delivered",
+        );
+        assert.strictEqual(
+          yield* run({ ...draft, base: 2, revision: 3, text: "three" }),
+          "delivered",
+        );
+        assert.strictEqual(yield* run({ ...stash, order: 4 }), "failed");
+        const older = { ...stash, base: 2, revision: 2, text: "two" };
+        assert.strictEqual(yield* run({ ...older, order: 3 }), "failed");
+        assert.strictEqual(c.counts.effects, 3);
+        c.host.dispose();
+        const next = yield* c.open;
+        assert.strictEqual(yield* next.run(c.x, older), "failed");
+        assert.strictEqual(yield* next.run(c.x, read), "delivered");
+        assert.strictEqual(next.lastRead().draft?.text, "three");
+        assert.strictEqual(next.lastRead().lastOrder, 0);
+        assert.strictEqual(
+          yield* next.run(c.x, { ...stash, base: 3, revision: 3, text: "three", order: 2 }),
+          "delivered",
+        );
+        assert.strictEqual(c.counts.effects, 4);
       }),
     ),
   );
@@ -4195,12 +4370,14 @@ describe("confirmed Chat text", () => {
           assert.strictEqual(yield* c.run(c.x, stash), "failed");
           assert.strictEqual(c.counts.effects, 0);
           c.mode.failure = "uncertain";
-          assert.strictEqual(yield* c.run(c.x, stash), "uncertain");
+          assert.strictEqual(yield* c.run(c.x, stash), "failed");
+          const retry = { ...stash, order: 2 };
+          assert.strictEqual(yield* c.run(c.x, retry), "uncertain");
           assert.strictEqual(c.results.length, 0);
           c.host.dispose();
           const next = yield* c.open;
           c.mode.failure = "none";
-          assert.strictEqual(yield* next.run(c.x, stash), "delivered");
+          assert.strictEqual(yield* next.run(c.x, retry), "delivered");
           const receipt = next.results.at(-1);
           assert.deepStrictEqual(receipt, {
             kind: "stash",
@@ -4209,11 +4386,11 @@ describe("confirmed Chat text", () => {
             revision: 1,
           });
           assert.strictEqual(c.counts.effects, 1);
-          for (const conflict of [{ text: draft.text.trim() }, { revision: 2 }, { order: 2 }]) {
-            assert.strictEqual(yield* next.run(c.x, { ...stash, ...conflict }), "failed");
+          for (const conflict of [{ text: draft.text.trim() }, { revision: 2 }, { order: 3 }]) {
+            assert.strictEqual(yield* next.run(c.x, { ...retry, ...conflict }), "failed");
           }
           assert.strictEqual(
-            yield* next.run(c.x, { ...stash, threadId: "two", order: 2 }),
+            yield* next.run(c.x, { ...stash, threadId: "two", order: 4 }),
             "delivered",
           );
           assert.strictEqual(
@@ -4221,10 +4398,10 @@ describe("confirmed Chat text", () => {
             "delivered",
           );
           assert.strictEqual(
-            yield* next.run(c.x, { ...stash, order: 3, base: 2, revision: 3 }),
+            yield* next.run(c.x, { ...stash, order: 5, base: 2, revision: 3 }),
             "delivered",
           );
-          assert.strictEqual(yield* next.run(c.x, stash), "delivered");
+          assert.strictEqual(yield* next.run(c.x, retry), "delivered");
           assert.deepStrictEqual(next.results.at(-1), receipt);
           assert.strictEqual(yield* next.run(c.x, draft), "failed");
           assert.strictEqual(yield* next.run(c.x, read), "delivered");
@@ -4232,9 +4409,9 @@ describe("confirmed Chat text", () => {
           assert.deepStrictEqual(
             next.lastRead().stash.map((e) => [e.order, e.text]),
             [
-              [3, draft.text],
+              [5, draft.text],
+              [4, draft.text],
               [2, draft.text],
-              [1, draft.text],
             ],
           );
           assert.strictEqual(yield* next.run(c.x, { ...read, threadId: "two" }), "delivered");
@@ -4326,12 +4503,13 @@ describe("confirmed Chat text", () => {
         assert.strictEqual(c.counts.reads, 0);
         assert.strictEqual(yield* c.run(c.x, draft), "delivered");
         assert.strictEqual(yield* c.run(c.x, { ...stash, text: draft.text.trim() }), "failed");
-        const ack = yield* hold(c, c.run(c.x, stash), 4);
+        const fresh = { ...stash, order: 2 };
+        const ack = yield* hold(c, c.run(c.x, fresh), 4);
         c.host.dispose();
         assert.strictEqual(yield* ack(), "uncertain");
         assert.strictEqual(c.results.length, 1);
         const next = yield* c.open;
-        assert.strictEqual(yield* next.run(c.x, stash), "delivered");
+        assert.strictEqual(yield* next.run(c.x, fresh), "delivered");
         assert.strictEqual(yield* next.run(c.x, read), "delivered");
         assert.isNull(next.lastRead().draft);
         assert.strictEqual(next.lastRead().stash.length, 1);

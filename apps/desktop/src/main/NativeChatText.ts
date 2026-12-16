@@ -2,7 +2,8 @@ import * as Redacted from "effect/Redacted";
 import type { NativeChatTarget } from "./NativeChatTransport.ts";
 
 // base is the observed draft revision, or through when empty (initially zero).
-// revision includes unsaved typing. Never reuse revisions after clearing.
+// revision names the exact text, including unsaved typing. Normalizing
+// that text needs a new revision. Never reuse revisions after clearing.
 interface Edit {
   readonly revision: number;
   readonly text: string;
@@ -105,9 +106,24 @@ const valid = (q: ChatTextRequest) => {
 // A source revision names one edit, even if its gesture is retried.
 const entryIdFor = (threadId: string, revision: number) => JSON.stringify([threadId, revision]);
 
+// One editor per opening. Attempted orders are shared across threads of
+// the same assignment, even after a refusal. Only accepted orders persist.
+// Keep one predecessor per draft for this particular target attempt.
+interface Replacement {
+  readonly current: number;
+  readonly previous: Edit | null;
+}
+
+export const makeChatTextState = () => ({
+  orders: new Map<string, number>(),
+  replaced: new WeakMap<NativeChatTarget["receipt"], Map<string, Replacement>>(),
+});
+
 const update = (
   s: ThreadText,
   q: Exclude<ChatTextRequest, { kind: "read" }>,
+  attempted: number,
+  replaced: Replacement | undefined,
 ): ThreadText | "failed" | "uncertain" => {
   const { draft, stash, through } = s;
   if (q.kind === "take" || q.kind === "remove") {
@@ -123,7 +139,7 @@ const update = (
       (q.revision === revision && q.text !== (draft?.text ?? ""))
     )
       return "failed";
-    const text = q.text.trim() ? q.text.trimEnd() + "\n\n" + entry.text : entry.text;
+    const text = q.text.length > 0 ? q.text + "\n\n" + entry.text : entry.text;
     return Object.freeze({
       ...s,
       stash: remaining,
@@ -147,8 +163,24 @@ const update = (
   if (existing) return existing.order === q.order && existing.text === text ? s : "failed";
   // A single editor numbers gestures before waiting. A late or reused number
   // cannot establish a new entry. Keep the edit for an explicit new gesture.
-  if (stale || q.order <= s.lastOrder || revision <= through || stash.length >= 100)
+  if (
+    stale ||
+    q.order <= Math.max(attempted, s.lastOrder) ||
+    revision <= through ||
+    stash.length >= 100
+  )
     return "failed";
+  if (older) {
+    // A delayed save can name the displaced draft or unsaved typing
+    // between edits. Anything further back requires a fresh edit.
+    if (replaced?.current !== draft.revision) return "failed";
+    const previous = replaced.previous;
+    if (
+      previous &&
+      (revision < previous.revision || (revision === previous.revision && text !== previous.text))
+    )
+      return "failed";
+  }
   const entry = Object.freeze({ entryId, revision, text, order: q.order });
   return Object.freeze({
     draft: older ? draft : null,
@@ -166,10 +198,17 @@ export const applyChatText = (
   issuer: string,
   target: NativeChatTarget,
   request: ChatTextRequest,
+  state: ReturnType<typeof makeChatTextState>,
 ) => {
   const { threadId, kind } = request;
   if (!valid(request)) return "failed" as const;
   const owner = ownerFor(issuer, target, threadId);
+  let attempted = 0;
+  if (kind === "stash") {
+    const key = JSON.stringify(Redacted.value(owner).assignment);
+    attempted = state.orders.get(key) ?? 0;
+    if (request.order > attempted) state.orders.set(key, request.order);
+  }
   let snapshot: ThreadText;
   try {
     snapshot = store.read(owner);
@@ -183,7 +222,8 @@ export const applyChatText = (
       result: Object.freeze({ kind, threadId, value: Redacted.make(snapshot) }),
     };
   }
-  const next = update(snapshot, request);
+  const replacements = state.replaced.get(target.receipt);
+  const next = update(snapshot, request, attempted, replacements?.get(threadId));
   if (typeof next === "string") return next;
   if (next !== snapshot) {
     try {
@@ -191,6 +231,13 @@ export const applyChatText = (
       if (status !== "committed") return status;
     } catch {
       return "uncertain" as const;
+    }
+    if (kind === "draft") {
+      const byThread = replacements ?? new Map<string, Replacement>();
+      byThread.set(threadId, { current: request.revision, previous: snapshot.draft });
+      state.replaced.set(target.receipt, byThread);
+    } else if (kind === "take" || (kind === "stash" && !next.draft)) {
+      replacements?.delete(threadId);
     }
   }
   const receipt: ChatTextResult =

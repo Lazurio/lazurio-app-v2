@@ -403,6 +403,7 @@ export const make = Effect.fn("Updates.make")(function* (options: UpdatesOptions
   const mac = inactive || options.installAtStart ? undefined : updater.macPreparation;
   let attempt: Option.Option<{
     readonly done: Deferred.Deferred<boolean>;
+    readonly recovering?: "owner" | "event";
     readonly expected: Preparation | undefined;
   }> = Option.none();
 
@@ -432,6 +433,28 @@ export const make = Effect.fn("Updates.make")(function* (options: UpdatesOptions
       }
       return setState({ phase: "failed", problem });
     });
+  // An error event can arrive after the attempt already returned true. Keep its slot
+  // through recovery, but never let a new gesture inherit that earlier success.
+  const recoverInstall = Effect.fn("Updates.recoverInstall")((
+    expected: Preparation | undefined,
+    failure: Effect.Effect<void>,
+    source: "owner" | "event",
+  ) => {
+    const recover = failure.pipe(Effect.andThen(options.restartHelpers));
+    if (!expected) return recover;
+    const owner = Option.getOrUndefined(attempt);
+    if (owner?.expected !== expected || owner.recovering) return Effect.void;
+    attempt = Option.some({ ...owner, recovering: source });
+    // The owner settles its own waiters and releases its slot in installWith.
+    if (source === "owner") return recover;
+    return recover.pipe(
+      Effect.andThen(
+        Effect.sync(() => {
+          attempt = Option.none();
+        }),
+      ),
+    );
+  });
   // A quiet install notes its versions; a failed one removes the note again.
   const quietMarkerPath = options.quietMarkerPath;
   const writeQuietMarker = (version: string) =>
@@ -495,16 +518,15 @@ export const make = Effect.fn("Updates.make")(function* (options: UpdatesOptions
           error._tag === "BetaUpdateCheckError" ||
           (error._tag === "DeviceNotStopped" && expected && !mac?.isPrepared(expected))
         ) {
-          return displaced.pipe(Effect.andThen(options.restartHelpers), Effect.as(false));
+          return recoverInstall(expected, displaced, "owner").pipe(Effect.as(false));
         }
-        return (Option.isSome(stillQuiet) ? removeQuietMarker : Effect.void).pipe(
+        const failure = (Option.isSome(stillQuiet) ? removeQuietMarker : Effect.void).pipe(
           Effect.andThen(
             error._tag === "DeviceNotStopped" ? Effect.void : remember(version, error),
           ),
           Effect.andThen(installFailed(expected, error.message)),
-          Effect.andThen(options.restartHelpers),
-          Effect.as(false),
         );
+        return recoverInstall(expected, failure, "owner").pipe(Effect.as(false));
       }),
     );
   // Squirrel.Mac prepares a Mac's install only after quitForUpdate, and may ask for an
@@ -512,16 +534,20 @@ export const make = Effect.fn("Updates.make")(function* (options: UpdatesOptions
   const onError = (error: unknown) =>
     Effect.suspend(() => {
       const state = latest.state;
+      if (Option.getOrUndefined(attempt)?.recovering) return Effect.void;
       // An updater's error while an update is ready (a look for a newer one) leaves it ready.
       if (state.phase === "ready" || state.phase === "installing") {
         return Effect.logWarning("the updater failed while an update is ready", describe(error));
       }
       if (state.phase !== "restarting") return failed(describe(error));
       const expected = Option.getOrUndefined(attempt)?.expected;
-      attempt = Option.none();
-      return remember(state.version, error).pipe(
-        Effect.andThen(installFailed(expected, describe(error))),
-        Effect.andThen(options.restartHelpers),
+      if (!expected) attempt = Option.none();
+      return recoverInstall(
+        expected,
+        remember(state.version, error).pipe(
+          Effect.andThen(installFailed(expected, describe(error))),
+        ),
+        "event",
       );
     });
   type InstallStep =
@@ -536,7 +562,7 @@ export const make = Effect.fn("Updates.make")(function* (options: UpdatesOptions
       transitions,
       Effect.suspend((): Effect.Effect<InstallStep> => {
         if (Option.isSome(attempt)) {
-          if (expected && expected !== attempt.value.expected)
+          if (attempt.value.recovering || (expected && expected !== attempt.value.expected))
             return Effect.succeed({ kind: "none" });
           return Effect.succeed({ kind: "join", done: attempt.value.done });
         }
@@ -575,6 +601,7 @@ export const make = Effect.fn("Updates.make")(function* (options: UpdatesOptions
               Exit.isSuccess(exit) &&
               !exit.value &&
               Option.isSome(attempt) &&
+              attempt.value.recovering !== "event" &&
               attempt.value.done === done
             ) {
               attempt = Option.none();
@@ -705,7 +732,13 @@ export const make = Effect.fn("Updates.make")(function* (options: UpdatesOptions
   if (!mac) return updates;
   // Read once at the caller's gesture, before dispatch, reachability or transitions.
   const selected = (relaunch: boolean): Effect.Effect<boolean> => {
-    if (Option.isSome(attempt)) return Deferred.await(attempt.value.done);
+    if (Option.isSome(attempt)) {
+      const { recovering, done } = attempt.value;
+      if (recovering === "event" || (recovering === "owner" && latest.state.phase === "ready")) {
+        return Effect.succeed(false);
+      }
+      return Deferred.await(done);
+    }
     const state = latest.state;
     if (state.phase !== "ready" || (!relaunch && leftForPerson())) return Effect.succeed(false);
     const expected = mac.current();

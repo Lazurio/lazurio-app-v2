@@ -1655,7 +1655,9 @@ describe("Updates with an injected Mac preparation", () => {
             const updater = preparedMac();
             const saving = yield* Deferred.make<void>();
             const release = yield* Deferred.make<void>();
-            const recovered = yield* Deferred.make<void>();
+            const recovering = yield* Deferred.make<Fiber.Fiber<unknown, unknown>>();
+            const resume = yield* Deferred.make<void>();
+            let recoveries = 0;
             const error = new ElectronUpdaterError({ operation: "install", cause: "broken" });
             const service = ElectronUpdater.of({
               ...updater.service,
@@ -1668,7 +1670,11 @@ describe("Updates with an injected Mac preparation", () => {
               {
                 updater: { ...updater, service },
                 options: {
-                  restartHelpers: Deferred.succeed(recovered, undefined).pipe(Effect.asVoid),
+                  restartHelpers: Effect.gen(function* () {
+                    recoveries++;
+                    yield* Deferred.succeed(recovering, yield* Effect.fiber);
+                    yield* Deferred.await(resume);
+                  }),
                 },
                 fileSystem: (real) =>
                   FileSystem.FileSystem.of({
@@ -1692,9 +1698,25 @@ describe("Updates with an injected Mac preparation", () => {
                   yield* Deferred.await(saving);
                   yield* updater.publish(b);
                   yield* waitFor(updates, "ready");
+                  const duringWrite = updates.install;
+                  if (failure === "event") {
+                    assert.isFalse(yield* updates.installOnQuit);
+                    assert.isFalse(yield* duringWrite);
+                  }
                   yield* Deferred.succeed(release, undefined);
-                  yield* Deferred.await(recovered);
+                  const recovery = yield* Deferred.await(recovering);
+                  const duringRecovery = updates.installOnQuit;
+                  yield* updater.emit("error", error);
+                  if (failure === "event") {
+                    assert.isFalse(yield* updates.install);
+                    assert.isFalse(yield* duringRecovery);
+                  }
+                  yield* Deferred.succeed(resume, undefined);
+                  assert.isTrue(Exit.isSuccess(yield* Fiber.await(recovery)));
                   if (failure === "install") assert.isFalse(yield* Fiber.join(first));
+                  assert.strictEqual(recoveries, 1);
+                  assert.isFalse(yield* duringWrite);
+                  assert.isFalse(yield* duringRecovery);
                   assert.strictEqual(updates.current().notInstalled?.version, a.version);
                   assert.deepStrictEqual(updates.current().state, { phase: "ready", version });
                   assert.deepStrictEqual(updater.claimed, [a]);

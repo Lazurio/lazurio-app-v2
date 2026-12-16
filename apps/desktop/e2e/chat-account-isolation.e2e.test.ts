@@ -206,6 +206,7 @@ const chatWhen = async <A>(
   running: ElectronApplication,
   source: string,
   ready: (a: A) => boolean,
+  message?: string,
 ): Promise<A> => {
   let matched: A | undefined;
   await expect
@@ -218,7 +219,7 @@ const chatWhen = async <A>(
         }
         return false;
       },
-      { timeout: 15_000, interval: 100 },
+      { timeout: 15_000, interval: 100, ...(message ? { message } : {}) },
     )
     .toBe(true);
   if (matched === undefined) throw new Error("chatWhen settled without a value");
@@ -263,12 +264,18 @@ const BADGE = `document.querySelector('[data-prompt-stash-badge="true"]')`;
 const DRAWER = `document.querySelector('[data-composer-stash-drawer="true"]')`;
 const STASH = `localStorage.getItem("t3code:prompt-stash:v2")`;
 
-const mountedEditor = async (running: ElectronApplication, partition: string) => {
+const mountedEditor = async (
+  running: ElectronApplication,
+  partition: string,
+  hasShell: () => boolean,
+  visit: "first visit" | "second visit" | "after restart" | "on return",
+) => {
   await authPrimary.waitForChatMounted(running, partition);
   await chatWhen<boolean>(
     running,
     `Boolean(${EDITOR}?.isContentEditable && ${EDITOR}.getClientRects().length)`,
-    Boolean,
+    (editable) => editable && hasShell(),
+    `Waiting for editor and shell subscription: ${visit}`,
   );
   return running.evaluate(({ session, webContents }, expected) => {
     const pages = webContents
@@ -475,31 +482,35 @@ describe("Chat's local data and the Lazurio account (Q23 K1.1)", () => {
       let running = await open();
       await expectAccount(running, "signed-out");
       assert.isFalse(await authPrimary.hasChatView(running));
+      project.beginVisit();
       const a = await authPrimary.signIn(running, "stash-a");
-      const editorA = await mountedEditor(running, a);
+      const editorA = await mountedEditor(running, a, project.hasShell, "first visit");
       await stashPrompt(running, editorA, promptA);
       await checkStash(running, promptA, promptB, true);
       await signOutOfChat(running, editorA);
 
+      project.beginVisit();
       const b = await authPrimary.signIn(running, "stash-b");
       assert.isTrue(b !== a);
-      const editorB = await mountedEditor(running, b);
+      const editorB = await mountedEditor(running, b, project.hasShell, "second visit");
       await checkStash(running, promptB, promptA);
       await stashPrompt(running, editorB, promptB);
       await checkStash(running, promptB, promptA, true);
       await running.close();
       app = undefined;
 
+      project.beginVisit();
       running = await open();
       await expectAccount(running, "signed-in");
-      const restarted = await mountedEditor(running, b);
+      const restarted = await mountedEditor(running, b, project.hasShell, "after restart");
       // This fixture never changes the target assignment. Observe availability without
       // requiring restoration under an old or unproven assignment (#82).
       await annotate("B after restart: " + (await checkStash(running, promptB, promptA)));
       await signOutOfChat(running, restarted);
 
+      project.beginVisit();
       await authPrimary.signIn(running, "stash-a");
-      await mountedEditor(running, a);
+      await mountedEditor(running, a, project.hasShell, "on return");
       await annotate("A on return: " + (await checkStash(running, promptA, promptB)));
       await running.close();
       app = undefined;

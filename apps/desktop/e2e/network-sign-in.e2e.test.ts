@@ -8,7 +8,7 @@
 import * as NodePath from "node:path";
 
 import { afterAll, assert, beforeAll, describe, it } from "@effect/vitest";
-import { _electron, type ElectronApplication } from "playwright-core";
+import { _electron, errors, type ElectronApplication } from "playwright-core";
 
 import {
   DIRECTORY_SCOPE,
@@ -72,15 +72,101 @@ const shot = async (page: import("playwright-core").Page, name: string) => {
   }
 };
 
+// Bound only the diagnostic calls. Each read and the release can stall independently.
+const boundedProbe = async <A>(operation: () => Promise<A>): Promise<A | null> => {
+  const signal = AbortSignal.timeout(500);
+  const deadline = Promise.withResolvers<null>();
+  const expire = () => deadline.resolve(null);
+  signal.addEventListener("abort", expire);
+  try {
+    return await Promise.race([operation(), deadline.promise]);
+  } catch {
+    return null;
+  } finally {
+    signal.removeEventListener("abort", expire);
+  }
+};
+
+// Keep the original window selection. Compare it with the owner of the measured page
+// without guessing if multiple contents have the same address. Only sizes and flags
+// cross back from the probe, never the address, page contents or window identifiers.
+const checkStripWidth = async (
+  strip: import("playwright-core").Page,
+  name: string,
+  width: number,
+) => {
+  const probe = await app.evaluateHandle(
+    ({ BaseWindow, WebContentsView, webContents }, { wanted, address }) => {
+      const windows = BaseWindow.getAllWindows();
+      const main = windows.find((each) => each.getParentWindow() === null);
+      const matches = webContents
+        .getAllWebContents()
+        .filter((contents) => contents.getURL() === address);
+      const contents = matches.length === 1 ? matches[0] : undefined;
+      const stripOf = (window: Electron.BaseWindow) =>
+        window.contentView.children.find(
+          (child) => child instanceof WebContentsView && child.webContents === contents,
+        );
+      const owner = windows.find(stripOf);
+      const size = ({ width, height }: Electron.Rectangle) => [width, height];
+      const measure = () => {
+        const host = owner && !owner.isDestroyed() ? owner : undefined;
+        const view = host && stripOf(host);
+        return {
+          selected: main && !main.isDestroyed() ? size(main.getBounds()) : null,
+          owner: host ? size(host.getBounds()) : null,
+          content: host ? size(host.contentView.getBounds()) : null,
+          view: view ? size(view.getBounds()) : null,
+          ownerVisible: host?.isVisible() ?? false,
+          viewVisible: view?.getVisible() ?? false,
+        };
+      };
+      const before = measure();
+      main?.setSize(wanted, 800);
+      const requested = measure();
+      return () => ({
+        windows: windows.length,
+        matches: matches.length,
+        selectedOwner: owner ? main === owner : null,
+        before,
+        requested,
+        final: measure(),
+      });
+    },
+    { wanted: width, address: strip.url() },
+  );
+  let cleanup: void | null;
+  try {
+    // A Playwright error can carry launch details. Keep only the failure category.
+    const reason = await strip
+      .waitForFunction((wanted) => Math.abs(innerWidth - wanted) < 40, width)
+      .then(
+        () => null,
+        (error: unknown) => (error instanceof errors.TimeoutError ? "timeout" : "wait failed"),
+      );
+    if (reason !== null) {
+      const [bounds, page] = await Promise.all([
+        boundedProbe(() => probe.evaluate((read) => read())),
+        boundedProbe(() =>
+          strip.evaluate(() => ({ size: [innerWidth, innerHeight], hidden: document.hidden })),
+        ),
+      ]);
+      throw new Error(
+        `network-layout ${name} ${width}x800 ${reason} ${JSON.stringify({ bounds, page })}`,
+      );
+    }
+  } finally {
+    cleanup = await boundedProbe(() => probe.dispose());
+  }
+  // Report cleanup trouble only if there was no earlier failure to preserve.
+  if (cleanup === null) throw new Error(`network-layout ${name} ${width}x800 cleanup failed`);
+};
+
 // The top bar at narrow and normal widths of the window: nothing wraps out of its 46 px, the label
 // stays whole inside the window, and a tab keeps room to be read.
 const fitsAtWidths = async (strip: import("playwright-core").Page, name: string) => {
   for (const width of [390, 600, 1280]) {
-    await app.evaluate(({ BaseWindow }, wanted) => {
-      const main = BaseWindow.getAllWindows().find((each) => each.getParentWindow() === null);
-      main?.setSize(wanted, 800);
-    }, width);
-    await strip.waitForFunction((wanted) => Math.abs(innerWidth - wanted) < 40, width);
+    await checkStripWidth(strip, name, width);
     const fit = await strip.evaluate(() => ({
       height: document.querySelector(".tabs")?.scrollHeight ?? 0,
       label: document.querySelector(".tabs__label")?.getBoundingClientRect().right ?? Infinity,

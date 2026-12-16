@@ -415,6 +415,23 @@ export const make = Effect.fn("Updates.make")(function* (options: UpdatesOptions
       ? setState({ phase: "ready", version: next.version })
       : setState({ phase: "idle" });
   });
+  // Releasing the device or saving the failure can outlast the failed preparation.
+  // Publish its record without replacing a newly announced, still usable selection.
+  const installFailed = (expected: Preparation | undefined, problem: string) =>
+    Effect.suspend(() => {
+      if (expected && mac && latest.state.phase === "ready") {
+        const next = mac.current();
+        if (
+          next &&
+          next !== expected &&
+          next.version === latest.state.version &&
+          mac.isPrepared(next)
+        ) {
+          return setStatus(latest);
+        }
+      }
+      return setState({ phase: "failed", problem });
+    });
   // A quiet install notes its versions; a failed one removes the note again.
   const quietMarkerPath = options.quietMarkerPath;
   const writeQuietMarker = (version: string) =>
@@ -484,9 +501,7 @@ export const make = Effect.fn("Updates.make")(function* (options: UpdatesOptions
           Effect.andThen(
             error._tag === "DeviceNotStopped" ? Effect.void : remember(version, error),
           ),
-          Effect.andThen(
-            Effect.suspend(() => setState({ phase: "failed", problem: error.message })),
-          ),
+          Effect.andThen(installFailed(expected, error.message)),
           Effect.andThen(options.restartHelpers),
           Effect.as(false),
         );
@@ -502,11 +517,10 @@ export const make = Effect.fn("Updates.make")(function* (options: UpdatesOptions
         return Effect.logWarning("the updater failed while an update is ready", describe(error));
       }
       if (state.phase !== "restarting") return failed(describe(error));
+      const expected = Option.getOrUndefined(attempt)?.expected;
       attempt = Option.none();
       return remember(state.version, error).pipe(
-        Effect.andThen(
-          Effect.suspend(() => setState({ phase: "failed", problem: describe(error) })),
-        ),
+        Effect.andThen(installFailed(expected, describe(error))),
         Effect.andThen(options.restartHelpers),
       );
     });

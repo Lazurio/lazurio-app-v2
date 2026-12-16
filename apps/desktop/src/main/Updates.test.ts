@@ -1644,6 +1644,69 @@ describe("Updates with an injected Mac preparation", () => {
     }),
   );
 
+  for (const choice of ["install", "installOnQuit"] as const) {
+    for (const failure of ["install", "event"] as const) {
+      it.effect.each(["0.1.1", "0.1.2"])(
+        choice + " preserves a replacement at %s while recording an " + failure + " error",
+        (version) =>
+          Effect.gen(function* () {
+            const a = build("0.1.1", "a");
+            const b = build(version, "b");
+            const updater = preparedMac();
+            const saving = yield* Deferred.make<void>();
+            const release = yield* Deferred.make<void>();
+            const recovered = yield* Deferred.make<void>();
+            const error = new ElectronUpdaterError({ operation: "install", cause: "broken" });
+            const service = ElectronUpdater.of({
+              ...updater.service,
+              install: (options) =>
+                failure === "install" && updater.claimed.at(-1) === a
+                  ? Effect.fail(error)
+                  : updater.service.install(options),
+            });
+            yield* withUpdates(
+              {
+                updater: { ...updater, service },
+                options: {
+                  restartHelpers: Deferred.succeed(recovered, undefined).pipe(Effect.asVoid),
+                },
+                fileSystem: (real) =>
+                  FileSystem.FileSystem.of({
+                    ...real,
+                    writeFileString: (path, data, options) =>
+                      Deferred.succeed(saving, undefined).pipe(
+                        Effect.andThen(Deferred.await(release)),
+                        Effect.andThen(real.writeFileString(path, data, options)),
+                      ),
+                  }),
+              },
+              (updates) =>
+                Effect.gen(function* () {
+                  yield* updater.publish(a);
+                  yield* waitFor(updates, "ready");
+                  const first = yield* Effect.forkChild(updates[choice]);
+                  if (failure === "event") {
+                    assert.isTrue(yield* Fiber.join(first));
+                    yield* updater.emit("error", error);
+                  }
+                  yield* Deferred.await(saving);
+                  yield* updater.publish(b);
+                  yield* waitFor(updates, "ready");
+                  yield* Deferred.succeed(release, undefined);
+                  yield* Deferred.await(recovered);
+                  if (failure === "install") assert.isFalse(yield* Fiber.join(first));
+                  assert.strictEqual(updates.current().notInstalled?.version, a.version);
+                  assert.deepStrictEqual(updates.current().state, { phase: "ready", version });
+                  assert.deepStrictEqual(updater.claimed, [a]);
+                  assert.isTrue(yield* updates.install);
+                  assert.strictEqual(updater.claimed[1], b);
+                }),
+            );
+          }),
+      );
+    }
+  }
+
   it.effect("recovers helpers after a failed handoff without restoring the consumed choice", () =>
     Effect.gen(function* () {
       const updater = preparedMac(true);
@@ -1661,6 +1724,7 @@ describe("Updates with an injected Mac preparation", () => {
           assert.isFalse(yield* request);
           assert.isFalse(yield* updates.installOnQuit);
           assert.strictEqual(restarts, 1);
+          assert.strictEqual(updates.current().state.phase, "failed");
           assert.strictEqual(updates.current().notInstalled?.version, a.version);
           assert.deepStrictEqual(updater.claimed, [a]);
         }),

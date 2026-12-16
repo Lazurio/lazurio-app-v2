@@ -197,7 +197,84 @@ describe("the quit's steps in e2e diagnostics", () => {
       assert.isFalse(report.includes("private-fixture"));
       assert.strictEqual(report.split("its processes:").length, 2);
       assert.isTrue(report.includes("quit steps:"));
+      assert.isFalse(report.includes("last step"));
       assert.isTrue(report.includes("stdout observed quit-held"));
     },
   );
+});
+
+it.each([1000, 19000])(
+  "dates only the last complete fixed step of this launch at +%i ms",
+  async (at) => {
+    vi.useFakeTimers();
+    const userData = temporaryUserData();
+    try {
+      const file = NodePath.join(userData, "e2e-restarts");
+      NodeFS.writeFileSync(file, "quit finalizers ended\n");
+      const since = quitStepsMark(userData);
+      const writes: string[] = [];
+      vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
+        writes.push(String(chunk));
+        return true;
+      });
+      const closeStarted = Date.UTC(2026, 0, 1);
+      vi.setSystemTime(closeStarted);
+      const result = closeOrTell(
+        { close: () => new Promise<void>(() => undefined) },
+        {
+          name: "test",
+          child: undefined,
+          userData,
+          since,
+          output: ["private-fixture"],
+          within: 20_000,
+          timeLastStep: true,
+        },
+      ).catch((error: unknown) => (error instanceof Error ? error.message : "unknown"));
+      await vi.advanceTimersByTimeAsync(at);
+      NodeFS.appendFileSync(file, "quit private-fixture\nquit lazurio-device stop wait started\n");
+      const written = (closeStarted + at) / 1000;
+      NodeFS.utimesSync(file, written, written);
+      await vi.advanceTimersByTimeAsync(20_000 - at);
+      assert.strictEqual(await result, "test: app.close() did not end within 20000 ms");
+      const report = writes.join("");
+      assert.isFalse(/private-fixture|finalizers ended|2026|17672256/u.test(report));
+      assert.isTrue(report.includes("quit lazurio-device stop wait started"));
+      assert.isTrue(report.includes(`last step at +${at} ms, age ${20_000 - at} ms`));
+      assert.strictEqual(vi.getTimerCount(), 0);
+    } finally {
+      removeUserData(userData);
+    }
+  },
+);
+
+it("never dates a previous step from a missing, partial or unrelated final write", () => {
+  const userData = temporaryUserData();
+  try {
+    const file = NodePath.join(userData, "e2e-restarts");
+    const started = Date.UTC(2026, 0, 1);
+    vi.useFakeTimers();
+    vi.setSystemTime(started + 10_000);
+    const unknown = (since = 0) => {
+      const report = quitSteps(userData, since, started);
+      assert.isTrue(report.includes("last step timing unavailable"));
+      assert.isFalse(report.includes("private-fixture"));
+    };
+    unknown();
+    NodeFS.writeFileSync(file, "quit finalizers ended\n");
+    const since = quitStepsMark(userData);
+    unknown(since);
+    NodeFS.appendFileSync(file, "quit ending the helpers\nquit lazurio-device shutdown requested");
+    unknown(since);
+    assert.isFalse(quitSteps(userData, since).includes("shutdown requested"));
+    NodeFS.appendFileSync(file, " private-fixture\n");
+    unknown(since);
+    NodeFS.appendFileSync(file, "quit lazurio-device reader ended\n");
+    NodeFS.utimesSync(file, 0, started / 1000 - 1);
+    unknown(since);
+    NodeFS.utimesSync(file, 0, started / 1000 + 60);
+    unknown(since);
+  } finally {
+    removeUserData(userData);
+  }
 });

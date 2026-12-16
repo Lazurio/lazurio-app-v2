@@ -2,17 +2,6 @@ import type { ElectronApplication } from "playwright-core";
 
 import { quitSteps, quitStepsMark } from "./quit-state.ts";
 
-// A shared profile can contain restarts and other records. Only complete, fixed quit steps belong
-// in a failure. Never include a Playwright message, a path or a raw line from the app.
-const allowed = [
-  /^quit before-quit (?:end-program|wait|install)$/u,
-  /^quit (?:program left its run|switches ended|finalizers start|finalizers ended|window-all-closed handled)$/u,
-  /^quit ending (?:Native Chat|the helpers|the app's local scheme|the revocation left over|the tailnets)$/u,
-  /^quit ending the (?:Device service|Device switches|Device panel|permissions' refresh|update's own quit|updates|tailnet status subscription|updates' changes)$/u,
-  /^quit ending the (?:sign-in's changes|network directory|sign-in's IPC|unrevoked sign-out's notice|updates' IPC|Device's IPC|shell bridge|Chat selection listeners)$/u,
-  /^quit ending the (?:last window's end|child processes' watch|before-quit listener|tray or menu bar|window IPC|network setting watch|window subscription|window visibility check)$/u,
-  /^quit lazurio-(?:tailnet|device) (?:shutdown requested|writer ended|reader ended|exit code observed|stop wait completed|stop wait failed)$/u,
-];
 // Playwright can repeat this exact log line in a colored launch error.
 const color = new RegExp(`\u001b\\[[0-9;]*m`, "gu");
 const refused =
@@ -68,7 +57,7 @@ const agentDesktopStart = (
       return (
         quitSteps(profile, mark)
           .split("\n")
-          .filter((line) => allowed.some((pattern) => pattern.test(line)))
+          .filter((line) => line.startsWith("quit "))
           .slice(-12)
           .join(", ") || "none"
       );

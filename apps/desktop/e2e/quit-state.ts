@@ -9,6 +9,7 @@ import * as NodeFS from "node:fs";
 // @effect-diagnostics-next-line nodeBuiltinImport:off - The test resolves the app's data on disk.
 import * as NodePath from "node:path";
 
+import * as Clock from "effect/Clock";
 import type { ElectronApplication } from "playwright-core";
 
 type AppProcess = ReturnType<ElectronApplication["process"]>;
@@ -96,16 +97,54 @@ export const quitStepsMark = (userData: string | undefined): number => {
   return file !== undefined && NodeFS.existsSync(file) ? NodeFS.statSync(file).size : 0;
 };
 
-// The quit's steps the app wrote since the mark, apart from an earlier launch's with the same data.
-// None says only that no step was written: holdQuit may have held the quit before its first step.
-export const quitSteps = (userData: string | undefined, since = 0): string => {
+// A shared profile can contain restarts and other records. Only complete, fixed quit steps belong
+// in a failure. Never include a Playwright message, a path or a raw line from the app.
+const allowed = [
+  /^ends (?:window-all-closed|before-quit)$/u,
+  /^quit (?:ending the unified window's views|window destroy start|window destroy returned)$/u,
+  /^quit before-quit (?:end-program|wait|install)$/u,
+  /^quit (?:program left its run|switches ended|finalizers start|finalizers ended|window-all-closed handled)$/u,
+  /^quit ending (?:Native Chat|the helpers|the app's local scheme|the revocation left over|the tailnets)$/u,
+  /^quit ending the (?:Device service|Device switches|Device panel|permissions' refresh|update's own quit|updates|tailnet status subscription|updates' changes)$/u,
+  /^quit ending the (?:sign-in's changes|network directory|sign-in's IPC|unrevoked sign-out's notice|updates' IPC|Device's IPC|shell bridge|Chat selection listeners)$/u,
+  /^quit ending the (?:last window's end|child processes' watch|before-quit listener|tray or menu bar|window IPC|network setting watch|window subscription|window visibility check)$/u,
+  /^quit lazurio-(?:tailnet|device) (?:shutdown requested|stop wait started|writer ended|reader ended|exit code observed|stop wait completed|stop wait failed)$/u,
+];
+
+const fixedStep = (line: string) => allowed.some((pattern) => pattern.test(line));
+
+// The file is append-only. Its modification time estimates the last write only when the
+// snapshot still has the same size and ends with a complete, recognized step of this launch.
+export const quitSteps = (
+  userData: string | undefined,
+  since = 0,
+  closeStarted?: number,
+): string => {
   const file = restartsFile(userData);
-  const written =
-    file !== undefined && NodeFS.existsSync(file)
-      ? NodeFS.readFileSync(file).subarray(since).toString("utf8")
-      : "";
   const label = since > 0 ? "since this launch" : "of this data";
-  return written === "" ? `(no quit step written ${label})\n` : `(${label})\n${written}`;
+  let timing = closeStarted === undefined ? "" : "last step timing unavailable\n";
+  let steps = "";
+  try {
+    if (file !== undefined && NodeFS.existsSync(file)) {
+      const bytes = NodeFS.readFileSync(file);
+      const lines = bytes.subarray(since).toString("utf8").split("\n");
+      const complete = lines.pop() === "";
+      // Discard the first fragment if the previous launch stopped mid-line.
+      if (since > 0 && bytes[since - 1] !== 0x0a) lines.shift();
+      steps = lines.filter(fixedStep).join("\n");
+      if (closeStarted !== undefined && complete && fixedStep(lines.at(-1) ?? "")) {
+        const { size, mtimeMs } = NodeFS.statSync(file);
+        const now = Clock.Clock.defaultValue().currentTimeMillisUnsafe();
+        if (size === bytes.length && mtimeMs >= closeStarted && mtimeMs <= now) {
+          timing = `last step at +${Math.round(mtimeMs - closeStarted)} ms, age ${Math.round(now - mtimeMs)} ms (file estimate)\n`;
+        }
+      }
+    }
+  } catch {
+    // A diagnostic read must not replace the original failure or reveal a profile path.
+    return `(quit steps unavailable)\n${timing}`;
+  }
+  return (steps === "" ? `(no quit step written ${label})\n` : `(${label})\n${steps}\n`) + timing;
 };
 
 // stdout can contain a sign-in URL. Keep only the fixed signal of a second, held quit.
@@ -120,11 +159,12 @@ export const quitReport = (
   output: ReadonlyArray<string>,
   since = 0,
   { tree } = snapshot(child),
+  closeStarted?: number,
 ): string =>
   [
     `app process ${child?.pid}: exitCode ${child?.exitCode}, signal ${child?.signalCode}`,
     `its processes:\n${tree}`,
-    `quit steps:\n${quitSteps(userData, since)}${quitOutput(output)}`,
+    `quit steps:\n${quitSteps(userData, since, closeStarted)}${quitOutput(output)}`,
   ].join("\n");
 
 interface QuitDetails {
@@ -137,11 +177,17 @@ interface QuitDetails {
 }
 
 // Take one snapshot before stopping the app. Once the parent exits its helpers can be reparented.
-export const reportAndStop = (message: string, options: QuitDetails): void => {
+export const reportAndStop = (
+  message: string,
+  options: QuitDetails,
+  closeStarted?: number,
+): void => {
   const { child, userData, output, since } = options;
   const family = snapshot(child);
   try {
-    process.stderr.write(`${message}\n${quitReport(child, userData, output, since, family)}`);
+    process.stderr.write(
+      `${message}\n${quitReport(child, userData, output, since, family, closeStarted)}`,
+    );
     options.onReported?.();
   } finally {
     if (child?.exitCode === null && child.signalCode === null) {
@@ -161,12 +207,19 @@ export const reportAndStop = (message: string, options: QuitDetails): void => {
 // Report both a rejected close and a deadline before teardown. Playwright errors can include URLs.
 export const closeOrTell = async (
   app: Pick<ElectronApplication, "close">,
-  options: QuitDetails & { readonly name: string; readonly within?: number },
+  options: QuitDetails & {
+    readonly name: string;
+    readonly within?: number;
+    readonly timeLastStep?: boolean;
+  },
 ): Promise<void> => {
   const within = options.within ?? 45_000;
   let timer: ReturnType<typeof setTimeout> | undefined;
   // The timer ends with the race, also when the close fails.
   let reason: string;
+  const closeStarted = options.timeLastStep
+    ? Clock.Clock.defaultValue().currentTimeMillisUnsafe()
+    : undefined;
   try {
     const closed = await Promise.race([
       app.close().then(() => true),
@@ -183,6 +236,6 @@ export const closeOrTell = async (
     clearTimeout(timer);
   }
   const message = `${options.name}: app.close() ${reason}`;
-  reportAndStop(message, options);
+  reportAndStop(message, options, closeStarted);
   throw new Error(message);
 };

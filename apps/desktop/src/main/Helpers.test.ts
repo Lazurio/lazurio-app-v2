@@ -74,6 +74,44 @@ describe("Helpers", () => {
       }),
   );
 
+  it.live.each(["stop", "linger"] as const)(
+    "observes both branches of the original stop timeout separately (%s)",
+    (mode) =>
+      Effect.gen(function* () {
+        const file: string[] = [];
+        const output: string[] = [];
+        const { stopped } = yield* runFake(
+          mode,
+          Object.assign((step: string) => output.push(step), {
+            waitStep: (step: string) => file.push(step),
+          }),
+        );
+        assert.strictEqual(stopped, mode === "stop");
+        assert.strictEqual(file[0], "lazurio-device stop sleep called");
+        assert.sameMembers(file, [
+          "lazurio-device stop sleep called",
+          ...(mode === "stop"
+            ? ["lazurio-device stop work completed", "lazurio-device stop sleep interrupted"]
+            : ["lazurio-device stop sleep completed", "lazurio-device stop work interrupted"]),
+        ]);
+        for (const step of file) assert.notInclude(output, step);
+      }),
+  );
+
+  it.live("keeps a stop when the private wait trace cannot be written", () =>
+    Effect.gen(function* () {
+      const { stopped } = yield* runFake(
+        "stop",
+        Object.assign(() => {}, {
+          waitStep: () => {
+            throw new Error("unavailable");
+          },
+        }),
+      );
+      assert.isTrue(stopped);
+    }),
+  );
+
   it.live("a failed diagnostic write cannot fail a stop", () =>
     Effect.gen(function* () {
       const { stopped } = yield* runFake("stop", () => {

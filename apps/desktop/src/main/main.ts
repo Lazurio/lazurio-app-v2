@@ -339,6 +339,18 @@ const testHooks = Effect.gen(function* () {
       }),
     });
   }
+  const writeStep = (step: string) =>
+    NodeFS.appendFileSync(`${Electron.app.getPath("userData")}/e2e-restarts`, `quit ${step}\n`);
+  // A quit's steps in the output and, since a quit may cut the output off, in the file too.
+  const quitStep = (step: string) => {
+    try {
+      writeStep(step);
+      process.stdout.write(`lazurio-app-e2e quit ${step}\n`);
+    } finally {
+      // A missing terminal step must still cancel the independent callback.
+      observeWait?.(step);
+    }
+  };
   return {
     macPermissions,
     downloads,
@@ -362,16 +374,10 @@ const testHooks = Effect.gen(function* () {
     // The program's end in the same file as the restarts, so their order shows.
     programEnds: (how: string) =>
       NodeFS.appendFileSync(`${Electron.app.getPath("userData")}/e2e-restarts`, `ends ${how}\n`),
-    // A quit's steps in the output and, since a quit may cut the output off, in the file too.
-    quitStep: (step: string) => {
-      try {
-        NodeFS.appendFileSync(`${Electron.app.getPath("userData")}/e2e-restarts`, `quit ${step}\n`);
-        process.stdout.write(`lazurio-app-e2e quit ${step}\n`);
-      } finally {
-        // A missing terminal step must still cancel the independent callback.
-        observeWait?.(step);
-      }
-    },
+    quitStep:
+      observeWait !== undefined && Option.isSome(userData)
+        ? Object.assign(quitStep, { waitStep: writeStep })
+        : quitStep,
     // The real quit of a restart, without the new process a test cannot follow.
     restartApp: (args: ReadonlyArray<string>) =>
       restartGate.request(args, (merged) =>

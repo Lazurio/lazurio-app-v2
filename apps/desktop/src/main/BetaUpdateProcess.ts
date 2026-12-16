@@ -71,22 +71,34 @@ export const make = Effect.fn("BetaUpdateProcess.make")(function* (
     return yield* new ElectronUpdaterError({ operation: "check", cause: "unavailable" });
   }
   claimed = true;
-  const session = makeBetaUpdateSession(mac, input.identity, input.host, input.config);
-  const web = mac.netSession.webRequest;
   const owner = yield* Scope.fork(yield* Effect.scope, "sequential");
   if (owner.state._tag === "Closed") {
     return yield* new ElectronUpdaterError({ operation: "check", cause: "closed" });
   }
+  // Scope.close marks the owner Closed before running its finalizers. Neither the
+  // abort signal nor listener removal is a synchronous indication of ownership.
+  const ownerOpen = () => owner.state._tag !== "Closed";
+  const session = makeBetaUpdateSession(mac, input.identity, input.host, input.config, ownerOpen);
+  const requireOwner = () => {
+    if (!ownerOpen()) throw new Error("Update owner closed");
+  };
   const open = Effect.gen(function* () {
+    const web = mac.netSession.webRequest;
     const previous = mac.disableDifferentialDownload;
     yield* register(
-      () => input.connection.onChange(session.connectionChanged),
+      () => {
+        requireOwner();
+        input.connection.onChange(session.connectionChanged);
+      },
       () => removeListener(() => input.connection.offChange(session.connectionChanged)),
     );
     yield* register(
       () => {
+        requireOwner();
         web.onBeforeRequest((d, done) => done(session.beforeRequest(d)));
+        requireOwner();
         web.onHeadersReceived((d, done) => done(session.headersReceived(d)));
+        requireOwner();
         mac.disableDifferentialDownload = true;
       },
       () =>
@@ -104,15 +116,78 @@ export const make = Effect.fn("BetaUpdateProcess.make")(function* (
     );
 
     const ending = yield* Effect.abortSignal;
-    const handoff = Handoff.layerForProcess(input.native, mac, () => {
-      // The handoff has reserved its single attempt. Even a failed or silent
-      // request must not let a later check prepare another stop of the helpers.
-      session.retire();
-      return AbortSignal.any([ending, input.replyLimit()]);
-    });
-    const updates = yield* Updates.make(options).pipe(
+    const native = input.native;
+    // Keep the handoff's listener ordering and single reservation. Check again
+    // inside each synchronous action, including the continuation of an earlier reply.
+    const handoff = Handoff.layerForProcess(
+      {
+        on: native.on.bind(native),
+        off: native.off.bind(native),
+        prependListener: native.prependListener.bind(native),
+        checkForUpdates: () => {
+          requireOwner();
+          native.checkForUpdates();
+        },
+      },
+      {
+        on: mac.on.bind(mac),
+        off: mac.off.bind(mac),
+        prependListener: mac.prependListener.bind(mac),
+        get autoDownload() {
+          return mac.autoDownload;
+        },
+        get autoInstallOnAppQuit() {
+          return mac.autoInstallOnAppQuit;
+        },
+        set autoRunAppAfterInstall(value: boolean) {
+          requireOwner();
+          mac.autoRunAppAfterInstall = value;
+        },
+        quitAndInstall: () => {
+          requireOwner();
+          mac.quitAndInstall();
+        },
+      },
+      () => {
+        requireOwner();
+        // The handoff has reserved its single attempt. Even a failed or silent
+        // request must not let a later check prepare another stop of the helpers.
+        session.retire();
+        return AbortSignal.any([ending, input.replyLimit()]);
+      },
+    );
+    // History I/O can resume after closure. Keep each check and write in one tick.
+    const setting =
+      <K extends keyof MacUpdater>(key: K) =>
+      (value: MacUpdater[K]) =>
+        Effect.sync(() => {
+          if (ownerOpen()) mac[key] = value;
+        });
+    // This guards admission. A host effect that waits before acting must also
+    // check ownership at its own synchronous point of action.
+    const whileOpen = (effect: Effect.Effect<void>) =>
+      Effect.suspend(() => (ownerOpen() ? effect : Effect.void));
+    const updates = yield* Updates.make({
+      ...options,
+      stopHelpers: whileOpen(options.stopHelpers),
+      restartHelpers: whileOpen(options.restartHelpers),
+    }).pipe(
       Effect.provideService(ElectronUpdater, {
         ...ordinary,
+        setAutoDownload: setting("autoDownload"),
+        setAutoInstallOnAppQuit: setting("autoInstallOnAppQuit"),
+        setChannel: setting("channel"),
+        setAllowPrerelease: setting("allowPrerelease"),
+        setAllowDowngrade: setting("allowDowngrade"),
+        setFullChangelog: setting("fullChangelog"),
+        on: (event, listener) =>
+          Effect.suspend(() =>
+            ownerOpen()
+              ? ordinary.on(event, (value) => {
+                  if (ownerOpen()) listener(value);
+                })
+              : Effect.void,
+          ),
         macPreparation: session,
         quitForUpdate: (request) =>
           Handoff.MacUpdateHandoff.pipe(

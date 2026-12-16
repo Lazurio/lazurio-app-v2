@@ -59,6 +59,38 @@ describe("the quit's steps in e2e diagnostics", () => {
     assert.include(quitReport(undefined, undefined, []), "(process listing not requested)");
   });
 
+  it("keeps only complete, fixed helper wait steps of this launch", () => {
+    const userData = temporaryUserData();
+    try {
+      const file = NodePath.join(userData, "e2e-restarts");
+      NodeFS.appendFileSync(file, "quit lazurio-device stop work completed\n");
+      const mark = quitStepsMark(userData);
+      const steps = [
+        "quit lazurio-tailnet stop sleep called",
+        "quit lazurio-tailnet stop sleep completed",
+        "quit lazurio-tailnet stop work interrupted",
+        "quit lazurio-device stop work failed",
+        "quit lazurio-device stop sleep interrupted",
+      ];
+      NodeFS.appendFileSync(
+        file,
+        [
+          ...steps,
+          "quit lazurio-other stop work completed",
+          "quit lazurio-device stop sleep called extra",
+          "quit lazurio-tailnet stop work called",
+          "quit lazurio-device stop sleep completed",
+        ].join("\n"),
+      );
+      assert.strictEqual(
+        quitSteps(userData, mark),
+        "(since this launch)\n" + steps.join("\n") + "\n",
+      );
+    } finally {
+      removeUserData(userData);
+    }
+  });
+
   it("shows only the current launch's steps, none when its quit stopped before the first", () => {
     const userData = temporaryUserData();
     try {

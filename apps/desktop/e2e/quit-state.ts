@@ -109,6 +109,7 @@ const allowed = [
   /^quit ending the (?:sign-in's changes|network directory|sign-in's IPC|unrevoked sign-out's notice|updates' IPC|Device's IPC|shell bridge|Chat selection listeners)$/u,
   /^quit ending the (?:last window's end|child processes' watch|before-quit listener|tray or menu bar|window IPC|network setting watch|window subscription|window visibility check)$/u,
   /^quit lazurio-(?:tailnet|device) (?:shutdown requested|stop wait started|writer ended|reader ended|exit code observed|stop wait completed|stop wait failed)$/u,
+  /^quit lazurio-(?:tailnet|device) stop (?:sleep called|(?:sleep|work) (?:completed|interrupted|failed))$/u,
 ];
 
 const fixedStep = (line: string) => allowed.some((pattern) => pattern.test(line));

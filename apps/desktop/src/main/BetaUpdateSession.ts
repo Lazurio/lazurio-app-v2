@@ -58,6 +58,7 @@ export const makeBetaUpdateSession = (
   identity: unknown,
   host: BetaUpdateHost,
   config: unknown,
+  ownerOpen: () => boolean = () => true,
 ) => {
   let active: Attempt | undefined;
   let retired = false;
@@ -66,7 +67,7 @@ export const makeBetaUpdateSession = (
   // A hint for the next check: a displayed version may outlive its preparation.
   // Only usePrepared can claim it, even when this comparison just succeeded.
   const isPrepared = (expected: Preparation) =>
-    prepared !== undefined && prepared !== "using" && prepared === expected;
+    ownerOpen() && prepared !== undefined && prepared !== "using" && prepared === expected;
 
   // Identity is local to this owner. Consume at execution, not when constructing the
   // effect, and exclude checks through use. A failure never restores the selection.
@@ -80,14 +81,21 @@ export const makeBetaUpdateSession = (
         prepared = "using";
         return Effect.void;
       }),
-      () => use,
+      // A refused late confirmation must not start a new failure record or recovery
+      // for an owner that is already gone.
+      () =>
+        use.pipe(
+          Effect.mapError((error) =>
+            ownerOpen() ? error : new BetaUpdateCheckError({ reason: "refused" }),
+          ),
+        ),
       () =>
         Effect.sync(() => {
           prepared = undefined;
         }),
     );
 
-  const current = (attempt: Attempt) => !attempt.invalid && !attempt.signal.aborted;
+  const current = (attempt: Attempt) => ownerOpen() && !attempt.invalid && !attempt.signal.aborted;
   const connectionChanged = () => {
     if (active) active.invalid = true;
   };
@@ -142,7 +150,7 @@ export const makeBetaUpdateSession = (
       try: async (signal) => {
         // checkForUpdates and downloadUpdate reuse outstanding promises. Keep this slot
         // through their settlement even when the caller has stopped waiting.
-        if (retired) throw new BetaUpdateCheckError({ reason: "refused" });
+        if (retired || !ownerOpen()) throw new BetaUpdateCheckError({ reason: "refused" });
         if (active || prepared === "using") throw new BetaUpdateCheckError({ reason: "busy" });
         const attempt: Attempt = { signal, invalid: false, accepted: false };
         active = attempt;
@@ -205,7 +213,7 @@ export const makeBetaUpdateSession = (
       },
       catch: (e) => (isCheckError(e) ? e : new BetaUpdateCheckError({ reason: "failed" })),
     });
-  const currentPreparation = () => (prepared === "using" ? undefined : prepared);
+  const currentPreparation = () => (!ownerOpen() || prepared === "using" ? undefined : prepared);
   return {
     beforeRequest,
     headersReceived,

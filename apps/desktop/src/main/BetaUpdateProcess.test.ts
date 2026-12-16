@@ -27,9 +27,13 @@ type Hook = (
 class Mac extends NodeEvents.EventEmitter {
   checks = 0;
   stops = 0;
+  restores = 0;
   handoffs = 0;
   quits = 0;
   channel?: string;
+  allowDowngrade = true;
+  allowPrerelease = false;
+  fullChangelog = false;
   autoDownload = true;
   autoInstallOnAppQuit = true;
   disableDifferentialDownload = false;
@@ -110,7 +114,9 @@ const fixture = Effect.gen(function* () {
     stopHelpers: Effect.sync(() => {
       mac.stops++;
     }),
-    restartHelpers: Effect.void,
+    restartHelpers: Effect.sync(() => {
+      mac.restores++;
+    }),
   };
   let changed: (() => void) | undefined;
   const input = {
@@ -128,12 +134,12 @@ const fixture = Effect.gen(function* () {
       },
     },
   };
-  const openWith = (read?: Effect.Effect<string>) =>
+  const openWith = (read?: Effect.Effect<string>, remove = Effect.void) =>
     make(read ? { ...options, notInstalledPath: "memory" } : options, input).pipe(
       Scope.provide(scope),
       Effect.provideService(
         FileSystem.FileSystem,
-        FileSystem.makeNoop(read ? { readFileString: () => read } : {}),
+        FileSystem.makeNoop(read ? { readFileString: () => read, remove: () => remove } : {}),
       ),
     );
   return {
@@ -151,6 +157,82 @@ const fixture = Effect.gen(function* () {
 });
 
 describe("Mac Beta process", () => {
+  const currentOwner = Effect.map(Effect.serviceOption(Scope.Scope), Option.getOrThrow);
+  // Park the first owner finalizer. The scope is already Closed, but cleanup
+  // has not yet interrupted the history operation or aborted the reply wait.
+  const pauseClose = Effect.fn(function* (scope: Scope.Closeable, owner: Scope.Scope) {
+    const entered = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    yield* Scope.addFinalizer(
+      owner,
+      Effect.promise(() => {
+        entered.resolve();
+        return resume.promise;
+      }),
+    );
+    const closing = yield* Effect.forkChild(Scope.close(scope, Exit.void));
+    yield* Effect.promise(() => entered.promise);
+    assert.strictEqual(owner.state._tag, "Closed");
+    return Effect.sync(() => resume.resolve()).pipe(Effect.andThen(Fiber.join(closing)));
+  });
+
+  it.effect.each(["read", "remove"] as const)(
+    "rejects configuration after owner closure during history %s",
+    (step) =>
+      Effect.gen(function* () {
+        const f = yield* fixture;
+        const entered = Promise.withResolvers<Scope.Scope>();
+        const resume = Promise.withResolvers<void>();
+        const pending = Effect.promise(() => resume.promise);
+        const read = Effect.gen(function* () {
+          entered.resolve(yield* currentOwner);
+          if (step === "remove")
+            return JSON.stringify({ version: running, reason: "failed", noticed: false });
+          yield* pending;
+          return "{}";
+        });
+        const opening = yield* Effect.forkChild(f.openWith(read, pending));
+        const finish = yield* pauseClose(f.scope, yield* Effect.promise(() => entered.promise));
+        resume.resolve();
+        const result = yield* Fiber.await(opening);
+        yield* finish;
+        assert.isTrue(Exit.isFailure(result));
+        assert.isTrue(f.mac.autoDownload);
+        assert.isTrue(f.mac.autoInstallOnAppQuit);
+        assert.isUndefined(f.mac.channel);
+        assert.isFalse(f.watching());
+      }),
+  );
+
+  it.effect.each(["captured", "sent"] as const)(
+    "does not act on a %s request after the owner closes",
+    (step) =>
+      Effect.gen(function* () {
+        const f = yield* fixture;
+        const seen = Promise.withResolvers<Scope.Scope>();
+        const service = yield* f.openWith(
+          Effect.map(currentOwner, (owner) => {
+            seen.resolve(owner);
+            return "{}";
+          }),
+        );
+        yield* service.check;
+        const captured = service.install;
+        const sent = step === "sent" ? yield* Effect.forkChild(captured) : undefined;
+        if (sent) yield* Effect.promise(() => f.started.promise);
+        const finish = yield* pauseClose(f.scope, yield* Effect.promise(() => seen.promise));
+        const request = sent ?? (yield* Effect.forkChild(captured, { startImmediately: true }));
+        f.native.emit("update-downloaded");
+        yield* finish;
+        assert.isFalse(yield* Fiber.join(request));
+        assert.strictEqual(f.mac.stops, sent ? 1 : 0);
+        assert.strictEqual(f.mac.handoffs, sent ? 1 : 0);
+        assert.strictEqual(f.mac.quits, 0);
+        assert.strictEqual(f.mac.restores, 0);
+        assert.strictEqual(f.native.listenerCount("update-downloaded"), 0);
+      }),
+  );
+
   it.effect.each(["pending", "resolved"] as const)(
     "ends startup with the owner while the history read is %s",
     (timing) =>

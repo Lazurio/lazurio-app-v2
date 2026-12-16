@@ -15,7 +15,7 @@ import { runsAtLeast } from "./UpdateChannel.ts";
 
 type Request = Pick<OnBeforeRequestListenerDetails, "id" | "url" | "method">;
 type Headers = Pick<OnHeadersReceivedListenerDetails, "id" | "url" | "statusCode">;
-interface Preparation {
+export interface Preparation {
   readonly version: string;
   readonly name: string;
   readonly size: number;

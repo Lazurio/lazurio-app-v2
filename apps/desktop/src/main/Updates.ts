@@ -1,5 +1,6 @@
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
@@ -15,6 +16,7 @@ import type {
   UpdatesOffReason,
   UpdatesStatus,
 } from "../shared/bridge.ts";
+import type { Preparation } from "./BetaUpdateSession.ts";
 import { DeviceActivity, type DeviceActivityShape } from "./DeviceActivity.ts";
 import { encodeMarker } from "./QuietInstall.ts";
 import { encodeReady } from "./StartInstall.ts";
@@ -398,7 +400,21 @@ export const make = Effect.fn("Updates.make")(function* (options: UpdatesOptions
   // a closed window never ends the app before the install is safe or has failed. Starting an
   // install and changing the channel take turns (transitions), so neither overwrites the other.
   const transitions = Semaphore.makeUnsafe(1);
-  let attempt: Option.Option<Deferred.Deferred<boolean>> = Option.none();
+  const mac = inactive || options.installAtStart ? undefined : updater.macPreparation;
+  let attempt: Option.Option<{
+    readonly done: Deferred.Deferred<boolean>;
+    readonly expected: Preparation | undefined;
+  }> = Option.none();
+
+  // A displaced selection is not an installation failure. Preserve a replacement
+  // already published by the session, even if its version number did not change.
+  const displaced = Effect.suspend(() => {
+    if (latest.state.phase !== "installing") return Effect.void;
+    const next = mac?.current();
+    return next && mac?.isPrepared(next) && offered(next.version)
+      ? setState({ phase: "ready", version: next.version })
+      : setState({ phase: "idle" });
+  });
   // A quiet install notes its versions; a failed one removes the note again.
   const quietMarkerPath = options.quietMarkerPath;
   const writeQuietMarker = (version: string) =>
@@ -418,6 +434,7 @@ export const make = Effect.fn("Updates.make")(function* (options: UpdatesOptions
     version: string,
     relaunch: boolean,
     stillQuiet: Option.Option<Effect.Effect<boolean>>,
+    expected: Preparation | undefined,
   ) =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -428,14 +445,19 @@ export const make = Effect.fn("Updates.make")(function* (options: UpdatesOptions
         } else {
           yield* holdComputer(activity);
         }
+        if (expected && !mac?.isPrepared(expected)) return yield* Effect.as(displaced, false);
         yield* options.stopHelpers;
         if (!(yield* activity.confirmStopped)) return yield* new DeviceNotStopped();
-        yield* updater.install({ isSilent: true, isForceRunAfter: relaunch });
-        yield* setState({ phase: "restarting", version });
-        yield* updater.quitForUpdate({ relaunch });
+        const handoff = Effect.gen(function* () {
+          yield* updater.install({ isSilent: true, isForceRunAfter: relaunch });
+          yield* setState({ phase: "restarting", version });
+          yield* updater.quitForUpdate({ relaunch });
+        });
+        if (!expected || !mac) return yield* Effect.as(handoff, true);
+        // Only the session can claim the original object, at the point of use.
+        return yield* Effect.as(mac.usePrepared(expected, handoff), true);
       }),
     ).pipe(
-      Effect.as(true),
       // A quiet install that found an agent at work changed nothing: the update stays ready.
       Effect.catchTags({
         AgentWorking: () =>
@@ -451,8 +473,14 @@ export const make = Effect.fn("Updates.make")(function* (options: UpdatesOptions
           ),
       }),
       // After a failed install, the helpers come back (on a quit, the app just ends).
-      Effect.catch((error) =>
-        (Option.isSome(stillQuiet) ? removeQuietMarker : Effect.void).pipe(
+      Effect.catch((error) => {
+        if (
+          error._tag === "BetaUpdateCheckError" ||
+          (error._tag === "DeviceNotStopped" && expected && !mac?.isPrepared(expected))
+        ) {
+          return displaced.pipe(Effect.andThen(options.restartHelpers), Effect.as(false));
+        }
+        return (Option.isSome(stillQuiet) ? removeQuietMarker : Effect.void).pipe(
           Effect.andThen(
             error._tag === "DeviceNotStopped" ? Effect.void : remember(version, error),
           ),
@@ -461,8 +489,8 @@ export const make = Effect.fn("Updates.make")(function* (options: UpdatesOptions
           ),
           Effect.andThen(options.restartHelpers),
           Effect.as(false),
-        ),
-      ),
+        );
+      }),
     );
   // Squirrel.Mac prepares a Mac's install only after quitForUpdate, and may ask for an
   // administrator first; an error then is the install failing, with the helpers already stopped.
@@ -487,42 +515,61 @@ export const make = Effect.fn("Updates.make")(function* (options: UpdatesOptions
     | { readonly kind: "none" }
     | {
         readonly kind: "start";
-        readonly done: Deferred.Deferred<boolean>;
         readonly version: string;
       };
-  const beginInstall = Semaphore.withPermit(
-    transitions,
-    Effect.suspend((): Effect.Effect<InstallStep> => {
-      if (Option.isSome(attempt)) return Effect.succeed({ kind: "join", done: attempt.value });
-      const state = latest.state;
-      if (state.phase !== "ready") return Effect.succeed({ kind: "none" });
-      const done = Deferred.makeUnsafe<boolean>();
-      attempt = Option.some(done);
-      return setState({ phase: "installing", version: state.version }).pipe(
-        Effect.as<InstallStep>({ kind: "start", done, version: state.version }),
-      );
-    }),
-  );
+  const beginInstall = (expected: Preparation | undefined, done: Deferred.Deferred<boolean>) =>
+    Semaphore.withPermit(
+      transitions,
+      Effect.suspend((): Effect.Effect<InstallStep> => {
+        if (Option.isSome(attempt)) {
+          if (expected && expected !== attempt.value.expected)
+            return Effect.succeed({ kind: "none" });
+          return Effect.succeed({ kind: "join", done: attempt.value.done });
+        }
+        const state = latest.state;
+        if (state.phase !== "ready") return Effect.succeed({ kind: "none" });
+        if (expected && (expected.version !== state.version || !mac?.isPrepared(expected))) {
+          return Effect.succeed({ kind: "none" });
+        }
+        attempt = Option.some({ done, expected });
+        return setState({ phase: "installing", version: state.version }).pipe(
+          Effect.as<InstallStep>({ kind: "start", version: state.version }),
+        );
+      }),
+    );
   // A call that joins an install already under way keeps that install's relaunch.
   const installWith = (
     relaunch: boolean,
     stillQuiet: Option.Option<Effect.Effect<boolean>> = Option.none(),
+    expected?: Preparation,
   ) =>
-    beginInstall.pipe(
-      Effect.flatMap((step) => {
-        if (step.kind === "join") return Deferred.await(step.done);
-        if (step.kind === "none") return Effect.succeed(false);
-        return runInstall(step.version, relaunch, stillQuiet).pipe(
-          Effect.tap((installed) =>
-            Effect.suspend(() => {
-              if (!installed) attempt = Option.none();
-              return Deferred.succeed(step.done, installed);
-            }),
-          ),
-        );
-      }),
-      Effect.withSpan("Updates.install"),
-    );
+    Effect.suspend(() => {
+      // Only this execution can publish this Deferred. A waiter leaving never settles its owner.
+      const done = Deferred.makeUnsafe<boolean>();
+      return beginInstall(expected, done).pipe(
+        Effect.flatMap((step) => {
+          if (step.kind === "join") return Deferred.await(step.done);
+          if (step.kind === "none") return Effect.succeed(false);
+          return runInstall(step.version, relaunch, stillQuiet, expected);
+        }),
+        // Register cleanup before publishing the attempt. A prepared owner's interruption
+        // is not permission to quit while work is active. Keep that slot spent.
+        Effect.onExit((exit) =>
+          Effect.suspend(() => {
+            if (!expected && Exit.isFailure(exit)) return Effect.void;
+            if (
+              Exit.isSuccess(exit) &&
+              !exit.value &&
+              Option.isSome(attempt) &&
+              attempt.value.done === done
+            ) {
+              attempt = Option.none();
+            }
+            return Deferred.done(done, exit);
+          }),
+        ),
+      );
+    }).pipe(Effect.withSpan("Updates.install"));
   const install = installWith(true);
   const installQuietly = (stillQuiet: Effect.Effect<boolean>) =>
     installWith(true, Option.some(stillQuiet));
@@ -641,5 +688,30 @@ export const make = Effect.fn("Updates.make")(function* (options: UpdatesOptions
               ),
     ),
   };
-  return updates;
+  if (!mac) return updates;
+  // Read once at the caller's gesture, before dispatch, reachability or transitions.
+  const selected = (relaunch: boolean): Effect.Effect<boolean> => {
+    if (Option.isSome(attempt)) return Deferred.await(attempt.value.done);
+    const state = latest.state;
+    if (state.phase !== "ready" || (!relaunch && leftForPerson())) return Effect.succeed(false);
+    const expected = mac.current();
+    if (!expected || expected.version !== state.version || !mac.isPrepared(expected)) {
+      return Effect.succeed(false);
+    }
+    const request = installWith(relaunch, Option.none(), expected);
+    return relaunch
+      ? request
+      : activity.reachable.pipe(
+          Effect.flatMap((reachable) => (reachable ? request : Effect.succeed(false))),
+        );
+  };
+  return {
+    ...updates,
+    get install() {
+      return selected(true);
+    },
+    get installOnQuit() {
+      return selected(false);
+    },
+  };
 });

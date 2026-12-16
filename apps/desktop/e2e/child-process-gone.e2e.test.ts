@@ -24,6 +24,14 @@ describe("Lazurio App GEN4 when Chromium's GPU process ends", () => {
   let app: ElectronApplication;
   const output: Array<string> = [];
 
+  const report = (message: string) => {
+    try {
+      process.stderr.write(`${message}\n`);
+    } catch {
+      // Preserve the original test failure and still release the fixture.
+    }
+  };
+
   aroundAll(async (runSuite) => {
     await runSuite();
     cleanup.reportPending();
@@ -43,7 +51,17 @@ describe("Lazurio App GEN4 when Chromium's GPU process ends", () => {
         });
       });
       if (stopping) {
-        server.close();
+        // The setup hook already timed out. Its rejection alone is no longer visible.
+        if (!server.listening) return;
+        report("GPU test: late server close requested");
+        try {
+          server.close((error) => {
+            if (error) report("GPU test: late server close failed");
+          });
+        } catch (error) {
+          report("GPU test: late server close failed");
+          throw error;
+        }
         return;
       }
       const address = server.address();
@@ -62,7 +80,28 @@ describe("Lazurio App GEN4 when Chromium's GPU process ends", () => {
         },
       });
       if (stopping) {
-        await app.close();
+        const reportClose = (result: "requested" | "rejected") => {
+          let state = "unavailable";
+          try {
+            const child = app.process();
+            state =
+              child.signalCode !== null
+                ? "signalled"
+                : child.exitCode !== null
+                  ? "exited"
+                  : "running";
+          } catch {
+            // Process metadata is optional even when the late app still needs closing.
+          }
+          report(`GPU test: late Electron close ${result}, process=${state}`);
+        };
+        reportClose("requested");
+        try {
+          await app.close();
+        } catch (error) {
+          reportClose("rejected");
+          throw error;
+        }
         return;
       }
       stage = "top bar";
@@ -79,11 +118,7 @@ describe("Lazurio App GEN4 when Chromium's GPU process ends", () => {
     stopWatching?.();
     app?.process().stdout?.off("data", collect);
     if (stage !== "passed" && stage !== "skipped") {
-      try {
-        process.stderr.write(`GPU test stopped at ${stage} before cleanup\n`);
-      } catch {
-        // Preserve the original test failure and still release the fixture.
-      }
+      report(`GPU test stopped at ${stage} before cleanup`);
     }
     await cleanup.run(app, userData, server);
   });

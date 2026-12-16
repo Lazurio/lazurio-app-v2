@@ -184,7 +184,7 @@ export const makeChatOpening = (options: Options) => {
         prepare: Effect.Effect<A, never, R>,
         apply: (result: A) => undefined,
       ) => {
-        if (!matches(event) || !options.readBindings) return Effect.void;
+        if (!matches(event) || !options.readBindings) return Effect.succeed("skipped" as const);
         return runBoundChatOperation(
           options.currentAccount,
           options.readBindings,

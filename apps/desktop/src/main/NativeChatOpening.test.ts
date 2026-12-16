@@ -169,9 +169,9 @@ describe("temporary shared Chat opening", () => {
           opening.runOperation(source, unreadable, Effect.void, () => {
             throw Error("unexpected effect");
           });
-        yield* run({ ...event, senderFrame: new Frame() });
+        assert.strictEqual(yield* run({ ...event, senderFrame: new Frame() }), "skipped");
         h.host.dispose();
-        yield* run(event);
+        assert.strictEqual(yield* run(event), "skipped");
       }),
   );
 

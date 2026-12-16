@@ -2419,13 +2419,26 @@ const visitNativeChatBindings = Effect.fn("NativeChatTransport.selectNativeChatB
     },
   ) {
     const clock = yield* Clock.Clock;
-    const previous = reads.get(currentAccount)?.completed;
-    const batch = { completed: previous };
-    reads.set(currentAccount, batch);
-    const account = yield* currentAccount;
-    if (reads.get(currentAccount) !== batch) return [];
-    // A retired document must not invalidate receipts from the next opening.
-    if (operation && !operation.documentCurrent(account)) return [];
+    // A standalone selection can hold a captured list. Keep its latest-started
+    // ordering. Operations take their live snapshot only after the account wait,
+    // so a pending or interrupted operation must not displace another one.
+    let observed = reads.get(currentAccount);
+    const batch = { completed: observed?.completed };
+    if (!operation) reads.set(currentAccount, batch);
+    let account = yield* currentAccount;
+    if (operation) {
+      // Check even the superseded account. Re-read only the account if another
+      // selection intervened. Never repeat preparation or reuse an old result.
+      while (true) {
+        if (!operation.documentCurrent(account)) return [];
+        const latest = reads.get(currentAccount);
+        if (latest === observed) break;
+        observed = latest;
+        account = yield* currentAccount;
+      }
+      reads.set(currentAccount, batch);
+    } else if (reads.get(currentAccount) !== batch) return [];
+    const previous = observed?.completed;
     const { exchanges, registered } = read();
     batch.completed = {};
     const now = clock.currentTimeMillisUnsafe();
@@ -2485,11 +2498,11 @@ export const runBoundChatOperation = <A, R>(
   documentCurrent: (account: ChatAccountSnapshot) => boolean,
   prepare: Effect.Effect<A, never, R>,
   apply: (result: A) => undefined,
-) => {
+): Effect.Effect<"applied" | "skipped", never, R> => {
   const proof = confirmedExchanges.get(receipt);
   let started = false;
   return Effect.gen(function* () {
-    if (started) return;
+    if (started) return "skipped" as const;
     started = true;
     const original = Option.getOrUndefined(readExchange(receipt));
     if (
@@ -2500,13 +2513,14 @@ export const runBoundChatOperation = <A, R>(
       original.authorization.grant === "service" ||
       original.authorization.authorization_duration_continuity !== "proven"
     )
-      return;
+      return "skipped" as const;
     const check = (use: () => void) => {
-      // A late completion of a withdrawn target must not even start a read:
-      // it would supersede a pending check for a different target.
       if (confirmedExchanges.get(receipt) !== proof) return Effect.void;
       return visitNativeChatBindings(currentAccount, read, {
-        documentCurrent,
+        documentCurrent: (account) =>
+          confirmedExchanges.get(receipt) === proof &&
+          documentCurrent(account) &&
+          issuerFor(account, original.host) === proof.issuer,
         visit: (account, selected, clock) => {
           if (
             selected.includes(binding) &&
@@ -2524,9 +2538,14 @@ export const runBoundChatOperation = <A, R>(
     yield* check(() => {
       ready = true;
     });
-    if (!ready) return;
+    if (!ready) return "skipped" as const;
     const result = yield* prepare;
-    yield* check(() => apply(result));
+    let applied = false;
+    yield* check(() => {
+      apply(result);
+      applied = true;
+    });
+    return applied ? ("applied" as const) : ("skipped" as const);
   });
 };
 

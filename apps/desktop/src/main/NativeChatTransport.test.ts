@@ -1524,8 +1524,8 @@ describe("protected native Chat operations", () => {
           yield* Fiber.join(pending);
           assert.strictEqual(calls.length, 0);
           const fresh = run({ receipt, binding }, "new X");
-          yield* fresh;
-          yield* fresh;
+          assert.strictEqual(yield* fresh, "applied");
+          assert.strictEqual(yield* fresh, "skipped");
           yield* run(Y, "Y");
           assert.deepStrictEqual(calls, ["new X", "Y"]);
         }
@@ -1684,42 +1684,131 @@ describe("protected native Chat operations", () => {
     ),
   );
 
-  it.live("drops only the superseded read in either order and keeps both current bindings", () =>
+  const hold = (
+    fixture: Effect.Success<typeof pair>,
+    target: NativeChatTarget,
+    name: string,
+    phase: "first" | "last",
+  ) =>
+    Effect.gen(function* () {
+      const { state, run } = fixture;
+      const waiting = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<ChatAccountSnapshot>();
+      let prepared = 0;
+      const pause = () => {
+        state.account = Effect.promise(() => {
+          waiting.resolve();
+          return resume.promise;
+        });
+      };
+      if (phase === "first") pause();
+      const pending = yield* Effect.forkChild(
+        run(
+          target,
+          name,
+          Effect.sync(() => {
+            prepared++;
+            if (phase === "last") pause();
+          }),
+        ),
+      );
+      yield* Effect.promise(() => waiting.promise);
+      state.account = Effect.succeed(verified);
+      return {
+        prepared: () => prepared,
+        interrupt: Fiber.interrupt(pending),
+        finish: (account = verified) => {
+          resume.resolve(account);
+          return Fiber.join(pending);
+        },
+      };
+    });
+
+  const waits = ["first", "last"] as const;
+  const overlaps = waits.flatMap((yPhase) =>
+    waits.flatMap((xPhase) =>
+      (["withdraw", "both", "cancel"] as const).flatMap((mode) =>
+        (mode === "cancel" ? ["interrupt"] : ["Xfirst", "Yfirst"]).map((order) => ({
+          yPhase,
+          xPhase,
+          mode,
+          order,
+        })),
+      ),
+    ),
+  );
+  it.live.each(overlaps)(
+    "overlap/$mode/$yPhase/$xPhase/$order",
+    ({ mode, yPhase, xPhase, order }) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fixture = yield* pair;
+          const { X, Y, calls, select, snapshot } = fixture;
+          const y = yield* hold(fixture, Y, "Y", yPhase);
+          const x = yield* hold(fixture, X, "X", xPhase);
+          if (mode === "withdraw") retireNativeChatExchange(X.receipt);
+          const finishX = () =>
+            Effect.gen(function* () {
+              if (mode === "cancel") yield* x.interrupt;
+              else assert.strictEqual(yield* x.finish(), mode === "both" ? "applied" : "skipped");
+            });
+          if (order !== "Yfirst") yield* finishX();
+          // Join the original Y even when X is still blocked. No resubmission.
+          assert.strictEqual(yield* y.finish(), "applied");
+          assert.strictEqual(y.prepared(), 1);
+          assert.strictEqual(calls.at(-1), "Y");
+          if (order === "Yfirst") yield* finishX();
+          assert.strictEqual(x.prepared(), mode === "both" || xPhase === "last" ? 1 : 0);
+          assert.deepStrictEqual(
+            calls,
+            mode !== "both" ? ["Y"] : order === "Yfirst" ? ["Y", "X"] : ["X", "Y"],
+          );
+          assert.isTrue((yield* select(snapshot.exchanges)).includes(Y.binding));
+        }),
+      ),
+  );
+  it.live(
+    "rechecks the original account across a complete selection without repeating preparation",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fixture = yield* pair;
+          const { Y, state, snapshot, select, calls } = fixture;
+          const changed = { ...verified, sessionId: Option.some("different") };
+          for (const stage of ["original", "fresh", "valid", "collision"]) {
+            const y = yield* hold(fixture, Y, stage, "last");
+            yield* select(snapshot.exchanges);
+            if (stage === "fresh") state.account = Effect.succeed(changed);
+            if (stage === "collision")
+              snapshot.registered.push(Redacted.value(Y.binding).installationId);
+            const result = yield* y.finish(stage === "original" ? changed : verified);
+            state.account = Effect.succeed(verified);
+            assert.strictEqual(y.prepared(), 1);
+            assert.strictEqual(result, stage === "valid" ? "applied" : "skipped");
+          }
+          assert.deepStrictEqual(calls, ["valid"]);
+        }),
+      ),
+  );
+
+  it.live("a late standalone selection cannot retire the other target after an operation", () =>
     Effect.scoped(
       Effect.gen(function* () {
-        for (const firstFinishesFirst of [true, false]) {
-          for (const reverse of [false, true]) {
-            const { X, Y, run, state, calls } = yield* pair;
-            const startRead = (target: NativeChatTarget, label: string) =>
-              Effect.gen(function* () {
-                const waiting = Promise.withResolvers<void>();
-                const resume = Promise.withResolvers<ChatAccountSnapshot>();
-                state.account = Effect.promise(() => {
-                  waiting.resolve();
-                  return resume.promise;
-                });
-                const pending = yield* Effect.forkChild(run(target, label));
-                yield* Effect.promise(() => waiting.promise);
-                state.account = Effect.succeed(verified);
-                return () => {
-                  resume.resolve(verified);
-                  return Fiber.join(pending);
-                };
-              });
-            const older = yield* startRead(reverse ? Y : X, "superseded");
-            const newer = yield* startRead(reverse ? X : Y, "winner");
-            if (firstFinishesFirst) {
-              yield* older();
-              yield* newer();
-            } else {
-              yield* newer();
-              yield* older();
-            }
-            yield* run(X, "X");
-            yield* run(Y, "Y");
-            assert.deepStrictEqual(calls, ["winner", "X", "Y"]);
-          }
-        }
+        const { X, Y, run, state, calls, select } = yield* pair;
+        const waiting = Promise.withResolvers<void>();
+        const resume = Promise.withResolvers<ChatAccountSnapshot>();
+        state.account = Effect.promise(() => {
+          waiting.resolve();
+          return resume.promise;
+        });
+        const late = yield* Effect.forkChild(select([X.receipt]));
+        yield* Effect.promise(() => waiting.promise);
+        state.account = Effect.succeed(verified);
+        assert.strictEqual(yield* run(X, "X"), "applied");
+        resume.resolve(verified);
+        assert.deepStrictEqual(yield* Fiber.join(late), []);
+        assert.strictEqual(yield* run(Y, "Y"), "applied");
+        assert.deepStrictEqual(calls, ["X", "Y"]);
       }),
     ),
   );

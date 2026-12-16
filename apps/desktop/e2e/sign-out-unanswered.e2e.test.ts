@@ -139,11 +139,15 @@ const revocationsFile = () => NodePath.join(userData, "auth", "revocations.seale
 // the same data, and a failure shows only the current launch's steps.
 let stepsMark = 0;
 
-const launch = async () => {
+const launch = async (observeWait = false) => {
   output.length = 0;
   stepsMark = quitStepsMark(userData);
   app = await _electron.launch({
-    args: [NodePath.resolve(import.meta.dirname, "..")],
+    // A per-launch switch cannot leak into other Auth fixtures through their inherited environment.
+    args: [
+      NodePath.resolve(import.meta.dirname, ".."),
+      ...(observeWait ? ["--lazurio-e2e-device-wait-loop"] : []),
+    ],
     chromiumSandbox: process.env["LAZURIO_APP_E2E_OS_SANDBOX"] === "true",
     env: {
       ...process.env,
@@ -197,7 +201,7 @@ beforeAll(async () => {
   if (address === null || typeof address === "string") throw new Error("no port");
   issuer = `http://127.0.0.1:${address.port}/realms/workspace`;
   userData = temporaryUserData();
-  await launch();
+  await launch(true);
 });
 
 // Failures name the wait and its quit steps without printing the browser sign-in URL.

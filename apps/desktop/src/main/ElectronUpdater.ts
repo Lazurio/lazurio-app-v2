@@ -7,6 +7,7 @@ import type * as Scope from "effect/Scope";
 import * as Electron from "electron";
 import { autoUpdater, BaseUpdater } from "electron-updater";
 
+import type { makeBetaUpdateSession, Preparation } from "./BetaUpdateSession.ts";
 import { startInstaller } from "./UpdateInstall.ts";
 
 // electron-updater's autoUpdater as an Effect service, so that the updater (Updates.ts) runs against
@@ -48,6 +49,17 @@ export class ElectronUpdater extends Context.Service<
       readonly isSilent: boolean;
       readonly isForceRunAfter: boolean;
     }) => Effect.Effect<void, ElectronUpdaterError>;
+    // Only an injected Mac session can bind a request to a specific prepared file.
+    readonly macPreparation?: {
+      // When present, only this session checks and downloads. Raw offer events are provisional.
+      readonly check?: ReturnType<typeof makeBetaUpdateSession>["check"];
+      readonly current: () => Preparation | undefined;
+      readonly isPrepared: (expected: Preparation) => boolean;
+      readonly usePrepared: (
+        expected: Preparation,
+        use: Effect.Effect<void, ElectronUpdaterError>,
+      ) => Effect.Effect<void, ElectronUpdaterError | { readonly _tag: "BetaUpdateCheckError" }>;
+    };
     // Quits the app for the installer that install started; `relaunch` starts the new version after
     // it, which on a Mac Squirrel does (on Windows the installer's run-after, given to install).
     readonly quitForUpdate: (options: {

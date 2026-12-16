@@ -10,6 +10,7 @@ import { _electron, type ElectronApplication, type Page } from "playwright-core"
 import { build } from "vite-plus";
 
 import { signInOutput } from "./first-run-address.ts";
+import { bounded, finishFirstRun, type FirstRunStage } from "./first-run-quit.ts";
 import { columnPage, localPage } from "./local-page.ts";
 import { startSignInIssuer, stopSignInIssuer } from "./sign-in-issuer.ts";
 import { removeUserData, temporaryUserData } from "./user-data.ts";
@@ -62,11 +63,17 @@ afterAll(async () => {
 
 const withApp = async (
   nativeChat: boolean,
-  test: (app: ElectronApplication, output: SignInOutput) => Promise<void>,
+  test: (
+    app: ElectronApplication,
+    output: SignInOutput,
+    at: (stage: FirstRunStage) => void,
+  ) => Promise<void>,
   panel = false,
 ) => {
   const profile = temporaryUserData();
   let app: ElectronApplication | undefined;
+  let output: SignInOutput | undefined;
+  let stage: FirstRunStage | undefined = "launch";
   try {
     app = await _electron.launch({
       timeout: 15_000,
@@ -82,50 +89,19 @@ const withApp = async (
         LAZURIO_APP_NATIVE_CHAT: String(nativeChat),
       },
     });
+    stage = "sign-in output";
     app.context().setDefaultTimeout(10_000);
-    const output = signInOutput(app.process().stdout);
-    try {
-      const column = await bounded("status column", columnPage(app));
-      await column.locator('[data-status="live"]').waitFor({ state: "attached" });
-      await test(app, output);
-    } finally {
-      output.dispose();
-    }
+    output = signInOutput(app.process().stdout);
+    stage = "status column";
+    const column = await bounded("status column", columnPage(app));
+    await column.locator('[data-status="live"]').waitFor({ state: "attached" });
+    stage = "test body";
+    await test(app, output, (step) => {
+      stage = step;
+    });
+    stage = undefined;
   } finally {
-    try {
-      if (app) await closeTestApp(app);
-    } finally {
-      removeUserData(profile);
-    }
-  }
-};
-
-// Main-process evaluations and close() have no Playwright locator timeout.
-// Keep the global test limit intact and leave room for cleanup on failure.
-const bounded = async <A>(step: string, operation: Promise<A>) => {
-  const signal = AbortSignal.timeout(10_000);
-  const timeout = Promise.withResolvers<never>();
-  const fail = () => timeout.reject(new Error(`First run: ${step} timed out`));
-  signal.addEventListener("abort", fail);
-  try {
-    return await Promise.race([operation, timeout.promise]);
-  } finally {
-    signal.removeEventListener("abort", fail);
-  }
-};
-
-const closeTestApp = async (app: ElectronApplication) => {
-  const child = app.process();
-  try {
-    await bounded("Electron shutdown", app.close());
-  } catch {
-    // Limit cleanup to this launch. Its stdout can contain a sign-in link.
-    if (child.exitCode === null && child.signalCode === null) {
-      const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
-      child.kill("SIGKILL");
-      await bounded("Electron process exit", exited);
-    }
-    throw new Error("First run: Electron shutdown failed");
+    await finishFirstRun(app, profile, output, stage);
   }
 };
 
@@ -260,12 +236,23 @@ const signedInPanel = async (page: Page) => {
   );
 };
 
-const doubleSubmit = async (app: ElectronApplication, output: SignInOutput) => {
+const doubleSubmit = async (
+  app: ElectronApplication,
+  output: SignInOutput,
+  at: (stage: FirstRunStage) => void,
+) => {
+  at("double submit panel");
   const page = await sample(app, "en");
+  at("copy link");
   await page.getByRole("button", { name: "Copy sign-in link" }).click();
+  at("link handoff");
   const address = await output.nextAddress("sign-in-offered", 1);
   await page.getByRole("status").filter({ hasText: "Link copied" }).waitFor();
-  await fillReturn(page, await authorize(address));
+  at("authorize");
+  const back = await authorize(address);
+  at("fill return");
+  await fillReturn(page, back);
+  at("submit twice");
   await page.evaluate(() => {
     const form = document.querySelector(".first-run form");
     if (!(form instanceof HTMLFormElement)) throw new Error("Missing return form");
@@ -281,7 +268,9 @@ const doubleSubmit = async (app: ElectronApplication, output: SignInOutput) => {
     form.requestSubmit();
     form.requestSubmit();
   });
+  at("signed-in panel");
   await signedInPanel(page);
+  at("double submit result");
   assert.deepStrictEqual(
     await page.evaluate(() => ({
       calls: Number(document.body.dataset["finishes"]),

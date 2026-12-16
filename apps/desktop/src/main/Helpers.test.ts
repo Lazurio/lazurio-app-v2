@@ -53,7 +53,17 @@ describe("Helpers", () => {
         const { stopped } = yield* runFake(mode, (step) => steps.push(step));
         assert.strictEqual(stopped, mode === "stop");
         assert.strictEqual(steps[0], "lazurio-device shutdown requested");
+        assert.isAbove(steps.indexOf("lazurio-device stop wait started"), 0);
+        assert.isBelow(
+          steps.indexOf("lazurio-device stop wait started"),
+          steps.indexOf(
+            mode === "stop"
+              ? "lazurio-device stop wait completed"
+              : "lazurio-device stop wait failed",
+          ),
+        );
         assert.sameMembers(steps, [
+          "lazurio-device stop wait started",
           "lazurio-device shutdown requested",
           "lazurio-device writer ended",
           "lazurio-device reader ended",

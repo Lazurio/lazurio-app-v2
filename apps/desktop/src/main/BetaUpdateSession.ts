@@ -15,6 +15,14 @@ import { runsAtLeast } from "./UpdateChannel.ts";
 
 type Request = Pick<OnBeforeRequestListenerDetails, "id" | "url" | "method">;
 type Headers = Pick<OnHeadersReceivedListenerDetails, "id" | "url" | "statusCode">;
+interface Preparation {
+  readonly version: string;
+  readonly name: string;
+  readonly size: number;
+  readonly sha512: string;
+  readonly requested: boolean;
+}
+
 interface Attempt {
   readonly signal: AbortSignal;
   invalid: boolean;
@@ -51,6 +59,32 @@ export const makeBetaUpdateSession = (
   config: unknown,
 ) => {
   let active: Attempt | undefined;
+  let prepared: Preparation | "using" | undefined;
+
+  // A hint for the next check: a displayed version may outlive its preparation.
+  // Only usePrepared can claim it, even when this comparison just succeeded.
+  const isPrepared = (expected: Preparation) =>
+    prepared !== undefined && prepared !== "using" && prepared === expected;
+
+  // Identity is local to this owner. Consume at execution, not when constructing the
+  // effect, and exclude checks through use. A failure never restores the selection.
+  const usePrepared = <A, E, R>(expected: Preparation, use: Effect.Effect<A, E, R>) =>
+    Effect.acquireUseRelease(
+      Effect.suspend(() => {
+        if (active || prepared === "using")
+          return Effect.fail(new BetaUpdateCheckError({ reason: "busy" }));
+        if (!isPrepared(expected))
+          return Effect.fail(new BetaUpdateCheckError({ reason: "refused" }));
+        prepared = "using";
+        return Effect.void;
+      }),
+      () => use,
+      () =>
+        Effect.sync(() => {
+          prepared = undefined;
+        }),
+    );
+
   const current = (attempt: Attempt) => !attempt.invalid && !attempt.signal.aborted;
   const connectionChanged = () => {
     if (active) active.invalid = true;
@@ -95,7 +129,7 @@ export const makeBetaUpdateSession = (
       try: async (signal) => {
         // checkForUpdates and downloadUpdate reuse outstanding promises. Keep this slot
         // through their settlement even when the caller has stopped waiting.
-        if (active) throw new BetaUpdateCheckError({ reason: "busy" });
+        if (active || prepared === "using") throw new BetaUpdateCheckError({ reason: "busy" });
         const attempt: Attempt = { signal, invalid: false, accepted: false };
         active = attempt;
         const refused = new BetaUpdateCheckError({ reason: "refused" });
@@ -128,12 +162,16 @@ export const makeBetaUpdateSession = (
           const file = resolveFiles(info, new URL(host.source.url)).find((candidate) =>
             acceptsBetaUpdate(host, response, info, candidate),
           );
-          if (!file) throw refused;
+          if (!file || file.info.size === undefined) throw refused;
           if (ready !== undefined && runsAtLeast(ready, info.version)) return Option.none();
+          const { version } = info;
+          const { url: name, size, sha512 } = file.info;
           attempt.archive = file.url.href;
           delete attempt.request;
           attempt.accepted = false;
           if (!current(attempt)) throw refused;
+          // Even a failed download or cache lookup can displace the previous feed.
+          prepared = undefined;
           const paths = await updater.downloadUpdate();
           // A cache hit can resolve without a request. Neither outcome proves file
           // contents or that the native updater has consumed anything.
@@ -141,15 +179,16 @@ export const makeBetaUpdateSession = (
             !current(attempt) ||
             (attempt.request && !attempt.accepted) ||
             paths.length !== 1 ||
-            !paths[0]?.endsWith("/" + file.info.url)
+            !paths[0]?.endsWith("/" + name)
           )
             throw refused;
-          return Option.some({ version: info.version, requested: attempt.accepted });
+          prepared = Object.freeze({ version, name, size, sha512, requested: attempt.accepted });
+          return Option.some(prepared);
         } finally {
           active = undefined;
         }
       },
       catch: (e) => (isCheckError(e) ? e : new BetaUpdateCheckError({ reason: "failed" })),
     });
-  return { beforeRequest, headersReceived, connectionChanged, check };
+  return { beforeRequest, headersReceived, connectionChanged, check, isPrepared, usePrepared };
 };

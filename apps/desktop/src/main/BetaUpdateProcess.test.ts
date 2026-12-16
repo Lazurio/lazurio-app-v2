@@ -2,11 +2,15 @@
 import * as NodeEvents from "node:events";
 
 import { assert, describe, it } from "@effect/vitest";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
+import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
+import * as PlatformError from "effect/PlatformError";
+import * as References from "effect/References";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -276,6 +280,68 @@ describe("Mac Beta process", () => {
       assert.deepStrictEqual(writes, [record(newer)]);
       assert.isTrue(Exit.hasInterrupts(result));
     }),
+  );
+
+  it.effect.each(["open", "closing", "closed"] as const)(
+    "delivers a history write error only while the owner is open (%s)",
+    (phase) =>
+      Effect.gen(function* () {
+        const f = yield* fixture;
+        const seen = Promise.withResolvers<Scope.Scope>();
+        const writing = Promise.withResolvers<void>();
+        const resume = Promise.withResolvers<void>();
+        const lines: string[] = [];
+        const logger = Logger.map(Logger.formatJson, (line) => {
+          lines.push(line);
+        });
+        const service = yield* f.openHistory(
+          FileSystem.makeNoop({
+            readFileString: () =>
+              Effect.map(currentOwner, (owner) => {
+                seen.resolve(owner);
+                return "{}";
+              }),
+            writeFileString: () =>
+              Effect.gen(function* () {
+                writing.resolve();
+                yield* Effect.promise(() => resume.promise);
+                return yield* PlatformError.systemError({
+                  _tag: "BadResource",
+                  module: "FileSystem",
+                  method: "writeFile",
+                });
+              }),
+          }),
+        );
+        yield* service.check;
+        const install = yield* Effect.forkChild(
+          service.install.pipe(
+            Effect.provide(Logger.layer([logger])),
+            Effect.provideService(References.MinimumLogLevel, "All"),
+          ),
+        );
+        yield* Effect.promise(() => f.started.promise);
+        const quit = yield* Effect.forkChild(service.installOnQuit, { startImmediately: true });
+        f.native.emit("update-not-available");
+        yield* Effect.promise(() => writing.promise);
+        assert.strictEqual(service.current().state.phase, "restarting");
+        const owner = yield* Effect.promise(() => seen.promise);
+        const finish = phase === "open" ? Effect.void : yield* pauseClose(f.scope, owner);
+        if (phase === "closed") yield* finish;
+        resume.resolve();
+        const results = [yield* Fiber.await(install), yield* Fiber.await(quit)];
+        if (phase === "closing") yield* finish;
+        const active = phase === "open";
+        for (const result of results) {
+          if (active) assert.deepStrictEqual(result, Exit.succeed(false));
+          else assert.isTrue(Exit.isFailure(result) && Cause.hasInterruptsOnly(result.cause));
+        }
+        assert.strictEqual(service.current().state.phase, active ? "failed" : "restarting");
+        assert.strictEqual(f.mac.restores, active ? 1 : 0);
+        for (const message of ["could not be noted", "update not installed"]) {
+          assert.strictEqual(lines.filter((line) => line.includes(message)).length, active ? 1 : 0);
+        }
+      }),
   );
 
   it.effect.each(["open", "closing", "closed"] as const)(

@@ -169,10 +169,15 @@ export const make = Effect.fn("BetaUpdateProcess.make")(function* (
     // check ownership at its own synchronous point of action.
     const whileOpen = (effect: Effect.Effect<void>) =>
       Effect.suspend(() => (ownerOpen() ? effect : Effect.void));
-    // A history read can return between Closed and interruption. Defer the
-    // request itself so a stale continuation never calls the file service.
+    // Check both admission and delivery. A finalizer interrupt would leave a
+    // typed file error recoverable by Updates after the owner has closed.
     const history = <A, E>(request: () => Effect.Effect<A, E>) =>
-      Effect.suspend(() => (ownerOpen() ? request() : Effect.interrupt));
+      Effect.suspend(() => (ownerOpen() ? request() : Effect.interrupt)).pipe(
+        Effect.exit,
+        Effect.flatMap((result) =>
+          ownerOpen() || Exit.hasDies(result) ? result : Effect.interrupt,
+        ),
+      );
     const updates = yield* Updates.make({
       ...options,
       stopHelpers: whileOpen(options.stopHelpers),
@@ -182,11 +187,7 @@ export const make = Effect.fn("BetaUpdateProcess.make")(function* (
         ...fs,
         readFileString: (...args) => history(() => fs.readFileString(...args)),
         remove: (...args) => history(() => fs.remove(...args)),
-        // An issued write may finish. Its late result must not announce a failure.
-        writeFileString: (...args) =>
-          history(() => fs.writeFileString(...args)).pipe(
-            Effect.onExit(() => (ownerOpen() ? Effect.void : Effect.interrupt)),
-          ),
+        writeFileString: (...args) => history(() => fs.writeFileString(...args)),
       })),
       Effect.provideService(ElectronUpdater, {
         ...ordinary,

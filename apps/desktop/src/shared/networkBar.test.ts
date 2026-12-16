@@ -209,7 +209,7 @@ describe("networkBarShown", () => {
 describe("a sign-out the Lazurio account has not ended yet", () => {
   it("shows its step whatever the networks' source, and still offers the sign-in", () => {
     for (const tailnetSource of ["policy", "lazurio-auth", "built-in"] as const) {
-      for (const signOutUnrevoked of ["retrying", "expires"] as const) {
+      for (const signOutUnrevoked of ["retrying", "expires", "blocked", "unsaved"] as const) {
         const status = {
           tailnetSource,
           networkMissing: false,

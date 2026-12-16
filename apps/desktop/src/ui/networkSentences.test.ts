@@ -116,6 +116,18 @@ describe("networkBubbleSentence", () => {
 });
 
 describe("signOutUnfinishedSentence", () => {
+  it("explains local uncertainty without promising a completed sign-out", () => {
+    for (const text of [messages.cs, messages.en]) {
+      const blocked = signOutUnfinishedSentence("blocked", text);
+      const unsaved = signOutUnfinishedSentence("unsaved", text);
+      assert.match(blocked, /přihlaste se|sign in/iu);
+      assert.match(unsaved, /restart/iu);
+      for (const sentence of [blocked, unsaved]) {
+        assert.notMatch(sentence, /jste odhlášeni|you are signed out|vyprší|expire/iu);
+      }
+    }
+  });
+
   it("promises another attempt only while one comes, and names no cause it cannot know", () => {
     for (const text of [messages.cs, messages.en]) {
       const retrying = signOutUnfinishedSentence("retrying", text);

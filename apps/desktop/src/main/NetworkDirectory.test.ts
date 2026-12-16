@@ -116,6 +116,7 @@ const fakeAuth = (
       revokeLeftOver: Effect.void,
       signOutUnrevoked: Effect.succeed(false),
       signOutRetries: Effect.succeed(false),
+      signOutLocalProblem: Effect.succeedNone,
       handOver: () => Effect.die("no hand-over here"),
       accountName: Effect.succeedNone,
       networks: Effect.suspend(() => {

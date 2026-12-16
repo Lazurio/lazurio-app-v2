@@ -686,7 +686,11 @@ const withHarness = <A, E>(
         ),
         Effect.provideService(
           FileSystem.FileSystem,
-          removeFails ? failingRemove : revocationsWriteFails ? failingRevocations : fileSystem,
+          FileSystem.FileSystem.of({
+            ...fileSystem,
+            remove: removeFails ? failingRemove.remove : fileSystem.remove,
+            writeFile: revocationsWriteFails ? failingRevocations.writeFile : fileSystem.writeFile,
+          }),
         ),
         Effect.provide(context),
         Effect.provide(Logger.layer([capture])),
@@ -840,6 +844,144 @@ describe("AuthClient sign-out when the token cannot wait for its revocation", ()
 });
 
 describe("AuthClient's mark of an unrevoked sign-out", () => {
+  it.effect("withholds a session across restarts after both local sign-out writes fail", () =>
+    withHarness(({ fake, opened, client, sessionPath }) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const auth = yield* client({}, true, true);
+        yield* signInThroughBrowser(auth, opened);
+        let attempts = 0;
+        fake.settings.onRevoke = () => {
+          attempts += 1;
+        };
+        fake.settings.revokeStatus = 503;
+        assert.strictEqual((yield* Effect.flip(auth.signOut)).reason, "session-not-removed");
+        assert.isFalse(yield* fs.exists(revocationsOf(sessionPath)));
+        assert.isTrue(yield* fs.exists(sessionPath));
+        assert.isTrue(yield* auth.signOutUnrevoked);
+        for (let start = 0; start < 2; start++) {
+          const cold = yield* client();
+          assert.strictEqual(yield* cold.state, "signedOut");
+          assert.isTrue(Option.contains(yield* cold.signOutLocalProblem, "blocked"));
+          assert.strictEqual((yield* cold.chatAccount).status, "signed-out");
+          assert.isTrue(Option.isNone(yield* cold.sessionId));
+          assert.isTrue(isSignedOut(yield* Effect.flip(cold.verifyAccount)));
+          yield* cold.revokeLeftOver;
+          assert.isTrue(yield* cold.signOutUnrevoked);
+          assert.isTrue(yield* fs.exists(sessionPath));
+        }
+        assert.strictEqual(attempts, 1);
+        assert.strictEqual(fake.grants.length, 1);
+      }),
+    ),
+  );
+
+  it.effect.each([true, false])(
+    "an anonymous warning survives until a replacement is saved (save succeeds: %s)",
+    (saves) =>
+      withHarness(({ fake, opened, client, sessionPath }) =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          yield* signInThroughBrowser(yield* client(), opened);
+          const path = yield* Path.Path;
+          const mark = path.join(path.dirname(sessionPath), "sign-out-unrevoked");
+          yield* fs.writeFileString(mark, "");
+          let attempts = 0;
+          fake.settings.onRevoke = () => {
+            attempts += 1;
+          };
+          const next = yield* client(
+            saves
+              ? {}
+              : {
+                  keystore: fakeKeystore({
+                    seal: () => {
+                      throw new Error("unavailable");
+                    },
+                  }),
+                },
+          );
+          yield* next.revokeLeftOver;
+          assert.isTrue(yield* fs.exists(sessionPath));
+          assert.strictEqual(attempts, 0);
+          fake.settings.idTokenNames = { sub: "second" };
+          yield* signInThroughBrowser(next, opened);
+          assert.strictEqual((yield* next.chatAccount).status, "verified");
+          assert.strictEqual(yield* fs.exists(mark), !saves);
+          const cold = yield* client();
+          assert.strictEqual((yield* cold.chatAccount).status, saves ? "unverified" : "signed-out");
+          if (saves) {
+            assert.isTrue(
+              Option.getOrUndefined(yield* cold.sessionId) ===
+                Option.getOrUndefined(yield* next.sessionId),
+            );
+          } else {
+            assert.isTrue(isSignedOut(yield* Effect.flip(cold.verifyAccount)));
+          }
+          assert.strictEqual(fake.grants.length, 2);
+          assert.strictEqual(attempts, 0);
+        }),
+      ),
+  );
+
+  it.effect(
+    "does not restore, delete or revoke a session identified by no more than a warning",
+    () =>
+      withHarness(({ fake, opened, client, sessionPath }) =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          yield* signInThroughBrowser(yield* client(), opened);
+          yield* fs.writeFileString(path.join(path.dirname(sessionPath), "sign-out-unrevoked"), "");
+          let attempts = 0;
+          fake.settings.onRevoke = () => {
+            attempts += 1;
+          };
+          const cold = yield* client();
+          yield* cold.revokeLeftOver;
+          yield* cold.signOut;
+          assert.strictEqual(attempts, 0);
+          assert.isTrue(yield* fs.exists(sessionPath));
+          assert.strictEqual((yield* cold.chatAccount).status, "signed-out");
+          assert.isTrue(isSignedOut(yield* Effect.flip(cold.verifyAccount)));
+          assert.strictEqual(fake.grants.length, 1);
+        }),
+      ),
+  );
+
+  it.effect("keeps local uncertainty after a late remote confirmation", () =>
+    withHarness(({ fake, opened, client, sessionPath }) =>
+      Effect.gen(function* () {
+        const auth = yield* client({}, true, true);
+        yield* signInThroughBrowser(auth, opened);
+        fake.settings.revokeStatus = 503;
+        yield* Effect.flip(auth.signOut);
+        fake.settings.revokeStatus = 200;
+        yield* auth.revokeLeftOver;
+        assert.strictEqual(fake.revoked.length, 1);
+        assert.isFalse(yield* auth.signOutRetries);
+        const cold = yield* client();
+        assert.strictEqual(yield* cold.state, "signedOut");
+        assert.isTrue(yield* (yield* FileSystem.FileSystem).exists(sessionPath));
+        assert.isTrue(isSignedOut(yield* Effect.flip(cold.verifyAccount)));
+        assert.strictEqual(fake.grants.length, 1);
+      }),
+    ),
+  );
+
+  it.effect("honours the restart warning even without a writable mark", () =>
+    withHarness(({ opened, client, sessionPath }) =>
+      Effect.gen(function* () {
+        yield* signInThroughBrowser(yield* client(), opened);
+        const cold = yield* client({ unrevokedOnRestart: true });
+        assert.strictEqual(yield* cold.state, "signedOut");
+        assert.isTrue(Option.contains(yield* cold.signOutLocalProblem, "unsaved"));
+        yield* cold.signOut;
+        assert.isTrue(yield* (yield* FileSystem.FileSystem).exists(sessionPath));
+      }),
+    ),
+  );
+
   it.effect("says it again after a restart or a quit, until the next sign-in", () =>
     withHarness(({ fake, opened, client }) =>
       Effect.gen(function* () {

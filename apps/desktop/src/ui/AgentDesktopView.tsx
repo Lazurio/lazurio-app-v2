@@ -519,13 +519,13 @@ export function AgentDesktopView({
 }) {
   const [stopping, setStopping] = useState(false);
   const [stopFailed, setStopFailed] = useState(false);
-  const [actionFailed, setActionFailed] = useState(false);
+  const [actionFailed, setActionFailed] = useState<"action" | "sign-out" | null>(null);
   const now = useMinuteClock();
   if (status === null || status.state === "absent") return null;
-  const failed = () => setActionFailed(true);
-  const run = (call: () => Promise<void>) => {
-    setActionFailed(false);
-    call().catch(failed);
+  const failed = () => setActionFailed("action");
+  const run = (call: () => Promise<void>, failure: "action" | "sign-out" = "action") => {
+    setActionFailed(null);
+    call().catch(() => setActionFailed(failure));
   };
   const stopAgent = () => {
     setStopping(true);
@@ -655,7 +655,7 @@ export function AgentDesktopView({
         )}
         {actionFailed ? (
           <p className="ad__error" role="alert" data-device-problem="action-failed">
-            {text.actionFailed}
+            {actionFailed === "sign-out" ? text.signOutFailed : text.actionFailed}
           </p>
         ) : null}
       </div>
@@ -672,7 +672,7 @@ export function AgentDesktopView({
             type="button"
             className="ad__quiet"
             data-action="device-sign-out"
-            onClick={() => run(() => actions.signOut())}
+            onClick={() => run(() => actions.signOut(), "sign-out")}
           >
             {text.signOut}
           </button>

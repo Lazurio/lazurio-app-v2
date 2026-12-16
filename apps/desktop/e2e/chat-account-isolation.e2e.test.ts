@@ -7,6 +7,9 @@
 // 2. Offline cold start and a different issuer with the same `sub`.
 // 3. A restored session without `sub`: no prompt with Chat off. With Chat on, the person signs
 //    out and back in from the status column. A refused return cannot open Chat.
+// 4. Two prompts stashed via the editor, with one continuous synthetic target assignment.
+// @effect-diagnostics-next-line nodeBuiltinImport:off - Distinct synthetic editor inputs per run.
+import * as NodeCrypto from "node:crypto";
 // @effect-diagnostics-next-line nodeBuiltinImport:off - Checks legacy partition sentinel and sealed session in synthetic userData.
 import * as NodeFS from "node:fs";
 // @effect-diagnostics-next-line nodeBuiltinImport:off - A loopback-only Overview page.
@@ -15,9 +18,11 @@ import * as NodeHttp from "node:http";
 import * as NodePath from "node:path";
 
 import { afterAll, afterEach, assert, beforeAll, describe, expect, it } from "@effect/vitest";
+import * as Schema from "effect/Schema";
 import { _electron, type ElectronApplication, type Page } from "playwright-core";
 
 import { startFakeAuth, type FakeAuthHarness } from "./fake-auth.ts";
+import { startFakeChatProject } from "./fake-chat-project.ts";
 import { signInOutput } from "./first-run-address.ts";
 import { columnPage, localPage } from "./local-page.ts";
 import { removeUserData, temporaryUserData } from "./user-data.ts";
@@ -40,6 +45,7 @@ const launch = async (options: {
   readonly userData: string;
   readonly issuer: string;
   readonly nativeChat?: boolean;
+  readonly project?: Awaited<ReturnType<typeof startFakeChatProject>>["env"];
   readonly overview?: string;
   readonly lang?: "cs-CZ" | "en-US";
 }) => {
@@ -52,6 +58,9 @@ const launch = async (options: {
   const nativeChat = options.nativeChat !== false;
   const args = [
     NodePath.resolve(import.meta.dirname, ".."),
+    ...(options.project
+      ? ["--host-resolver-rules=MAP localhost 127.0.0.1, EXCLUDE 127.0.0.1, MAP * ~NOTFOUND"]
+      : []),
     ...(nativeChat && !options.overview ? ["--show-native-chat"] : []),
     `--lang=${options.lang ?? "en-US"}`,
   ];
@@ -60,6 +69,12 @@ const launch = async (options: {
     chromiumSandbox: process.env["LAZURIO_APP_E2E_OS_SANDBOX"] === "true",
     env: {
       ...env,
+      ...(options.project
+        ? {
+            ...options.project,
+            LAZURIO_FAKE_RUNNING_URL: `${options.issuer}/.well-known/openid-configuration`,
+          }
+        : {}),
       ...(options.lang === "cs-CZ" ? { LANG: "cs_CZ.UTF-8", LANGUAGE: "cs" } : {}),
       ...(options.overview ? { LAZURIO_APP_E2E_REMOTE_URL: options.overview } : {}),
       LAZURIO_APP_E2E: "true",
@@ -243,6 +258,131 @@ const search = async (running: ElectronApplication, text: string) => {
   }, text);
 };
 
+const EDITOR = `document.querySelector('[data-testid="composer-editor"]')`;
+const BADGE = `document.querySelector('[data-prompt-stash-badge="true"]')`;
+const DRAWER = `document.querySelector('[data-composer-stash-drawer="true"]')`;
+const STASH = `localStorage.getItem("t3code:prompt-stash:v2")`;
+
+const mountedEditor = async (running: ElectronApplication, partition: string) => {
+  await authPrimary.waitForChatMounted(running, partition);
+  await chatWhen<boolean>(
+    running,
+    `Boolean(${EDITOR}?.isContentEditable && ${EDITOR}.getClientRects().length)`,
+    Boolean,
+  );
+  return running.evaluate(({ session, webContents }, expected) => {
+    const pages = webContents
+      .getAllWebContents()
+      .filter(
+        (page) =>
+          page.session !== session.defaultSession &&
+          page.getURL().startsWith("lazurio-app://shell/"),
+      );
+    const [chat] = pages;
+    if (pages.length !== 1 || !chat || chat.session !== session.fromPartition(expected)) {
+      throw new Error("Missing unique Chat document in the expected account partition");
+    }
+    return chat.id;
+  }, partition);
+};
+
+const signOutOfChat = async (running: ElectronApplication, id: number) => {
+  await authPrimary.signOut(running);
+  // A detached view alone does not prove that the old document was destroyed.
+  await expect
+    .poll(() => running.evaluate(({ webContents }, previous) => !webContents.fromId(previous), id))
+    .toBe(true);
+  assert.isFalse(await authPrimary.hasChatView(running));
+};
+
+const stashPrompt = async (running: ElectronApplication, id: number, prompt: string) => {
+  await inChat(running, "focus");
+  await inChat(running, `(${EDITOR}.click(), ${EDITOR}.focus(), true)`);
+  await running.evaluate(
+    async ({ webContents }, input) => {
+      const chat = webContents.fromId(input.id);
+      if (!chat) throw new Error("Missing Chat editor");
+      await chat.insertText(input.prompt);
+    },
+    { id, prompt },
+  );
+  await chatWhen<boolean>(
+    running,
+    `${EDITOR}?.textContent.trim() === ${JSON.stringify(prompt)}`,
+    Boolean,
+  );
+  const platform = await inChat(running, "window.lazurioDesktopHost.getClientPlatform()");
+  assert.isTrue(platform === "darwin" || platform === "win32" || platform === "linux");
+  await running.evaluate(
+    ({ webContents }, { target, mac }) => {
+      const chat = webContents.fromId(target);
+      if (!chat) throw new Error("Missing Chat editor");
+      const modifiers: Array<"meta" | "control"> = mac ? ["meta"] : ["control"];
+      chat.sendInputEvent({ type: "keyDown", keyCode: "S", modifiers });
+      chat.sendInputEvent({ type: "keyUp", keyCode: "S", modifiers });
+    },
+    { target: id, mac: platform === "darwin" },
+  );
+  await chatWhen<boolean>(
+    running,
+    `Boolean(${BADGE}?.getClientRects().length && ${EDITOR}?.textContent.trim() === "" &&
+      ${STASH}?.includes(${JSON.stringify(prompt)}))`,
+    Boolean,
+  );
+};
+
+// Keep prompts, storage and DOM text out of assertion failures, including failed polls.
+const stashSummary = Schema.decodeUnknownSync(
+  Schema.Struct({
+    ownStored: Schema.Number,
+    ownListed: Schema.Number,
+    foreignStored: Schema.Boolean,
+    foreignVisible: Schema.Boolean,
+  }),
+);
+const checkStash = async (
+  running: ElectronApplication,
+  own: string,
+  foreign: string,
+  fresh = false,
+) => {
+  if (await inChat(running, `!!${BADGE}?.getClientRects().length`)) {
+    await inChat(running, `(${DRAWER}?.getClientRects().length || ${BADGE}.click(), true)`);
+    await chatWhen<boolean>(
+      running,
+      `!!${DRAWER}?.querySelector('[data-stash-restore]')?.getClientRects().length`,
+      Boolean,
+    );
+  }
+  const summary = stashSummary(
+    await inChat(
+      running,
+      `(() => {
+    const own = ${JSON.stringify(own)}, foreign = ${JSON.stringify(foreign)};
+    const raw = ${STASH};
+    let entries;
+    try { entries = raw === null ? [] : JSON.parse(raw)?.state?.entries; } catch { return null; }
+    if (!Array.isArray(entries) || !entries.every(item => typeof item?.prompt === "string")) return null;
+    const rows = Array.from(${DRAWER}?.querySelectorAll('[data-stash-restore]') ?? [])
+      .filter(row => row.getClientRects().length).map(row => row.textContent.trim());
+    return {
+      ownStored: entries.filter(item => item.prompt === own).length,
+      ownListed: rows.filter(text => text === own).length,
+      foreignStored: raw?.includes(foreign) ?? false,
+      foreignVisible: rows.some(text => text.includes(foreign)) || document.body.innerText.includes(foreign),
+    };
+  })()`,
+    ),
+  );
+  assert.isFalse(summary.foreignStored, "Foreign prompt in account storage");
+  assert.isFalse(summary.foreignVisible, "Foreign prompt in Chat");
+  if (fresh) {
+    assert.strictEqual(summary.ownStored, 1);
+    assert.strictEqual(summary.ownListed, 1);
+  }
+  return `stored=${summary.ownStored}, listed=${summary.ownListed}`;
+};
+
 beforeAll(async () => {
   authPrimary = await startFakeAuth({ realmPath: "/realms/workspace" });
   authOtherIssuer = await startFakeAuth({ realmPath: "/realms/other-issuer" });
@@ -315,6 +455,68 @@ describe("Chat's local data and the Lazurio account (Q23 K1.1)", () => {
     await authPrimary.signIn(running, "q23-a");
     await authPrimary.waitForChatMounted(running, partitionA);
     await chatWhen<ReadonlyArray<string>>(running, HISTORY, (queries) => queries.includes(MARK));
+  });
+
+  it("isolates stashed prompts across sign-out, a cold restart and account return", async ({
+    annotate,
+  }) => {
+    const userData = newUserData();
+    const legacy = NodePath.join(userData, "Partitions", "lazurio-chat");
+    const sentinel = NodePath.join(legacy, "sentinel.txt");
+    NodeFS.mkdirSync(legacy, { recursive: true });
+    NodeFS.writeFileSync(sentinel, "untouched");
+    const before = NodeFS.statSync(legacy);
+    const promptA = `stash-${NodeCrypto.randomBytes(12).toString("hex")}`;
+    const promptB = `stash-${NodeCrypto.randomBytes(12).toString("hex")}`;
+    assert.isTrue(promptA !== promptB);
+    const project = await startFakeChatProject(newUserData(), [promptA, promptB]);
+    const open = () => launch({ userData, issuer: authPrimary.issuer, project: project.env });
+    try {
+      let running = await open();
+      await expectAccount(running, "signed-out");
+      assert.isFalse(await authPrimary.hasChatView(running));
+      const a = await authPrimary.signIn(running, "stash-a");
+      const editorA = await mountedEditor(running, a);
+      await stashPrompt(running, editorA, promptA);
+      await checkStash(running, promptA, promptB, true);
+      await signOutOfChat(running, editorA);
+
+      const b = await authPrimary.signIn(running, "stash-b");
+      assert.isTrue(b !== a);
+      const editorB = await mountedEditor(running, b);
+      await checkStash(running, promptB, promptA);
+      await stashPrompt(running, editorB, promptB);
+      await checkStash(running, promptB, promptA, true);
+      await running.close();
+      app = undefined;
+
+      running = await open();
+      await expectAccount(running, "signed-in");
+      const restarted = await mountedEditor(running, b);
+      // This fixture never changes the target assignment. Observe availability without
+      // requiring restoration under an old or unproven assignment (#82).
+      await annotate("B after restart: " + (await checkStash(running, promptB, promptA)));
+      await signOutOfChat(running, restarted);
+
+      await authPrimary.signIn(running, "stash-a");
+      await mountedEditor(running, a);
+      await annotate("A on return: " + (await checkStash(running, promptA, promptB)));
+      await running.close();
+      app = undefined;
+      assert.isAtLeast(project.activity.shells, 4);
+      assert.strictEqual(project.activity.invalid, 0);
+      assert.strictEqual(project.activity.dispatches, 0);
+      assert.strictEqual(project.activity.promptMessages, 0);
+
+      // Only inspect the legacy directory contents once both processes have exited.
+      const after = NodeFS.statSync(legacy);
+      assert.strictEqual(after.ino, before.ino);
+      assert.strictEqual(after.mtimeMs, before.mtimeMs);
+      assert.deepStrictEqual(NodeFS.readdirSync(legacy), ["sentinel.txt"]);
+      assert.isTrue(NodeFS.readFileSync(sentinel, "utf8") === "untouched");
+    } finally {
+      await project.close();
+    }
   });
 
   it("keeps Chat closed on offline cold start, isolates same sub across different issuers, and keeps the normal account free of recovery prompts", async () => {

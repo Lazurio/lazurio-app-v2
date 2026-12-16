@@ -27,6 +27,9 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import { selfSigned } from "../../e2e/certificate.ts";
+import type { ChatTextStore, ChatTextRequest, ChatTextResult } from "./NativeChatText.ts";
+import { makeChatOpening } from "./NativeChatOpening.ts";
+import { LOCAL_ENTRY } from "./LocalScheme.ts";
 import type { ChatAccountSnapshot } from "./AuthClient.ts";
 import {
   ACCESS_TOKEN_TYPE,
@@ -1233,6 +1236,7 @@ const exchangeFixture = Effect.gen(function* () {
   const { upstream, proxy, options, attempt } = yield* pairingFixture;
   const state = {
     now: FIXED_NOW_MS,
+    authSessionId: String(selection.authSessionId),
     reassigned: false,
     service: false,
     t: installation,
@@ -1312,6 +1316,7 @@ const exchangeFixture = Effect.gen(function* () {
       selection: {
         ...selection,
         environmentId: state.d,
+        authSessionId: state.authSessionId,
         grant: state.service ? ("service" as const) : selection.grant,
         origin: state.origin,
         organization: state.personal ? null : selection.organization,
@@ -3622,4 +3627,417 @@ describe("NativeChatTransport", () => {
     assert.isAbove(gateIndex, 0);
     assert.isAbove(transportCallIndex, gateIndex);
   });
+});
+
+describe("confirmed Chat text", () => {
+  const opening = (
+    fixture: Effect.Success<typeof exchangeFixture>,
+    exchanges: NativeChatTarget["receipt"][],
+    textStore: ChatTextStore,
+  ) => {
+    const session = {
+      webRequest: { onBeforeRequest() {} },
+      isPersistent: () => false,
+      getStoragePath: () => null,
+      setPermissionRequestHandler() {},
+      setPermissionCheckHandler() {},
+      setDevicePermissionHandler() {},
+      setDisplayMediaRequestHandler() {},
+    };
+    class Frame {
+      readonly parent = null;
+      readonly top = this;
+      readonly url = LOCAL_ENTRY;
+      detached = false;
+      isDestroyed = () => this.detached;
+    }
+    const sender = {
+      id: 1,
+      session,
+      mainFrame: new Frame(),
+      isDestroyed: () => false,
+      once() {},
+      close() {},
+      on: (_: string, start: (event: object) => void) =>
+        start({ url: LOCAL_ENTRY, isMainFrame: true }),
+      loadURL: () => Promise.resolve(),
+    };
+    const host = makeChatOpening({
+      textStore,
+      hostVersion: "lazurio.remote-desktop-bridge.v3",
+      clientVersion: "lazurio.remote-desktop-bridge.v3",
+      currentAccount: fixture.currentAccount,
+      readBindings: () => ({ exchanges, registered: [] }),
+      electron: {
+        session: { fromPartition: () => session },
+        WebContentsView: class {
+          readonly webContents = sender;
+        },
+      } as unknown as Parameters<typeof makeChatOpening>[0]["electron"],
+      prepare: () => Effect.void,
+    });
+    return { host, event: { sender, senderFrame: sender.mainFrame } };
+  };
+  const read = { kind: "read", threadId: "one" } as const;
+  const draft = { kind: "draft", threadId: "one", revision: 1, text: " A \r\n" } as const;
+  const stash = { ...draft, kind: "stash", entryId: "first" } as const;
+  const fixture = Effect.gen(function* () {
+    const f = yield* exchangeFixture;
+    const exchanges: NativeChatTarget["receipt"][] = [];
+    type Snapshot = ReturnType<ChatTextStore["read"]>;
+    const data = new Map<string, Snapshot>();
+    const empty: Snapshot = Object.freeze({ draft: null, stash: Object.freeze([]) });
+    const key = (owner: Parameters<ChatTextStore["read"]>[0]) =>
+      JSON.stringify(Redacted.value(owner));
+    const counts = { reads: 0, hits: 0, effects: 0 };
+    const mode: { failure: "none" | "failed" | "uncertain" } = { failure: "none" };
+    const store: ChatTextStore = {
+      read(owner) {
+        counts.reads++;
+        const value = data.get(key(owner));
+        if (value) counts.hits++;
+        return value ?? empty;
+      },
+      current: (owner, snapshot, part) => {
+        const current = data.get(key(owner)) ?? empty;
+        return part === "draft" ? current.draft === snapshot.draft : current === snapshot;
+      },
+      commit(owner, previous, next) {
+        if (!store.current(owner, previous, "thread") || mode.failure === "failed") return "failed";
+        data.set(key(owner), next);
+        counts.effects++;
+        return mode.failure === "uncertain" ? "uncertain" : "committed";
+      },
+    };
+    const open = Effect.gen(function* () {
+      const { host, event } = opening(f, exchanges, store);
+      const view = Option.getOrThrow(yield* host.open);
+      const results: ChatTextResult[] = [];
+      const run = (target: NativeChatTarget, request: ChatTextRequest, source = event) =>
+        view
+          .runText(source, target, request, (result) => {
+            results.push(result);
+          })
+          .pipe(f.withClock);
+      const lastRead = () => {
+        const last = results.at(-1);
+        if (last?.kind !== "read") throw Error("missing read");
+        return Redacted.value(last.value);
+      };
+      return { run, results, lastRead, host, event };
+    });
+    const add = Effect.gen(function* () {
+      const receipt = yield* f.make();
+      exchanges.push(receipt);
+      const binding = (yield* f.select(exchanges)).find(
+        (b) => Redacted.value(b).environmentId === f.state.d,
+      );
+      if (!binding) throw Error("missing binding");
+      return { receipt, binding };
+    });
+    const x = yield* add;
+    return { f, x, add, open, counts, mode, ...(yield* open) };
+  });
+
+  // Pause one account lookup, including the last lookup before synchronous delivery.
+  const hold = <A>(c: Effect.Success<typeof fixture>, task: Effect.Effect<A>, lookup: number) =>
+    Effect.gen(function* () {
+      const entered = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<ChatAccountSnapshot>();
+      const account = c.f.state.account;
+      let n = 0;
+      c.f.state.account = Effect.suspend(() => {
+        if (++n !== lookup) return account;
+        entered.resolve();
+        return Effect.promise(() => resume.promise);
+      });
+      const pending = yield* Effect.forkChild(task);
+      yield* Effect.promise(() => entered.promise);
+      c.f.state.account = account;
+      return (value = verified) => {
+        resume.resolve(value);
+        return Fiber.join(pending);
+      };
+    });
+
+  it.live("never starts a deferred read or write after withdrawal; preserves Y and fresh X", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        for (const request of [read, draft, stash])
+          for (const order of ["X", "Y"])
+            for (const replacement of ["same", "rotation", "reassignment"]) {
+              const c = yield* fixture;
+              const { state } = c.f;
+              state.d = "55555555-5555-4555-8555-555555555555";
+              state.t = "other";
+              state.origin = "https://" + otherHost;
+              const y = yield* c.add;
+              const old = yield* hold(c, c.run(c.x, request), 2);
+              const live = yield* hold(c, c.run(y, draft), 1);
+              retireNativeChatExchange(c.x.receipt);
+              state.d = selection.environmentId;
+              state.t = installation;
+              state.origin = selection.origin;
+              state.reassigned = replacement === "reassignment";
+              if (replacement === "rotation")
+                state.previous = {
+                  installationId: installation,
+                  sessionExpiresAtMs: state.now + 30_000,
+                };
+              const next = yield* c.add;
+              if (order === "X") {
+                assert.strictEqual(yield* old(), "skipped");
+                assert.deepStrictEqual(c.counts, { reads: 0, hits: 0, effects: 0 });
+              }
+              assert.strictEqual(yield* live(), "delivered");
+              assert.strictEqual(yield* c.run(next, draft), "delivered");
+              if (order === "Y") assert.strictEqual(yield* old(), "skipped");
+              assert.deepStrictEqual(c.counts, { reads: 2, hits: 0, effects: 2 });
+              assert.strictEqual(yield* c.run(y, read), "delivered");
+              assert.strictEqual(c.lastRead().draft?.text, draft.text);
+            }
+      }),
+    ),
+  );
+
+  it.live("keeps the original request, document and thread and never replays an effect", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const c = yield* fixture;
+        const input = { ...draft };
+        const task = c.run(c.x, input);
+        Object.assign(input, { threadId: "two", revision: 2, text: "changed" });
+        const finish = yield* hold(c, task, 1);
+        assert.strictEqual(yield* finish(), "delivered");
+        assert.strictEqual(yield* task, "skipped");
+        assert.strictEqual(yield* c.run(c.x, { ...read, threadId: "two" }), "delivered");
+        assert.isNull(c.lastRead().draft);
+        assert.deepStrictEqual(c.counts, { reads: 2, hits: 0, effects: 1 });
+        assert.strictEqual(yield* c.run(c.x, read), "delivered");
+        assert.deepStrictEqual(c.lastRead().draft, { revision: 1, text: draft.text });
+        const foreign = yield* c.open;
+        assert.strictEqual(yield* c.run(c.x, read, foreign.event), "skipped");
+        const copy = { ...c.x, binding: Redacted.make({ ...Redacted.value(c.x.binding) }) };
+        assert.strictEqual(yield* c.run(copy, read), "skipped");
+        const release = yield* hold(c, c.run(c.x, read), 4);
+        c.event.senderFrame.detached = true;
+        assert.strictEqual(yield* release(), "skipped");
+        assert.strictEqual(c.results.length, 3);
+        assert.deepStrictEqual(c.counts, { reads: 4, hits: 2, effects: 1 });
+      }),
+    ),
+  );
+
+  it.live("separates reauthentication from replacement and unproven access", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        for (const change of [
+          "session",
+          "issuer",
+          "duration",
+          "installation",
+          "directory",
+          "origin",
+          "legacy",
+          "service",
+        ]) {
+          const c = yield* fixture;
+          assert.strictEqual(yield* c.run(c.x, draft), "delivered");
+          c.host.dispose();
+          retireNativeChatExchange(c.x.receipt);
+          const { state } = c.f;
+          state.authSessionId = "next-session";
+          state.account = Effect.succeed({
+            ...verified,
+            sessionId: Option.some(state.authSessionId),
+            account:
+              change === "issuer"
+                ? Option.some({
+                    ...Option.getOrThrow(verified.account),
+                    issuer: "https://other.example",
+                  })
+                : verified.account,
+          });
+          state.personal = change === "legacy";
+          state.service = change === "service";
+          state.reassigned = change === "duration";
+          if (change === "origin") state.origin = "https://" + otherHost;
+          if (change === "installation") state.t = "replacement";
+          if (change === "directory") state.d = "55555555-5555-4555-8555-555555555555";
+          const other = yield* c.open;
+          const next = yield* c.add;
+          assert.strictEqual(yield* other.run(c.x, read), "skipped");
+          if (state.personal || state.service) {
+            assert.strictEqual(yield* other.run(next, read), "skipped");
+            assert.strictEqual(yield* other.run(next, stash), "skipped");
+            assert.strictEqual(c.counts.reads, 1);
+          } else {
+            assert.strictEqual(yield* other.run(next, read), "delivered");
+            assert.strictEqual(
+              other.lastRead().draft?.text,
+              change === "session" ? draft.text : undefined,
+            );
+          }
+          assert.strictEqual(c.counts.hits, change === "session" ? 1 : 0);
+          assert.strictEqual(c.counts.effects, 1);
+        }
+      }),
+    ),
+  );
+
+  it.live(
+    "retains distinct stashes and replays only the identical confirmed edit after a lost reply",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const c = yield* fixture;
+          c.mode.failure = "failed";
+          assert.strictEqual(yield* c.run(c.x, stash), "failed");
+          assert.strictEqual(c.counts.effects, 0);
+          c.mode.failure = "uncertain";
+          assert.strictEqual(yield* c.run(c.x, stash), "uncertain");
+          assert.strictEqual(c.results.length, 0);
+          c.host.dispose();
+          const next = yield* c.open;
+          c.mode.failure = "none";
+          assert.strictEqual(yield* next.run(c.x, stash), "delivered");
+          const receipt = next.results.at(-1);
+          assert.deepStrictEqual(receipt, {
+            kind: "stash",
+            threadId: "one",
+            entryId: "first",
+            revision: 1,
+          });
+          assert.strictEqual(c.counts.effects, 1);
+          for (const conflict of [
+            { text: draft.text.trim() },
+            { revision: 2 },
+            { entryId: "another" },
+          ]) {
+            assert.strictEqual(yield* next.run(c.x, { ...stash, ...conflict }), "failed");
+          }
+          assert.strictEqual(yield* next.run(c.x, { ...stash, threadId: "two" }), "delivered");
+          assert.strictEqual(
+            yield* next.run(c.x, { ...draft, revision: 3, text: "new" }),
+            "delivered",
+          );
+          assert.strictEqual(
+            yield* next.run(c.x, { ...stash, entryId: "second", revision: 2 }),
+            "delivered",
+          );
+          assert.strictEqual(yield* next.run(c.x, stash), "delivered");
+          assert.deepStrictEqual(next.results.at(-1), receipt);
+          assert.strictEqual(yield* next.run(c.x, draft), "failed");
+          assert.strictEqual(yield* next.run(c.x, read), "delivered");
+          assert.deepStrictEqual(next.lastRead().draft, { revision: 3, text: "new" });
+          assert.deepStrictEqual(
+            next.lastRead().stash.map((e) => [e.entryId, e.text]),
+            [
+              ["second", draft.text],
+              ["first", draft.text],
+            ],
+          );
+          assert.strictEqual(yield* next.run(c.x, { ...read, threadId: "two" }), "delivered");
+          assert.strictEqual(next.lastRead().stash.length, 1);
+          assert.strictEqual(c.counts.effects, 4);
+        }),
+      ),
+  );
+
+  it.live("checks account and opening before access and delivery, even after a commit", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        for (const phase of [2, 4])
+          for (const request of [read, stash])
+            for (const change of ["logout", "account", "replace", "expiry"]) {
+              const c = yield* fixture;
+              const finish = yield* hold(c, c.run(c.x, request), phase);
+              if (change === "expiry") c.f.state.now += 240_001;
+              if (change === "logout") c.host.dispose();
+              if (change === "replace") retireNativeChatExchange(c.x.receipt);
+              const changed = {
+                ...verified,
+                account: Option.some({ ...Option.getOrThrow(verified.account), subject: "other" }),
+              };
+              const committed = phase === 4 && request.kind === "stash";
+              assert.strictEqual(
+                yield* finish(change === "account" ? changed : verified),
+                committed ? "uncertain" : "skipped",
+              );
+              assert.deepStrictEqual(c.counts, {
+                reads: phase === 4 ? 1 : 0,
+                hits: 0,
+                effects: committed ? 1 : 0,
+              });
+              assert.strictEqual(c.results.length, 0);
+            }
+      }),
+    ),
+  );
+
+  it.live("does not deliver a superseded read or let late writes roll back newer edits", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const c = yield* fixture;
+        const early = yield* hold(c, c.run(c.x, draft), 2);
+        const ack = yield* hold(c, c.run(c.x, { ...draft, revision: 2, text: "second" }), 4);
+        const pending = yield* hold(c, c.run(c.x, read), 4);
+        assert.strictEqual(yield* c.run(c.x, { ...draft, revision: 3 }), "delivered");
+        assert.strictEqual(yield* early(), "failed");
+        assert.strictEqual(yield* pending(), "skipped");
+        assert.strictEqual(yield* ack(), "uncertain");
+        assert.deepStrictEqual(
+          c.results.map((r) => (r.kind === "draft" ? r.revision : 0)),
+          [3],
+        );
+        assert.strictEqual(yield* c.run(c.x, read), "delivered");
+        assert.strictEqual(c.lastRead().draft?.revision, 3);
+        assert.strictEqual(c.counts.effects, 2);
+      }),
+    ),
+  );
+
+  it.live("preserves the pending confirmation for a newer draft when the older stash arrives", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const c = yield* fixture;
+        const newer = { ...draft, revision: 2, text: "second" };
+        const ack = yield* hold(c, c.run(c.x, newer), 4);
+        assert.strictEqual(yield* c.run(c.x, stash), "delivered");
+        assert.strictEqual(yield* ack(), "delivered");
+        assert.strictEqual(yield* c.run(c.x, read), "delivered");
+        assert.strictEqual(c.lastRead().draft?.revision, 2);
+        assert.strictEqual(c.lastRead().stash[0]?.revision, 1);
+        assert.strictEqual(c.counts.effects, 2);
+      }),
+    ),
+  );
+  it.live("moves only a matching version, once, and recovers a lost reply on another opening", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const c = yield* fixture;
+        for (const request of [
+          { ...draft, revision: 0 },
+          { ...stash, entryId: "" },
+          { ...read, threadId: " " },
+        ]) {
+          assert.strictEqual(yield* c.run(c.x, request), "failed");
+        }
+        assert.strictEqual(c.counts.reads, 0);
+        assert.strictEqual(yield* c.run(c.x, draft), "delivered");
+        assert.strictEqual(yield* c.run(c.x, { ...stash, text: draft.text.trim() }), "failed");
+        const ack = yield* hold(c, c.run(c.x, stash), 4);
+        c.host.dispose();
+        assert.strictEqual(yield* ack(), "uncertain");
+        assert.strictEqual(c.results.length, 1);
+        const next = yield* c.open;
+        assert.strictEqual(yield* next.run(c.x, stash), "delivered");
+        assert.strictEqual(yield* next.run(c.x, read), "delivered");
+        assert.isNull(next.lastRead().draft);
+        assert.strictEqual(next.lastRead().stash.length, 1);
+        assert.strictEqual(next.lastRead().stash[0]?.text, draft.text);
+        assert.strictEqual(c.counts.effects, 2);
+      }),
+    ),
+  );
 });

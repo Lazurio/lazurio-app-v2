@@ -4,6 +4,12 @@ import type * as Scope from "effect/Scope";
 import type * as Electron from "electron";
 import type { ChatAccountSnapshot } from "./AuthClient.ts";
 import { hardenSession, registerIsolatedLocalView } from "./Hardening.ts";
+import {
+  applyChatText,
+  type ChatTextRequest,
+  type ChatTextStore,
+  type ChatTextResult,
+} from "./NativeChatText.ts";
 import { LOCAL_ENTRY } from "./LocalScheme.ts";
 import {
   runBoundChatOperation,
@@ -18,6 +24,7 @@ interface Options {
   readonly currentAccount: Effect.Effect<ChatAccountSnapshot>;
   // One complete live selection per owner. Omitted on document-only openings.
   readonly readBindings?: NativeChatSnapshot;
+  readonly textStore?: ChatTextStore;
   readonly electron: Pick<typeof Electron, "session" | "WebContentsView">;
   // Register the local bundle protocol only. This opening owns the request guard.
   readonly prepare: (session: Electron.Session) => Effect.Effect<void, Error, Scope.Scope>;
@@ -194,7 +201,46 @@ export const makeChatOpening = (options: Options) => {
           apply,
         );
       };
-      return Option.some({ view, authorizeSender, runOperation });
+      // Capture the document, pair and flat text values at invocation, even
+      // when the caller schedules this one-shot effect later.
+      const runText = (
+        event: ChatIpcEvent,
+        target: NativeChatTarget,
+        input: ChatTextRequest,
+        deliver: (result: ChatTextResult) => undefined,
+      ): Effect.Effect<"skipped" | "uncertain" | "failed" | "delivered"> => {
+        const store = options.textStore;
+        if (!store || !matches(event)) return Effect.succeed("skipped" as const);
+        const source = { sender: event.sender, senderFrame: event.senderFrame };
+        const original = { receipt: target.receipt, binding: target.binding };
+        const request = Object.freeze({ ...input });
+        let outcome: ReturnType<typeof applyChatText> | undefined;
+        const access = runOperation(source, original, Effect.void, () => {
+          outcome = applyChatText(store, owner.issuer, original, request);
+        });
+        return Effect.gen(function* () {
+          if ((yield* access) !== "applied" || !outcome) return "skipped" as const;
+          const pending = outcome;
+          outcome = undefined;
+          if (typeof pending === "string") return pending;
+          // A commit can outlive its reply. Check both the original opening
+          // and the exact snapshot again at the point of synchronous delivery.
+          let result: "delivered" | "skipped" | "uncertain" | "failed" =
+            request.kind === "read" ? "skipped" : "uncertain";
+          yield* runOperation(source, original, Effect.void, () => {
+            try {
+              const part = request.kind === "draft" ? "draft" : "thread";
+              if (!store.current(pending.owner, pending.snapshot, part)) return;
+              deliver(pending.result);
+              result = "delivered";
+            } catch {
+              result = request.kind === "read" ? "failed" : "uncertain";
+            }
+          });
+          return result;
+        });
+      };
+      return Option.some({ view, authorizeSender, runOperation, runText });
     });
     return yield* start.pipe(
       Effect.onExit((exit) =>

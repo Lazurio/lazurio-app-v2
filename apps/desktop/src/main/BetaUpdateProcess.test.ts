@@ -1,0 +1,278 @@
+// Electron event ordering and listener counts are part of the test.
+import * as NodeEvents from "node:events";
+
+import { assert, describe, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
+import * as Scope from "effect/Scope";
+import * as TestClock from "effect/testing/TestClock";
+import { vi } from "vite-plus/test";
+
+vi.mock("electron", () => ({}));
+
+const source = {
+  provider: "generic",
+  channel: "nightly",
+  url: "https://updates.example.test/mac/",
+} as const;
+const running = "1.0.0-nightly.20261215.1";
+type Hook = (
+  request: { id: number; method: string; url: string; statusCode: number },
+  done: (response: { cancel: boolean }) => void,
+) => void;
+
+class Mac extends NodeEvents.EventEmitter {
+  checks = 0;
+  stops = 0;
+  handoffs = 0;
+  quits = 0;
+  autoDownload = true;
+  autoInstallOnAppQuit = true;
+  disableDifferentialDownload = false;
+  before: Hook | null = null;
+  headers: Hook | null = null;
+  readonly netSession = {
+    webRequest: {
+      onBeforeRequest: (fn: Hook | null) => {
+        this.before = fn;
+      },
+      onHeadersReceived: (fn: Hook | null) => {
+        this.headers = fn;
+      },
+    },
+  };
+
+  get version() {
+    return running.slice(0, -1) + (this.checks + 1);
+  }
+  get name() {
+    return `Lazurio-App-Beta-${this.version}-arm64-mac.zip`;
+  }
+  request(id: number, path: string) {
+    const details = { id, method: "GET", url: source.url + path, statusCode: 200 };
+    const accept = ({ cancel }: { cancel: boolean }) => assert.isFalse(cancel);
+    this.before?.(details, accept);
+    this.headers?.(details, accept);
+  }
+  checkForUpdates() {
+    this.checks++;
+    this.request(1, "nightly-mac.yml");
+    const files = ["arm64", "x64"].map((arch) => ({
+      url: this.name.replace("arm64", arch),
+      size: 12,
+      sha512: btoa(arch.charAt(0).repeat(64)),
+    }));
+    return Promise.resolve({
+      isUpdateAvailable: true,
+      updateInfo: { version: this.version, files, releaseDate: "2026-12-15T12:00:00.000Z" },
+    });
+  }
+  downloadUpdate() {
+    this.request(2, this.name);
+    this.emit("update-downloaded", { version: this.version });
+    return Promise.resolve(["/fixture/" + this.name]);
+  }
+  quitAndInstall() {
+    this.quits++;
+  }
+}
+
+const fixture = Effect.gen(function* () {
+  const mac = new Mac();
+  vi.resetModules();
+  vi.doMock("electron-updater", () => ({
+    autoUpdater: mac,
+    MacUpdater: Mac,
+    BaseUpdater: Error,
+  }));
+  const { MACOS_BETA_IDENTITY } = yield* Effect.promise(() => import("./AppIdentity.ts"));
+  const { make } = yield* Effect.promise(() => import("./BetaUpdateProcess.ts"));
+  const scope = yield* Scope.fork(yield* Effect.scope);
+  const started = Promise.withResolvers<void>();
+  const native = Object.assign(new NodeEvents.EventEmitter(), {
+    checkForUpdates: () => {
+      mac.handoffs++;
+      started.resolve();
+    },
+  });
+  const wait = yield* Scope.fork(yield* Effect.scope);
+  const limit = yield* Effect.abortSignal.pipe(Scope.provide(wait));
+  const options = {
+    appVersion: running,
+    packaged: true,
+    unsupported: Option.none(),
+    channelLocked: true,
+    settingsPath: "unused",
+    stopHelpers: Effect.sync(() => {
+      mac.stops++;
+    }),
+    restartHelpers: Effect.void,
+  };
+  let changed: (() => void) | undefined;
+  const input = {
+    identity: MACOS_BETA_IDENTITY,
+    host: { source, running, arch: "arm64" as const },
+    config: { ...source, updaterCacheDirName: MACOS_BETA_IDENTITY.updaterCacheDirName },
+    native,
+    replyLimit: () => limit,
+    connection: {
+      onChange: (listener: () => void) => {
+        changed = listener;
+      },
+      offChange: (listener: () => void) => {
+        if (changed === listener) changed = undefined;
+      },
+    },
+  };
+  const open = make(options, input).pipe(
+    Scope.provide(scope),
+    Effect.provideService(FileSystem.FileSystem, FileSystem.makeNoop({})),
+  );
+  return {
+    mac,
+    native,
+    scope,
+    open,
+    expire: Scope.close(wait, Exit.void),
+    started,
+    input,
+    watching: () => changed !== undefined,
+    change: () => changed?.(),
+  };
+});
+
+describe("Mac Beta process", () => {
+  it.effect("spends the process attempt before another check can stop helpers again", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const updates = yield* f.open;
+      yield* updates.check;
+      assert.strictEqual(updates.current().state.phase, "ready");
+      assert.isFalse(yield* updates.installQuietly(Effect.succeed(true)));
+      const attempt = yield* Effect.forkChild(updates.install);
+      yield* Effect.promise(() => f.started.promise);
+      yield* f.expire;
+      assert.isFalse(yield* Fiber.join(attempt));
+      f.native.emit("update-downloaded");
+      f.change();
+      yield* updates.check;
+      yield* TestClock.adjust("15 seconds");
+      assert.isFalse(yield* updates.install);
+      assert.isFalse(yield* updates.installOnQuit);
+      assert.strictEqual(f.mac.stops, 1);
+      assert.strictEqual(f.mac.checks, 1);
+      assert.strictEqual(f.mac.handoffs, 1);
+      assert.strictEqual(f.mac.quits, 0);
+      assert.notStrictEqual(updates.current().state.phase, "ready");
+      yield* Effect.flip(f.open);
+    }),
+  );
+
+  it.effect("keeps the reply wait live until the process scope ends", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const updates = yield* f.open;
+      yield* updates.check;
+      const attempt = yield* Effect.forkChild(updates.installOnQuit);
+      yield* Effect.promise(() => f.started.promise);
+      assert.strictEqual(f.native.listenerCount("update-downloaded"), 2);
+      yield* Scope.close(f.scope, Exit.void);
+      assert.isFalse(yield* Fiber.join(attempt));
+      f.native.emit("update-downloaded");
+      assert.strictEqual(f.mac.quits, 0);
+      assert.strictEqual(f.native.listenerCount("update-downloaded"), 0);
+      assert.strictEqual(f.mac.listenerCount("error"), 0);
+      assert.isFalse(f.watching());
+      assert.isNull(f.mac.headers);
+      assert.isNull(f.mac.before);
+      assert.isFalse(f.mac.disableDifferentialDownload);
+    }),
+  );
+
+  it.effect("rolls back a partially registered session even if the caller stays alive", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const register = f.mac.netSession.webRequest.onHeadersReceived;
+      f.mac.netSession.webRequest.onHeadersReceived = (fn) => {
+        register(fn);
+        if (fn) throw new Error("headers");
+      };
+      yield* Effect.flip(f.open);
+      assert.isFalse(f.watching());
+      assert.isNull(f.mac.headers);
+      assert.isNull(f.mac.before);
+      assert.isFalse(f.mac.disableDifferentialDownload);
+      assert.isTrue(f.mac.autoDownload);
+      yield* Effect.flip(f.open);
+    }),
+  );
+
+  it.effect("removes a watch that throws after registering", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const watch = f.input.connection.onChange;
+      f.input.connection.onChange = (listener) => {
+        watch(listener);
+        throw new Error("watch");
+      };
+      yield* Effect.flip(f.open);
+      assert.isFalse(f.watching());
+      assert.isNull(f.mac.before);
+      assert.isNull(f.mac.headers);
+      assert.strictEqual(f.mac.listenerCount("error"), 0);
+    }),
+  );
+
+  it.effect("keeps cleanup independent and refuses a captured quit after release", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const updates = yield* f.open;
+      yield* updates.check;
+      const quit = updates.installOnQuit;
+      const remove = f.mac.netSession.webRequest.onHeadersReceived;
+      let first = true;
+      f.mac.netSession.webRequest.onHeadersReceived = (fn) => {
+        if (first) {
+          first = false;
+          throw new Error("headers");
+        }
+        remove(fn);
+      };
+      const unwatch = f.input.connection.offChange;
+      f.input.connection.offChange = (listener) => {
+        unwatch(listener);
+        throw new Error("unwatch");
+      };
+      yield* Scope.close(f.scope, Exit.void);
+      assert.isFalse(yield* quit);
+      assert.isFalse(f.watching());
+      assert.isNull(f.mac.before);
+      assert.isNull(f.mac.headers);
+      assert.strictEqual(f.mac.listenerCount("error"), 0);
+      assert.strictEqual(f.mac.stops, 0);
+      assert.strictEqual(f.mac.handoffs, 0);
+      assert.isFalse(f.mac.disableDifferentialDownload);
+    }),
+  );
+
+  it.effect("cannot prepare a second stop when creating the reply limit fails", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      f.input.replyLimit = () => {
+        throw new Error("limit");
+      };
+      const updates = yield* f.open;
+      yield* updates.check;
+      assert.isFalse(yield* updates.installOnQuit);
+      yield* updates.check;
+      assert.isFalse(yield* updates.install);
+      assert.strictEqual(f.mac.stops, 1);
+      assert.strictEqual(f.mac.handoffs, 0);
+      assert.strictEqual(f.mac.checks, 1);
+      assert.strictEqual(f.native.listenerCount("error"), 0);
+    }),
+  );
+});

@@ -26,6 +26,7 @@ export interface Preparation {
 interface Attempt {
   readonly signal: AbortSignal;
   invalid: boolean;
+  onSettled?: () => void;
   archive?: string;
   request?: Request;
   accepted: boolean;
@@ -59,6 +60,7 @@ export const makeBetaUpdateSession = (
   config: unknown,
 ) => {
   let active: Attempt | undefined;
+  let retired = false;
   let prepared: Preparation | "using" | undefined;
 
   // A hint for the next check: a displayed version may outlive its preparation.
@@ -88,6 +90,17 @@ export const makeBetaUpdateSession = (
   const current = (attempt: Attempt) => !attempt.invalid && !attempt.signal.aborted;
   const connectionChanged = () => {
     if (active) active.invalid = true;
+  };
+  // A route change preserves an accepted preparation. Ending this owner must not.
+  // Keep the request guards until the underlying library promise settles, even if
+  // its caller was interrupted. Closing the scope never waits for the network.
+  const retire = (detach?: () => void) => {
+    retired = true;
+    prepared = undefined;
+    connectionChanged();
+    if (!detach) return;
+    if (active) active.onSettled = detach;
+    else detach();
   };
   const deny = () => {
     connectionChanged();
@@ -129,6 +142,7 @@ export const makeBetaUpdateSession = (
       try: async (signal) => {
         // checkForUpdates and downloadUpdate reuse outstanding promises. Keep this slot
         // through their settlement even when the caller has stopped waiting.
+        if (retired) throw new BetaUpdateCheckError({ reason: "refused" });
         if (active || prepared === "using") throw new BetaUpdateCheckError({ reason: "busy" });
         const attempt: Attempt = { signal, invalid: false, accepted: false };
         active = attempt;
@@ -186,6 +200,7 @@ export const makeBetaUpdateSession = (
           return Option.some(prepared);
         } finally {
           active = undefined;
+          attempt.onSettled?.();
         }
       },
       catch: (e) => (isCheckError(e) ? e : new BetaUpdateCheckError({ reason: "failed" })),
@@ -195,6 +210,7 @@ export const makeBetaUpdateSession = (
     beforeRequest,
     headersReceived,
     connectionChanged,
+    retire,
     check,
     current: currentPreparation,
     isPrepared,

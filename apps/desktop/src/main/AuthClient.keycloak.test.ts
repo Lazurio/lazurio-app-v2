@@ -9,16 +9,21 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as Queue from "effect/Queue";
+import * as Redacted from "effect/Redacted";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import {
   AuthClient,
+  type AuthClientShape,
   CLIENT_ID,
   DEVICE_ENTRY_SCOPE,
   HandOverError,
   layer,
+  NATIVE_CHAT_PAIRING_SCOPE,
   NETWORK_DIRECTORY_SCOPE,
+  NetworkDirectoryError,
 } from "./AuthClient.ts";
 import type { Keystore } from "./NodeKeys.ts";
 
@@ -41,6 +46,7 @@ class KeycloakError extends Schema.TaggedError<KeycloakError>()("KeycloakError",
 }) {}
 
 const isHandOverError = Schema.is(HandOverError);
+const isNetworkDirectoryError = Schema.is(NetworkDirectoryError);
 
 const run = (args: ReadonlyArray<string>) =>
   Effect.gen(function* () {
@@ -201,6 +207,239 @@ const keystore: Keystore = {
   open: (sealed) => new TextDecoder().decode(sealed).slice("sealed:".length),
 };
 
+const environmentDirectory = "lazurio-environment-directory";
+const savedSession = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      scope: Schema.String,
+      sessionId: Schema.String,
+      sub: Schema.String,
+      refreshToken: Schema.String,
+    }),
+  ),
+);
+const exact = (actual: unknown, expected: ReadonlyArray<string>) =>
+  Array.isArray(actual) &&
+  actual.length === expected.length &&
+  expected.every((value) => actual.includes(value));
+
+// Keep all bearer, refresh and identity comparisons boolean, including on failure.
+const checkScopes = (
+  body: string,
+  scopes: ReadonlyArray<string>,
+  audiences: ReadonlyArray<string>,
+) => {
+  const tokens = tokensOf(body);
+  const claims = claimsOf(tokens.access_token);
+  const aud = claims.aud === undefined ? [] : Array.isArray(claims.aud) ? claims.aud : [claims.aud];
+  assert.isTrue(exact(aud, audiences), "unexpected access token audiences");
+  assert.isTrue(claims.azp === CLIENT_ID, "wrong authorized party");
+  assert.isTrue(
+    typeof claims.scope === "string" && exact(claims.scope.split(" "), scopes),
+    "wrong access scope",
+  );
+  assert.isTrue(exact(tokens.scope.split(" "), scopes), "wrong granted scope");
+  assert.isTrue(claimsOf(tokens.refresh_token).typ === "Refresh", "expected an online session");
+  return { tokens, claims };
+};
+
+const exerciseRestart = (withDirectory: boolean) => {
+  const exchanges: Array<Exchange> = [];
+  return Effect.gen(function* () {
+    const issuer = yield* keycloak;
+    const fs = yield* FileSystem.FileSystem;
+    const directory = yield* fs.makeTempDirectoryScoped();
+    const sessionPath = (yield* Path.Path).join(directory, "session.sealed");
+    const opened = yield* Queue.unbounded<string>();
+    const audiences = [DEVICE_ENTRY_SCOPE, NETWORK_DIRECTORY_SCOPE, NATIVE_CHAT_PAIRING_SCOPE];
+    if (withDirectory) audiences.push(environmentDirectory);
+    const scopes = ["openid", ...audiences];
+    // Refuse unexpected calls before sending, even if the client handles the failure.
+    const allowed = new Set([
+      issuer + "/.well-known/openid-configuration",
+      issuer + "/protocol/openid-connect/token",
+      issuer + "/protocol/openid-connect/revoke",
+      issuer + "/lazurio-agent-entry/device-hand-over",
+      issuer + "/lazurio-network-directory/networks",
+    ]);
+    const record = recordingFetch(exchanges);
+    let refused = false;
+    const localFetch: typeof globalThis.fetch = async (input, init) => {
+      if (!allowed.has(input instanceof Request ? input.url : String(input))) {
+        refused = true;
+        throw new Error("unexpected Auth request");
+      }
+      return record(input, { ...init, redirect: "error" });
+    };
+    // Build a fresh layer on every call. No client state is passed to the next instance.
+    const client = () =>
+      Effect.service(AuthClient).pipe(
+        Effect.provide(
+          layer({
+            issuer,
+            keystore,
+            sessionPath,
+            allowWithoutKeystore: false,
+            locale: "en",
+            nativeChatEnabled: true,
+            ...(withDirectory ? { scopes: audiences } : {}),
+            openBrowser: (address) => Queue.offer(opened, address).pipe(Effect.asVoid),
+          }).pipe(Layer.provide(FetchHttpClient.layer)),
+        ),
+        Effect.provideService(FetchHttpClient.Fetch, localFetch),
+      );
+    const first = yield* client();
+    const signingIn = yield* Effect.forkChild(first.signIn);
+    const address = yield* Queue.take(opened);
+    const params = new URL(address).searchParams;
+    assert.isTrue(params.get("code_challenge_method") === "S256");
+    assert.strictEqual(params.getAll("scope").length, 1);
+    assert.isTrue(exact(params.get("scope")?.split(" "), scopes), "wrong sign-in scopes");
+    const status = yield* Effect.promise(() => signInAtKeycloak(address));
+    yield* Fiber.join(signingIn);
+    assert.strictEqual(status, 200);
+    assert.strictEqual(yield* first.state, "signedIn");
+    const tokenCalls = () =>
+      exchanges.filter((call) => call.url === issuer + "/protocol/openid-connect/token");
+    assert.strictEqual(tokenCalls().length, 1);
+    const login = tokenCalls()[0];
+    assert.strictEqual(login?.status, 200);
+    const { claims, tokens } = checkScopes(login?.body ?? "", scopes, audiences);
+    const subject = claims.sub;
+    assert.isTrue(claims.iss === issuer && typeof subject === "string" && subject.length > 0);
+    const sessionId = Option.getOrThrow(yield* first.sessionId);
+    assert.isTrue(sessionId.length > 0);
+    let latest = tokens.refresh_token;
+    let count = 1;
+
+    // Read only what the client persisted, never patch or re-seal it. The optional
+    // Environment directory has no client operation here, even when granted.
+    const checkSaved = Effect.gen(function* () {
+      const record = Option.getOrThrow(
+        savedSession(keystore.open(yield* fs.readFile(sessionPath))),
+      );
+      assert.isTrue(exact(record.scope.split(" "), scopes), "lost original scope selection");
+      assert.isTrue(
+        record.sessionId === sessionId && record.sub === subject,
+        "changed saved identity",
+      );
+      assert.isTrue(record.refreshToken === latest, "stale saved refresh token");
+    });
+    const checkRefresh = (scope: string) => {
+      const calls = tokenCalls();
+      assert.strictEqual(calls.length, ++count);
+      const call = calls.at(-1);
+      assert.strictEqual(call?.status, 200);
+      const form = new URLSearchParams(call?.requestBody);
+      assert.isTrue(
+        form.get("grant_type") === "refresh_token" && form.get("client_id") === CLIENT_ID,
+      );
+      assert.isTrue(exact(form.getAll("scope"), [scope]), "wrong refresh scope");
+      assert.isTrue(form.get("refresh_token") === latest, "wrong refresh sequence");
+      const next = checkScopes(call?.body ?? "", [scope], scope === "openid" ? [] : [scope]);
+      assert.isTrue(
+        next.claims.iss === issuer && next.claims.sub === subject,
+        "changed token owner",
+      );
+      latest = next.tokens.refresh_token;
+      return next.tokens.access_token;
+    };
+    const checkVerified = Effect.fn("checkVerified")(function* (auth: AuthClientShape) {
+      const snapshot = yield* auth.chatAccount;
+      assert.strictEqual(snapshot.status, "verified");
+      for (const owner of [snapshot.account, yield* auth.account]) {
+        assert.isTrue(
+          Option.isSome(owner) && owner.value.issuer === issuer && owner.value.subject === subject,
+        );
+      }
+      assert.isTrue(Option.getOrUndefined(snapshot.sessionId) === sessionId);
+      assert.isTrue(Option.getOrUndefined(yield* auth.sessionId) === sessionId);
+    });
+    const checkNarrowing = Effect.fn("checkNarrowing")(function* (auth: AuthClientShape) {
+      const handOver = yield* Effect.result(auth.handOver(ENVIRONMENT_ORIGIN));
+      const device = checkRefresh(DEVICE_ENTRY_SCOPE);
+      assert.isTrue(
+        Result.isFailure(handOver) &&
+          isHandOverError(handOver.failure) &&
+          handOver.failure.status === 404 &&
+          handOver.failure.reason === "unknown-environment",
+      );
+      const entry = exchanges.at(-1);
+      assert.isTrue(
+        entry?.url === issuer + "/lazurio-agent-entry/device-hand-over" &&
+          entry.status === 404 &&
+          entry.authorization === "Bearer " + device,
+      );
+      yield* checkSaved;
+      const networks = yield* Effect.result(auth.networks);
+      const network = checkRefresh(NETWORK_DIRECTORY_SCOPE);
+      assert.isTrue(
+        Result.isFailure(networks) &&
+          isNetworkDirectoryError(networks.failure) &&
+          networks.failure.status === 404 &&
+          networks.failure.reason === "unexpected",
+      );
+      const read = exchanges.at(-1);
+      assert.isTrue(
+        read?.url === issuer + "/lazurio-network-directory/networks" &&
+          read.status === 404 &&
+          read.authorization === "Bearer " + network,
+      );
+      yield* checkSaved;
+      const pairing = yield* auth.nativeChatPairingToken;
+      assert.isTrue(
+        Redacted.value(pairing) === checkRefresh(NATIVE_CHAT_PAIRING_SCOPE),
+        "wrong pairing token",
+      );
+      yield* checkSaved;
+      yield* checkVerified(auth);
+    });
+
+    yield* checkVerified(first);
+    yield* checkSaved;
+    yield* checkNarrowing(first);
+    // Cold client in the same process, with the test keystore above.
+    const restored = yield* client();
+    assert.strictEqual(yield* restored.state, "signedIn");
+    const cold = yield* restored.chatAccount;
+    assert.strictEqual(cold.status, "unverified");
+    assert.isTrue(
+      Option.isNone(cold.account) && Option.isNone(yield* restored.account),
+      "owner exposed before verification",
+    );
+    assert.isTrue(Option.getOrUndefined(cold.sessionId) === sessionId);
+    assert.isTrue(Option.getOrUndefined(yield* restored.sessionId) === sessionId);
+    assert.strictEqual(tokenCalls().length, count);
+    const verified = yield* restored.verifyAccount;
+    checkRefresh("openid");
+    assert.isTrue(
+      Option.isSome(verified) &&
+        verified.value.issuer === issuer &&
+        verified.value.subject === subject,
+    );
+    yield* checkVerified(restored);
+    yield* checkSaved;
+    yield* checkNarrowing(restored);
+    yield* restored.signOut;
+    assert.strictEqual(yield* restored.state, "signedOut");
+    assert.strictEqual((yield* restored.chatAccount).status, "signed-out");
+    assert.isTrue(
+      Option.isNone(yield* restored.account) && Option.isNone(yield* restored.sessionId),
+    );
+    assert.isFalse(yield* fs.exists(sessionPath));
+    const revoke = exchanges.at(-1);
+    assert.isTrue(
+      revoke?.url === issuer + "/protocol/openid-connect/revoke" && revoke.status === 200,
+    );
+    assert.isTrue(
+      new URLSearchParams(revoke?.requestBody).get("token") === latest,
+      "wrong session revoked",
+    );
+    assert.strictEqual(tokenCalls().length, 8);
+    assert.isFalse(refused, "unexpected Auth request");
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
+};
+
 describe.runIf(ENABLED)("AuthClient against Keycloak", () => {
   it.live("signs in with both scopes, refreshes for device entry and signs out", () => {
     const exchanges: Array<Exchange> = [];
@@ -289,4 +528,11 @@ describe.runIf(ENABLED)("AuthClient against Keycloak", () => {
       Effect.provide(NodeServices.layer),
     );
   });
+
+  it.live("restores the native Chat session with three optional scopes", () =>
+    exerciseRestart(false),
+  );
+  it.live("preserves the fourth explicit Environment directory scope without reading it", () =>
+    exerciseRestart(true),
+  );
 });

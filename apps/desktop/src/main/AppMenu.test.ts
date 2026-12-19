@@ -38,7 +38,7 @@ describe("AppMenu.menuTemplate", () => {
     for (const item of view) item.click?.();
     for (const item of menu[2]?.submenu ?? []) item.click?.();
     assert.deepStrictEqual(labels(menu[2]?.submenu ?? []), [
-      "O aplikaci Lazurio App",
+      "O aplikaci Lazurio",
       "Zkontrolovat aktualizace…",
     ]);
     assert.deepStrictEqual(calls, [
@@ -99,7 +99,7 @@ describe("AppMenu.menuTemplate", () => {
       readyVersion: null,
     });
     assert.deepStrictEqual(labels(mac[0]?.submenu ?? []).slice(0, 2), [
-      "About Lazurio App",
+      "About Lazurio",
       "Check for updates…",
     ]);
     const ready = menuTemplate({
@@ -109,7 +109,7 @@ describe("AppMenu.menuTemplate", () => {
       readyVersion: "0.1.12",
     });
     assert.deepStrictEqual(labels(ready[2]?.submenu ?? []), [
-      "O aplikaci Lazurio App",
+      "O aplikaci Lazurio",
       "Restartovat a aktualizovat na 0.1.12",
     ]);
   });

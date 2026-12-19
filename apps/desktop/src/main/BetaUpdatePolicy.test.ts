@@ -22,11 +22,11 @@ const response = { url: `${source.url}latest-mac.yml`, redirected: false };
 const version = "1.0.10";
 const nightly = "1.0.10-nightly.20261214.10";
 const previous = "1.0.10-nightly.20261214.9";
-const zip = (v: string, arch = "arm64") => `Lazurio-App-Beta-${v}-${arch}-mac.zip`;
+const zip = (v: string, arch = "arm64") => `Lazurio-Beta-${v}-${arch}-mac.zip`;
 const sha512 = btoa("a".repeat(64));
 const file = { url: zip(version), sha512, size: 4321 };
 const intel = { url: zip(version, "x64"), sha512: btoa("b".repeat(64)), size: 5678 };
-const dmg = { ...file, url: `Lazurio-App-Beta-${version}-arm64.dmg` };
+const dmg = { ...file, url: `Lazurio-Beta-${version}-arm64.dmg` };
 const info = { version, files: [file, intel], releaseDate: "2026-12-14T12:00:00.000Z" };
 const resolve = (entry: typeof file) => ({ url: new URL(entry.url, source.url), info: entry });
 const selected = resolve(file);
@@ -39,7 +39,7 @@ files:
   - url: ${name}
     sha512: ${entry.sha512}
     size: ${entry.size}
-  - url: Lazurio-App-Beta-${v}-${arch}.dmg
+  - url: Lazurio-Beta-${v}-${arch}.dmg
     sha512: ${btoa("d".repeat(64))}
     size: 5000
 path: ${name}

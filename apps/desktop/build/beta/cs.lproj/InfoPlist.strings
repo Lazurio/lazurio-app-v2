@@ -1,3 +1,3 @@
-/* Lazurio App (Beta) on a Mac set to Czech: sentences macOS shows when asking for permissions. */
-"NSMicrophoneUsageDescription" = "Lazurio App (Beta) používá mikrofon jen při diktování v Chatu.";
-"NSAppleEventsUsageDescription" = "Lazurio App (Beta) ovládá jiné aplikace za agenta, dokud to v Agent Desktopu povolíte.";
+/* Lazurio (Beta) on a Mac set to Czech: sentences macOS shows when asking for permissions. */
+"NSMicrophoneUsageDescription" = "Lazurio (Beta) používá mikrofon jen při diktování v Chatu.";
+"NSAppleEventsUsageDescription" = "Lazurio (Beta) ovládá jiné aplikace za agenta, dokud to v Agent Desktopu povolíte.";

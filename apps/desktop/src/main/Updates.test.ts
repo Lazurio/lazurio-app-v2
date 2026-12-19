@@ -1972,7 +1972,7 @@ describe("Updates with an injected Beta session", () => {
           session.headersReceived({ ...request, statusCode: 200 });
           const version = feed.version;
           const files = ["arm64", "x64"].map((arch) => ({
-            url: `Lazurio-App-Beta-${version}-${arch}-mac.zip`,
+            url: `Lazurio-Beta-${version}-${arch}-mac.zip`,
             size: 12,
             sha512: btoa(feed.marker.repeat(64)),
           }));
@@ -1992,7 +1992,7 @@ describe("Updates with an injected Beta session", () => {
           feed.downloads++;
           if (holdZip && feed.version === b) await holdZip();
           if (feed.failZip) throw new Error("download failed");
-          return [`/fixture/Lazurio-App-Beta-${feed.version}-arm64-mac.zip`];
+          return [`/fixture/Lazurio-Beta-${feed.version}-arm64-mac.zip`];
         },
       },
       MACOS_BETA_IDENTITY,

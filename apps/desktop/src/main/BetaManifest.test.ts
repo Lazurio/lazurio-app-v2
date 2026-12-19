@@ -18,7 +18,7 @@ const merge = (a: UpdateManifest, b: UpdateManifest) =>
 
 // Measure in-memory files independently of the manifest under test.
 const measure = async (arch: "arm64" | "x64", suffix: string, content: string) => {
-  const file = new File([content], `Lazurio-App-Beta-${version}-${arch}${suffix}`);
+  const file = new File([content], `Lazurio-Beta-${version}-${arch}${suffix}`);
   const hash = await crypto.subtle.digest("SHA-512", await file.arrayBuffer());
   return {
     appId: MACOS_BETA_IDENTITY.appId,

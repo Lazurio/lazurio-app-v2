@@ -195,7 +195,7 @@ describe("AppIdentity", () => {
       variant: "standard",
       appId: "io.lazurio.app",
       productName: "Lazurio App",
-      displayName: "Lazurio App",
+      displayName: "Lazurio",
       dataFolder: "Lazurio App",
       packageName: "lazurio-app",
       updaterCacheDirName: "lazurio-app-updater",
@@ -207,7 +207,7 @@ describe("AppIdentity", () => {
       variant: "macos-beta",
       appId: "io.lazurio.app.beta",
       productName: "Lazurio App Beta",
-      displayName: "Lazurio App (Beta)",
+      displayName: "Lazurio (Beta)",
       dataFolder: "Lazurio App Beta",
       packageName: "lazurio-app-beta",
       updaterCacheDirName: "lazurio-app-beta-updater",
@@ -700,11 +700,8 @@ describe("AppIdentity", () => {
           beta.mac?.extendInfo?.["CFBundleDisplayName"],
           MACOS_BETA_IDENTITY.displayName,
         );
-        assert.strictEqual(
-          beta.mac?.artifactName,
-          "Lazurio-App-Beta-${version}-${arch}-mac.${ext}",
-        );
-        assert.strictEqual(beta.dmg?.artifactName, "Lazurio-App-Beta-${version}-${arch}.${ext}");
+        assert.strictEqual(beta.mac?.artifactName, "Lazurio-Beta-${version}-${arch}-mac.${ext}");
+        assert.strictEqual(beta.dmg?.artifactName, "Lazurio-Beta-${version}-${arch}.${ext}");
 
         // Only Beta's Czech InfoPlist.strings is packaged — Alpha's build/cs.lproj is not inherited.
         const matchers = builder.getFileMatchers(beta, "extraResources", "/virtual-resources", {
@@ -726,8 +723,8 @@ describe("AppIdentity", () => {
         const czechStrings = yield* fs.readFileString(
           path.join(root, "build", "beta", "cs.lproj", "InfoPlist.strings"),
         );
-        assert.include(czechStrings, '"NSMicrophoneUsageDescription" = "Lazurio App (Beta)');
-        assert.include(czechStrings, '"NSAppleEventsUsageDescription" = "Lazurio App (Beta)');
+        assert.include(czechStrings, '"NSMicrophoneUsageDescription" = "Lazurio (Beta)');
+        assert.include(czechStrings, '"NSAppleEventsUsageDescription" = "Lazurio (Beta)');
 
         // main.ts resolves identity synchronously at top level before NodeRuntime.runMain, lock, and ready.
         const mainSource = yield* fs.readFileString(path.join(root, "src", "main", "main.ts"));

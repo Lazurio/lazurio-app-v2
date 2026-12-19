@@ -152,7 +152,7 @@ export const acceptsBetaUpdate = (
     return false;
   }
 
-  const prefix = `Lazurio-App-Beta-${version}-`;
+  const prefix = `Lazurio-Beta-${version}-`;
   const expected = new Set([`${prefix}arm64-mac.zip`, `${prefix}x64-mac.zip`]);
   if (files.length === 4) {
     expected.add(`${prefix}arm64.dmg`);

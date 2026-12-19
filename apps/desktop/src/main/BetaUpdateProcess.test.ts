@@ -59,7 +59,7 @@ class Mac extends NodeEvents.EventEmitter {
     return running.slice(0, -1) + (this.checks + 1);
   }
   get name() {
-    return `Lazurio-App-Beta-${this.version}-arm64-mac.zip`;
+    return `Lazurio-Beta-${this.version}-arm64-mac.zip`;
   }
   request(id: number, path: string) {
     const details = { id, method: "GET", url: source.url + path, statusCode: 200 };

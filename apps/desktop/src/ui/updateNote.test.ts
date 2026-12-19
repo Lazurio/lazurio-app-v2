@@ -13,7 +13,7 @@ describe("updateNoteOf", () => {
     assert.deepStrictEqual(updateNoteOf({ updateWaits: null, updates: ready("0.1.14") }, text), {
       version: "0.1.14",
       reason: "ready",
-      sentence: "Lazurio App 0.1.14 installs the next time Lazurio App starts.",
+      sentence: "Lazurio 0.1.14 installs the next time Lazurio starts.",
     });
   });
 
@@ -23,7 +23,7 @@ describe("updateNoteOf", () => {
       assert.deepStrictEqual(updateNoteOf({ updateWaits: waits, updates }, text), {
         version: "0.1.14",
         reason: "failed",
-        sentence: "Lazurio App 0.1.14 did not install.",
+        sentence: "Lazurio 0.1.14 did not install.",
       });
     }
   });
@@ -36,8 +36,8 @@ describe("updateNoteOf", () => {
     );
     assert.strictEqual(note.version, "0.1.15");
     assert.strictEqual(note.reason, "ready");
-    assert.include(note.sentence, "Lazurio App 0.1.14 is waiting to install");
-    assert.include(note.sentence, "Lazurio App 0.1.15 installs the next time");
+    assert.include(note.sentence, "Lazurio 0.1.14 is waiting to install");
+    assert.include(note.sentence, "Lazurio 0.1.15 installs the next time");
   });
 });
 

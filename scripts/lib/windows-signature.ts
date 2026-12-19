@@ -29,7 +29,7 @@ export const publisherMatches = (expected: string, subject: string): boolean => 
 // after embedding it (NsisTarget.js l. 315), so the uninstaller is checked as installed, and it
 // packs and signs elevate.exe unless packElevateHelper is false (nsisUtil.js l. 63-110).
 export const requiredWindowsFiles = (version: string): ReadonlyArray<string> => [
-  `release/Lazurio-App-Setup-${version}.exe`,
+  `release/Lazurio-Setup-${version}.exe`,
   "installed/Lazurio App.exe",
   "installed/Uninstall Lazurio App.exe",
   "installed/resources/elevate.exe",

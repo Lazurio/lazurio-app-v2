@@ -64,11 +64,11 @@ mac:
   # The name Finder and the Dock show (src/shared/appName.ts). The bundle keeps the product's name
   # (Lazurio App.app), and with it the Keychain item that seals the tailnets' keys.
   extendInfo:
-    CFBundleDisplayName: Lazurio App
+    CFBundleDisplayName: Lazurio
     # macOS shows it when Agent Desktop's engine first asks to control another app (Automation).
-    NSAppleEventsUsageDescription: Lazurio App controls other apps for the agent while you allow it in Agent Desktop.
+    NSAppleEventsUsageDescription: Lazurio controls other apps for the agent while you allow it in Agent Desktop.
     # macOS shows it when Chat's dictation first asks for the microphone (PagePermissions.ts).
-    NSMicrophoneUsageDescription: Lazurio App uses the microphone only while you dictate in Chat.
+    NSMicrophoneUsageDescription: Lazurio uses the microphone only while you dictate in Chat.
   # The same two sentences in Czech, which macOS shows on a Mac set to Czech.
   extraResources:
     - from: build/cs.lproj/InfoPlist.strings
@@ -79,9 +79,9 @@ mac:
     - zip
   # File names without spaces: GitHub turns a space in a release asset's name into a dot, and the
   # update manifest would then name a file the release does not have.
-  artifactName: Lazurio-App-${version}-${arch}-mac.${ext}
+  artifactName: Lazurio-${version}-${arch}-mac.${ext}
 dmg:
-  artifactName: Lazurio-App-${version}-${arch}.${ext}
+  artifactName: Lazurio-${version}-${arch}.${ext}
 win:
   target:
     - target: nsis
@@ -92,13 +92,13 @@ win:
 nsis:
   oneClick: true
   perMachine: false
-  artifactName: Lazurio-App-Setup-${version}.${ext}
+  artifactName: Lazurio-Setup-${version}.${ext}
   # The name a person sees (src/shared/appName.ts) on the Start menu's and desktop's shortcut and in
   # the installed apps. The files keep the product's name: Lazurio App.exe and Uninstall Lazurio
   # App.exe. An update renames an earlier shortcut instead of adding a second one (NSIS template,
   # oldShortcutName), and the installed app keeps its one entry, keyed by appId.
-  shortcutName: Lazurio App
-  uninstallDisplayName: Lazurio App
+  shortcutName: Lazurio
+  uninstallDisplayName: Lazurio
 # macOS and Windows show the product's name (Lazurio App.app, Lazurio App.exe); Linux uses a
 # command-line name.
 linux:

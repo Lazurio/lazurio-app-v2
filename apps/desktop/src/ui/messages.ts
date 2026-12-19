@@ -977,7 +977,7 @@ const cs: Text = {
     microphone: {
       icon: "Mikrofon nepovolen",
       title: "Mikrofon",
-      text: "Lazurio App této stránce nepovolila mikrofon.",
+      text: `${APP_NAME} této stránce nepovolilo mikrofon.`,
     },
     label: {
       help: "Nápověda",
@@ -993,7 +993,7 @@ const cs: Text = {
       skipped: "Některé sítě chybí",
       empty: "Žádná síť",
       notSetUp: "Síť není nastavená",
-      version: "Lazurio App {version}",
+      version: `${APP_NAME} {version}`,
       install: "Aktualizovat",
     },
     bubble: {
@@ -1008,11 +1008,10 @@ const cs: Text = {
         "Aplikace zatím nezná sítě vašich Organizací. Najde je po přihlášení k vašemu účtu Lazurio. Na stránce Lazuria jste přihlášeni zvlášť.",
       whatToDo: "Co dělat",
       updateTitle: "Aktualizace",
-      updateAdministrator:
-        "Lazurio App {version} čeká na instalaci: na tomto Macu ji musí povolit správce.",
-      updateFailed: "Lazurio App {version} se nenainstalovala.",
-      updateReady: "Lazurio App {version} se nainstaluje, až aplikaci ukončíte.",
-      updateReadyAtStart: `Lazurio App {version} se nainstaluje při příštím spuštění ${APP_NAME}.`,
+      updateAdministrator: `${APP_NAME} {version} čeká na instalaci: na tomto Macu ji musí povolit správce.`,
+      updateFailed: `${APP_NAME} {version} se nenainstalovalo.`,
+      updateReady: `${APP_NAME} {version} se nainstaluje, až aplikaci ukončíte.`,
+      updateReadyAtStart: `${APP_NAME} {version} se nainstaluje při příštím spuštění ${APP_NAME}.`,
     },
   },
   menu: {
@@ -1486,7 +1485,7 @@ const en: Text = {
     microphone: {
       icon: "Microphone denied",
       title: "Microphone",
-      text: "Lazurio App denied microphone access to this page.",
+      text: `${APP_NAME} denied microphone access to this page.`,
     },
     label: {
       help: "Help",
@@ -1502,7 +1501,7 @@ const en: Text = {
       skipped: "Some networks missing",
       empty: "No network",
       notSetUp: "No network set up",
-      version: "Lazurio App {version}",
+      version: `${APP_NAME} {version}`,
       install: "Update",
     },
     bubble: {
@@ -1517,11 +1516,10 @@ const en: Text = {
         "The app does not know your Organizations' networks yet. It finds them once it signs in to your Lazurio account. On Lazurio's page you sign in separately.",
       whatToDo: "What to do",
       updateTitle: "Update",
-      updateAdministrator:
-        "Lazurio App {version} is waiting to install: on this Mac an administrator has to allow it.",
-      updateFailed: "Lazurio App {version} did not install.",
-      updateReady: "Lazurio App {version} installs when you quit the app.",
-      updateReadyAtStart: `Lazurio App {version} installs the next time ${APP_NAME} starts.`,
+      updateAdministrator: `${APP_NAME} {version} is waiting to install: on this Mac an administrator has to allow it.`,
+      updateFailed: `${APP_NAME} {version} did not install.`,
+      updateReady: `${APP_NAME} {version} installs when you quit the app.`,
+      updateReadyAtStart: `${APP_NAME} {version} installs the next time ${APP_NAME} starts.`,
     },
   },
   menu: {

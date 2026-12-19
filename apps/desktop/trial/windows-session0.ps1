@@ -179,7 +179,7 @@ try {
   if ($joined -notmatch 'requires a signed-in interactive user session') {
     throw "main.log for PID $appPid did not state the interactive session requirement"
   }
-  if ($joined -notmatch 'Start Lazurio inside a signed-in user session instead\.') {
+  if ($joined -notmatch 'Start Lazurio App inside a signed-in user session instead\.') {
     throw "main.log for PID $appPid did not state what the operator should do"
   }
 

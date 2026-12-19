@@ -1,0 +1,2927 @@
+<!doctype html>
+<html lang="cs" data-lazurio-theme="light">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#fbfaf9" />
+    <title>Lazurio App — návrh sjednoceného okna</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap"
+      rel="stylesheet"
+    />
+    <style>
+      /* =====================================================================
+       * Lazurio Design System tokens (from Lazurio/LazurioPlatform tokens.css)
+       * + Lazurio Chat mapping (from Lazurio/t3code apps/web/src/lazurio/theme.css)
+       * + 0248 window frame (from Lazurio/LazurioPlatform frame-styles.ts)
+       * ===================================================================== */
+      :root {
+        --lz-white: #ffffff;
+        --lz-gray-25: #fbfaf9;
+        --lz-gray-50: #f5f4f3;
+        --lz-gray-100: #ecebea;
+        --lz-gray-200: #dddcdb;
+        --lz-gray-300: #c3c2c1;
+        --lz-gray-400: #999999;
+        --lz-gray-500: #707070;
+        --lz-gray-600: #515151;
+        --lz-gray-700: #3d3d3d;
+        --lz-gray-800: #262626;
+        --lz-gray-900: #171717;
+        --lz-gray-950: #090909;
+
+        --lz-blue-50: #ebf1fe;
+        --lz-blue-100: #d2ddfd;
+        --lz-blue-200: #a8b9fb;
+        --lz-blue-300: #7083f7;
+        --lz-blue-400: #3a48ef;
+        --lz-blue-500: #0d12db;
+        --lz-blue-600: #0b0eb4;
+        --lz-blue-700: #0b0e91;
+
+        --lz-red-50: #f9f4f4;
+        --lz-red-500: #cc221c;
+        --lz-red-600: #a61e19;
+        --lz-green-500: #28c06f;
+
+        --lz-paper: var(--lz-gray-25);
+        --lz-surface: var(--lz-white);
+        --lz-ink: var(--lz-gray-950);
+        --lz-ink-muted: var(--lz-gray-500);
+        --lz-ink-faint: var(--lz-gray-400);
+        --lz-line: var(--lz-gray-200);
+        --lz-line-faint: var(--lz-gray-100);
+
+        --lz-accent: var(--lz-blue-500);
+        --lz-accent-strong: var(--lz-blue-600);
+        --lz-accent-soft: var(--lz-blue-50);
+        --lz-on-accent: var(--lz-white);
+        --lz-accent-button: var(--lz-gray-950);
+        --lz-accent-button-hover: var(--lz-gray-800);
+
+        --lz-danger: #c33350;
+        --lz-danger-bg: #fff0f2;
+        --lz-danger-border: #f6d6de;
+        --lz-warning: #93600c;
+        --lz-warning-bg: #fff7dc;
+        --lz-warning-border: #efdfac;
+        --lz-success: #087d55;
+        --lz-success-bg: #e7fbef;
+        --lz-success-border: #c8efdb;
+        --lz-info: var(--lz-blue-700);
+        --lz-info-bg: var(--lz-blue-50);
+        --lz-info-border: var(--lz-blue-200);
+
+        /* 0248 frame tones (exact values from LazurioPlatform frame-styles.ts) */
+        --frame-blue: #3e63dd;
+        --frame-red: #e5484d;
+
+        --lz-font-sans: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+        --lz-font-heading: "Inter Tight", "Inter", system-ui, -apple-system, sans-serif;
+        --lz-font-mono: "JetBrains Mono", "DejaVu Sans Mono", ui-monospace, monospace;
+
+        --lz-radius-xs: 3px;
+        --lz-radius-sm: 6px;
+        --lz-radius-md: 10px;
+        --lz-radius-lg: 16px;
+        --lz-radius-pill: 999px;
+        --lz-shadow-float: 0 8px 24px rgba(9, 9, 9, 0.1);
+      }
+
+      *,
+      *::before,
+      *::after {
+        box-sizing: border-box;
+      }
+
+      html {
+        -webkit-tap-highlight-color: transparent;
+        height: 100%;
+      }
+
+      body {
+        margin: 0;
+        height: 100%;
+        background: var(--lz-paper);
+        color: var(--lz-ink);
+        font-family: var(--lz-font-sans);
+        font-size: 14px;
+        line-height: 1.5;
+        -webkit-font-smoothing: antialiased;
+        overflow: hidden;
+      }
+
+      button {
+        font: inherit;
+        color: inherit;
+        touch-action: manipulation;
+        user-select: none;
+        cursor: pointer;
+        transition:
+          background-color 140ms ease,
+          border-color 140ms ease,
+          color 140ms ease,
+          transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
+      }
+
+      svg {
+        flex: none;
+      }
+
+      button:focus-visible,
+      input:focus-visible,
+      textarea:focus-visible {
+        outline: 2px solid var(--lz-ink);
+        outline-offset: 2px;
+      }
+
+      button:active {
+        transform: scale(0.98);
+      }
+
+      /* Interactive prototype state switcher (hidden in ?capture=1) */
+      .proto-bar {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 8px 12px;
+        background: var(--lz-gray-900);
+        color: var(--lz-white);
+        font-size: 12px;
+        overflow-x: auto;
+        white-space: nowrap;
+      }
+
+      body[data-capture="1"] .proto-bar {
+        display: none;
+      }
+
+      .proto-bar button {
+        border: 1px solid rgba(255, 255, 255, 0.2);
+        background: transparent;
+        color: rgba(255, 255, 255, 0.85);
+        border-radius: var(--lz-radius-pill);
+        padding: 4px 10px;
+        font-size: 11.5px;
+      }
+
+      .proto-bar button[aria-pressed="true"] {
+        background: var(--lz-white);
+        color: var(--lz-ink);
+        border-color: var(--lz-white);
+        font-weight: 600;
+      }
+
+      /* =====================================================================
+       * Unified Window Shell (Electron BaseWindow host)
+       * ===================================================================== */
+      .app-window {
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        width: 100%;
+        height: 100dvh;
+        background: var(--lz-surface);
+        overflow: hidden;
+      }
+
+      body:not([data-capture="1"]) .app-window {
+        height: calc(100dvh - 41px);
+      }
+
+      /* 0248 Native Window Frame overlay */
+      .frame-0248 {
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+        z-index: 60;
+        display: none;
+        border: 3px solid var(--frame-tone);
+      }
+
+      .app-window[data-frame="blue"] .frame-0248 {
+        display: block;
+        --frame-tone: var(--frame-blue);
+      }
+
+      .app-window[data-frame="red"] .frame-0248 {
+        display: block;
+        --frame-tone: var(--frame-red);
+      }
+
+      .frame-0248__label {
+        position: absolute;
+        top: -3px;
+        left: 50%;
+        transform: translateX(-50%);
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        max-width: calc(100% - 32px);
+        padding: 2px 12px 3px;
+        border-radius: 0 0 8px 8px;
+        background: var(--frame-tone);
+        color: #ffffff;
+        font: 600 12px / 1.4 var(--lz-font-heading);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .frame-0248__tag {
+        opacity: 0.92;
+        letter-spacing: 0.02em;
+      }
+
+      .frame-0248__sep {
+        opacity: 0.5;
+      }
+
+      /* Top Window Bar (replaces legacy Alpha TabStrip) */
+      .topbar {
+        flex: none;
+        height: 46px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 0 12px 0 14px;
+        background: var(--lz-paper);
+        border-bottom: 1px solid var(--lz-line);
+        z-index: 20;
+      }
+
+      .topbar__left {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+        flex: 1 1 auto;
+      }
+
+      .topbar__right {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex: none;
+      }
+
+      .traffic-lights {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        margin-right: 4px;
+        flex: none;
+      }
+
+      .traffic-light {
+        width: 11px;
+        height: 11px;
+        border-radius: 50%;
+        border: 1px solid rgba(9, 9, 9, 0.12);
+      }
+      .traffic-light--close {
+        background: #ff5f57;
+      }
+      .traffic-light--min {
+        background: #febc2e;
+      }
+      .traffic-light--max {
+        background: #28c840;
+      }
+
+      .icon-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        height: 30px;
+        min-width: 30px;
+        padding: 0 8px;
+        border: 1px solid transparent;
+        border-radius: var(--lz-radius-sm);
+        background: transparent;
+        color: var(--lz-gray-700);
+        font-size: 13px;
+        font-weight: 500;
+      }
+
+      .icon-btn--square {
+        width: 30px;
+        padding: 0;
+      }
+
+      .icon-btn--active {
+        background: var(--lz-surface);
+        border-color: var(--lz-line);
+        color: var(--lz-ink);
+      }
+
+      @media (hover: hover) and (pointer: fine) {
+        .icon-btn:hover {
+          background: var(--lz-gray-100);
+          color: var(--lz-ink);
+        }
+      }
+
+      /* Environment Switcher trigger */
+      .env-trigger {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        height: 30px;
+        max-width: 360px;
+        min-width: 0;
+        padding: 0 10px 0 8px;
+        border: 1px solid var(--lz-line);
+        border-radius: var(--lz-radius-sm);
+        background: var(--lz-surface);
+        color: var(--lz-ink);
+        font-size: 13px;
+        font-weight: 500;
+      }
+
+      .env-trigger[aria-expanded="true"] {
+        border-color: var(--lz-ink);
+      }
+
+      .env-trigger__dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        flex: none;
+        background: var(--lz-green-500);
+      }
+
+      .env-trigger__dot--shared {
+        background: var(--frame-blue);
+      }
+
+      .env-trigger__dot--other {
+        background: var(--frame-red);
+      }
+
+      .env-trigger__dot--warn {
+        background: var(--lz-warning);
+      }
+
+      .env-trigger__dot--danger {
+        background: var(--lz-danger);
+      }
+
+      .env-trigger__label {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .env-trigger__kbd {
+        flex: none;
+        font-family: var(--lz-font-mono);
+        font-size: 10.5px;
+        color: var(--lz-ink-muted);
+        padding: 1px 5px;
+        border-radius: var(--lz-radius-xs);
+        background: var(--lz-gray-50);
+        border: 1px solid var(--lz-line-faint);
+      }
+
+      /* System strip pills (Agent Stop + Update notice — replacing Alpha StripLabel) */
+      .agent-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        height: 30px;
+        padding: 0 4px 0 10px;
+        border-radius: var(--lz-radius-pill);
+        background: var(--lz-danger-bg);
+        border: 1px solid var(--lz-danger-border);
+        color: var(--lz-danger);
+        font-size: 12.5px;
+        font-weight: 600;
+        min-width: 0;
+      }
+
+      .agent-pill__pulse {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: var(--lz-red-500);
+        flex: none;
+      }
+
+      .agent-pill__text {
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        max-width: 240px;
+      }
+
+      .stop-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        height: 22px;
+        padding: 0 10px;
+        border: 0;
+        border-radius: var(--lz-radius-pill);
+        background: var(--lz-red-500);
+        color: #ffffff;
+        font-size: 12px;
+        font-weight: 600;
+      }
+
+      @media (hover: hover) and (pointer: fine) {
+        .stop-btn:hover {
+          background: var(--lz-red-600);
+        }
+      }
+
+      .update-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        height: 30px;
+        padding: 0 10px;
+        border-radius: var(--lz-radius-pill);
+        background: var(--lz-info-bg);
+        border: 1px solid var(--lz-info-border);
+        color: var(--lz-info);
+        font-size: 12.5px;
+        font-weight: 500;
+        white-space: nowrap;
+      }
+
+      /* Buddy, the figure who stands on the window (Matěj 2026-12-10, after the first screens): as in
+       * Lazurio's pages today (LazurioPlatform src/shell/buddy-styles.ts), his figure at 48 x 52 px
+       * from Lazurio/t3code apps/web/public/assets/avatar.webp, 22 px from the window's right and
+       * bottom edges, a soft shadow on the ground under his feet, dragged anywhere on the window, and a
+       * click opens his chat above him. His red count tells what waits for the person. */
+      .buddy-figure {
+        position: absolute;
+        right: 22px;
+        bottom: 22px;
+        z-index: 45;
+        display: grid;
+        width: 58px;
+        height: 58px;
+        margin: 0;
+        padding: 0 0 3px;
+        place-items: end center;
+        overflow: visible;
+        border: 0;
+        border-radius: 50%;
+        background: transparent;
+        cursor: grab;
+        touch-action: none;
+        user-select: none;
+      }
+
+      .buddy-figure::before {
+        position: absolute;
+        bottom: 0;
+        left: 50%;
+        width: 34px;
+        height: 7px;
+        border-radius: 50%;
+        background: rgb(0 0 0 / 0.16);
+        content: "";
+        transform: translateX(-50%);
+      }
+
+      .buddy-figure img {
+        display: block;
+        width: 48px;
+        height: 52px;
+        object-fit: contain;
+        image-rendering: pixelated;
+        pointer-events: none;
+        filter: drop-shadow(0 0 1px rgb(255 255 255 / 0.9)) drop-shadow(0 2px 3px rgb(0 0 0 / 0.18));
+      }
+
+      .buddy-figure:hover img {
+        transform: translateY(-3px);
+      }
+
+      .buddy-figure[data-drag] {
+        cursor: grabbing;
+      }
+
+      .buddy-figure[data-drag] img {
+        transform: translateY(-10px) rotate(var(--buddy-tilt, 0deg)) scale(1.06);
+      }
+
+      .buddy-figure[aria-expanded="true"]::before {
+        background: transparent;
+        box-shadow: 0 0 0 2px var(--lz-ink);
+      }
+
+      .buddy-figure:focus-visible {
+        outline: 2px solid var(--lz-accent);
+        outline-offset: 3px;
+      }
+
+      .buddy-badge {
+        position: absolute;
+        top: -3px;
+        right: -3px;
+        display: grid;
+        min-width: 20px;
+        height: 20px;
+        box-sizing: border-box;
+        padding: 0 5px;
+        place-items: center;
+        border: 2px solid var(--lz-white);
+        border-radius: var(--lz-radius-pill);
+        background: var(--lz-red-500);
+        color: var(--lz-white);
+        font-size: 11px;
+        font-weight: 700;
+        line-height: 1;
+        font-variant-numeric: tabular-nums;
+        pointer-events: none;
+      }
+
+      .panel-toggle {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        height: 30px;
+        padding: 0 10px;
+        border: 1px solid var(--lz-line);
+        border-radius: var(--lz-radius-sm);
+        background: var(--lz-surface);
+        color: var(--lz-ink);
+        font-size: 12.5px;
+        font-weight: 500;
+      }
+
+      .panel-toggle[aria-pressed="true"] {
+        background: var(--lz-gray-950);
+        border-color: var(--lz-gray-950);
+        color: var(--lz-white);
+      }
+
+      /* =====================================================================
+       * Main Workspace Grid: Sidebar + Chat + Resizable Right Panel
+       * ===================================================================== */
+      .workspace {
+        flex: 1 1 auto;
+        min-height: 0;
+        display: flex;
+        width: 100%;
+        position: relative;
+      }
+
+      /* Left Chat Sidebar (T3 Code sidebar on Lazurio paper) */
+      .sidebar {
+        width: 264px;
+        flex: none;
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
+        background: var(--lz-paper);
+        border-right: 1px solid var(--lz-line);
+      }
+
+      .sidebar__brand {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 12px 12px 8px;
+      }
+
+      .brand-lockup {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        font-size: 13.5px;
+        letter-spacing: -0.01em;
+        min-width: 0;
+      }
+
+      .brand-lockup__name {
+        font-family: var(--lz-font-heading);
+        font-weight: 700;
+        color: var(--lz-ink);
+      }
+
+      .brand-lockup__sub {
+        color: var(--lz-ink-muted);
+        font-weight: 500;
+      }
+
+      .new-thread-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 28px;
+        height: 28px;
+        border: 1px solid var(--lz-line);
+        border-radius: var(--lz-radius-sm);
+        background: var(--lz-surface);
+        color: var(--lz-ink);
+      }
+
+      .sidebar__back {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        margin: 0 10px 8px;
+        padding: 6px 10px;
+        border: 1px solid var(--lz-line);
+        border-radius: var(--lz-radius-sm);
+        background: var(--lz-surface);
+        color: var(--lz-ink);
+        font-size: 12.5px;
+        font-weight: 500;
+      }
+
+      .sidebar__back--other {
+        border-color: var(--lz-danger-border);
+        background: var(--lz-danger-bg);
+        color: var(--lz-danger);
+      }
+
+      .sidebar__back--shared {
+        border-color: var(--lz-info-border);
+        background: var(--lz-info-bg);
+        color: var(--lz-info);
+      }
+
+      .sidebar__search {
+        padding: 0 10px 8px;
+      }
+
+      .search-box {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        height: 32px;
+        padding: 0 10px;
+        border: 1px solid var(--lz-line);
+        border-radius: var(--lz-radius-sm);
+        background: var(--lz-surface);
+        color: var(--lz-ink-muted);
+        font-size: 12.5px;
+      }
+
+      .sidebar__scroll {
+        flex: 1 1 auto;
+        min-height: 0;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        padding: 4px 8px 12px;
+      }
+
+      .env-group {
+        margin-bottom: 12px;
+      }
+
+      .env-group__head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        padding: 4px 6px;
+        font-size: 11px;
+        font-weight: 600;
+        letter-spacing: 0.02em;
+        text-transform: uppercase;
+        color: var(--lz-ink-muted);
+      }
+
+      .env-group__title {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        min-width: 0;
+      }
+
+      .env-group__title span {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .env-group__dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: var(--lz-green-500);
+        flex: none;
+      }
+
+      .env-group__dot--shared {
+        background: var(--frame-blue);
+      }
+
+      .env-group__dot--warn {
+        background: var(--lz-warning);
+      }
+
+      .env-group__dot--danger {
+        background: var(--lz-danger);
+      }
+
+      .env-group__status {
+        font-size: 10px;
+        font-weight: 600;
+        text-transform: none;
+        letter-spacing: 0;
+        color: var(--lz-warning);
+      }
+
+      .env-group__status--danger {
+        color: var(--lz-danger);
+      }
+
+      .env-group__status--shared {
+        color: var(--frame-blue);
+      }
+
+      .thread-list {
+        list-style: none;
+        margin: 2px 0 0;
+        padding: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+      }
+
+      .thread-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 7px 8px;
+        border-radius: var(--lz-radius-sm);
+        border: 1px solid transparent;
+        color: var(--lz-gray-700);
+        font-size: 13px;
+        min-width: 0;
+      }
+
+      .thread-row--active {
+        background: var(--lz-surface);
+        border-color: var(--lz-line);
+        color: var(--lz-ink);
+        font-weight: 500;
+      }
+
+      .thread-row__title {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .thread-row__time {
+        flex: none;
+        font-size: 11px;
+        color: var(--lz-ink-faint);
+        font-variant-numeric: tabular-nums;
+      }
+
+      .sidebar__footer {
+        flex: none;
+        border-top: 1px solid var(--lz-line);
+        padding: 8px 10px;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+
+      .sidebar__util {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 6px 8px;
+        border-radius: var(--lz-radius-sm);
+        font-size: 12.5px;
+        color: var(--lz-gray-700);
+      }
+
+      .sidebar__util-left {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        min-width: 0;
+      }
+
+      .sidebar__util-badge {
+        font-size: 11px;
+        font-weight: 600;
+        padding: 1px 7px;
+        border-radius: var(--lz-radius-pill);
+        background: var(--lz-success-bg);
+        color: var(--lz-success);
+      }
+
+      .sidebar__util-badge--active {
+        background: var(--lz-danger-bg);
+        color: var(--lz-danger);
+      }
+
+      .sidebar__util-badge--warn {
+        background: var(--lz-warning-bg);
+        color: var(--lz-warning);
+      }
+
+      .account-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 6px 8px 2px;
+        font-size: 12px;
+        color: var(--lz-ink-muted);
+      }
+
+      .account-avatar {
+        width: 24px;
+        height: 24px;
+        border-radius: 50%;
+        background: var(--lz-gray-900);
+        color: var(--lz-white);
+        font-size: 11px;
+        font-weight: 600;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex: none;
+      }
+
+      .account-meta {
+        min-width: 0;
+      }
+
+      .account-name {
+        color: var(--lz-ink);
+        font-weight: 500;
+        font-size: 12.5px;
+        line-height: 1.2;
+      }
+
+      .account-mail {
+        font-size: 11px;
+        color: var(--lz-ink-muted);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      /* =====================================================================
+       * Center Chat View (persist:lazurio-chat — real T3 Code Chat geometry)
+       * ===================================================================== */
+      .chat-pane {
+        flex: 1 1 auto;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        background: var(--lz-surface);
+        position: relative;
+      }
+
+      .chat-header {
+        flex: none;
+        height: 52px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 0 20px;
+        border-bottom: 1px solid var(--lz-line-faint);
+      }
+
+      .chat-header__left {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        min-width: 0;
+      }
+
+      .chat-header__title {
+        margin: 0;
+        font-family: var(--lz-font-heading);
+        font-size: 15px;
+        font-weight: 600;
+        color: var(--lz-ink);
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .context-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 2px 9px;
+        border-radius: var(--lz-radius-pill);
+        background: var(--lz-gray-50);
+        border: 1px solid var(--lz-line);
+        color: var(--lz-ink-muted);
+        font-size: 11.5px;
+        font-weight: 500;
+        max-width: 240px;
+        min-width: 0;
+      }
+
+      .context-chip__text {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .context-chip--shared {
+        background: var(--lz-info-bg);
+        border-color: var(--lz-info-border);
+        color: var(--lz-info);
+      }
+
+      .context-chip--other {
+        background: var(--lz-danger-bg);
+        border-color: var(--lz-danger-border);
+        color: var(--lz-danger);
+      }
+
+      .chat-header__actions {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex: none;
+      }
+
+      .chip-action {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        height: 28px;
+        padding: 0 10px;
+        border: 1px solid var(--lz-line);
+        border-radius: var(--lz-radius-sm);
+        background: var(--lz-surface);
+        color: var(--lz-gray-700);
+        font-size: 12px;
+        font-weight: 500;
+        white-space: nowrap;
+      }
+
+      /* Inline status banner inside chat when update waits or service view is active */
+      .inline-banner {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 9px 20px;
+        border-bottom: 1px solid var(--lz-line);
+        font-size: 12.5px;
+      }
+
+      .inline-banner--info {
+        background: var(--lz-info-bg);
+        border-color: var(--lz-info-border);
+        color: var(--lz-info);
+      }
+
+      .inline-banner--danger {
+        background: var(--lz-danger-bg);
+        border-color: var(--lz-danger-border);
+        color: var(--lz-danger);
+      }
+
+      .inline-banner__text {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+        overflow-wrap: anywhere;
+      }
+
+      .chat-messages {
+        flex: 1 1 auto;
+        min-height: 0;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        padding: 24px 20px;
+      }
+
+      .chat-column {
+        width: 100%;
+        max-width: 736px; /* 46rem matching t3code --chat-content-max-width */
+        margin: 0 auto;
+        display: flex;
+        flex-direction: column;
+        gap: 20px;
+      }
+
+      .msg-user {
+        align-self: flex-end;
+        max-width: 82%;
+        padding: 11px 15px;
+        border-radius: var(--lz-radius-md);
+        background: var(--lz-gray-50);
+        border: 1px solid var(--lz-line);
+        color: var(--lz-ink);
+        font-size: 14px;
+        line-height: 1.55;
+        text-wrap: pretty;
+      }
+
+      .msg-agent {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        color: var(--lz-ink);
+        font-size: 14px;
+        line-height: 1.6;
+        text-wrap: pretty;
+      }
+
+      .msg-agent__meta {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 12px;
+        color: var(--lz-ink-muted);
+      }
+
+      .tool-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 4px 10px;
+        border-radius: var(--lz-radius-sm);
+        background: var(--lz-paper);
+        border: 1px solid var(--lz-line);
+        color: var(--lz-gray-600);
+        font-size: 12px;
+        width: fit-content;
+      }
+
+      .msg-agent p {
+        margin: 0;
+      }
+
+      .msg-agent ul {
+        margin: 0;
+        padding-left: 20px;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+
+      .msg-card-link {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 10px 12px;
+        border-radius: var(--lz-radius-md);
+        border: 1px solid var(--lz-line);
+        background: var(--lz-paper);
+        font-size: 13px;
+      }
+
+      .msg-card-link__info {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        min-width: 0;
+      }
+
+      .msg-card-link__icon {
+        width: 30px;
+        height: 30px;
+        border-radius: var(--lz-radius-sm);
+        background: var(--lz-surface);
+        border: 1px solid var(--lz-line);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        color: var(--lz-accent);
+        flex: none;
+      }
+
+      .msg-card-link__title {
+        font-weight: 600;
+        color: var(--lz-ink);
+      }
+
+      .msg-card-link__sub {
+        font-size: 12px;
+        color: var(--lz-ink-muted);
+      }
+
+      .btn-black {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        height: 34px;
+        padding: 0 16px;
+        border: 0;
+        border-radius: var(--lz-radius-pill);
+        background: var(--lz-accent-button);
+        color: var(--lz-on-accent);
+        font-size: 13px;
+        font-weight: 600;
+        white-space: nowrap;
+      }
+
+      .btn-black--sm {
+        height: 28px;
+        padding: 0 12px;
+        font-size: 12px;
+      }
+
+      .btn-outline {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        height: 34px;
+        padding: 0 14px;
+        border: 1px solid var(--lz-line);
+        border-radius: var(--lz-radius-pill);
+        background: var(--lz-surface);
+        color: var(--lz-ink);
+        font-size: 13px;
+        font-weight: 500;
+        white-space: nowrap;
+      }
+
+      @media (hover: hover) and (pointer: fine) {
+        .btn-black:hover {
+          background: var(--lz-accent-button-hover);
+        }
+        .btn-outline:hover {
+          background: var(--lz-gray-50);
+        }
+      }
+
+      /* Composer (bottom of Chat) */
+      .composer-wrap {
+        flex: none;
+        padding: 0 20px 18px;
+      }
+
+      .composer {
+        width: 100%;
+        max-width: 736px;
+        margin: 0 auto;
+        border: 1px solid var(--lz-line);
+        border-radius: var(--lz-radius-md);
+        background: var(--lz-surface);
+        padding: 10px 12px 10px 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+
+      .composer__input {
+        min-height: 38px;
+        color: var(--lz-ink-muted);
+        font-size: 14px;
+        line-height: 1.45;
+      }
+
+      .composer__bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+
+      .composer__left {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+
+      .composer__pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        height: 26px;
+        padding: 0 9px;
+        border-radius: var(--lz-radius-pill);
+        background: var(--lz-gray-50);
+        border: 1px solid var(--lz-line-faint);
+        color: var(--lz-gray-700);
+        font-size: 12px;
+        font-weight: 500;
+      }
+
+      /* =====================================================================
+       * Right Panel (isolated Chromium WebContentsView — Apps / Vault / Modules)
+       * ===================================================================== */
+      .right-panel {
+        width: 470px;
+        flex: none;
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+        min-height: 0;
+        border-left: 1px solid var(--lz-line);
+        background: var(--lz-paper);
+      }
+
+      .right-panel[hidden] {
+        display: none;
+      }
+
+      .rp-header {
+        flex: none;
+        height: 52px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 0 12px;
+        background: var(--lz-paper);
+        border-bottom: 1px solid var(--lz-line);
+      }
+
+      .rp-tabs {
+        display: inline-flex;
+        align-items: center;
+        gap: 2px;
+        padding: 3px;
+        border-radius: var(--lz-radius-sm);
+        background: var(--lz-gray-100);
+      }
+
+      .rp-tab {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        height: 26px;
+        padding: 0 10px;
+        border: 0;
+        border-radius: 4px;
+        background: transparent;
+        color: var(--lz-gray-600);
+        font-size: 12.5px;
+        font-weight: 500;
+      }
+
+      .rp-tab[aria-selected="true"] {
+        background: var(--lz-surface);
+        color: var(--lz-ink);
+        font-weight: 600;
+      }
+
+      .rp-session-bar {
+        flex: none;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 6px 14px;
+        background: var(--lz-surface);
+        border-bottom: 1px solid var(--lz-line-faint);
+        font-size: 11.5px;
+        color: var(--lz-ink-muted);
+      }
+
+      .rp-session-bar--ephemeral {
+        background: var(--lz-danger-bg);
+        border-bottom-color: var(--lz-danger-border);
+        color: var(--lz-danger);
+      }
+
+      .rp-session-tag {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        font-weight: 500;
+      }
+
+      .rp-body {
+        flex: 1 1 auto;
+        min-height: 0;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        padding: 18px 16px;
+        background: var(--lz-surface);
+      }
+
+      .rp-title {
+        margin: 0 0 4px;
+        font-family: var(--lz-font-heading);
+        font-size: 18px;
+        font-weight: 600;
+        color: var(--lz-ink);
+        text-wrap: balance;
+      }
+
+      .rp-lead {
+        margin: 0 0 16px;
+        font-size: 13px;
+        color: var(--lz-ink-muted);
+        text-wrap: pretty;
+      }
+
+      .rp-section-label {
+        margin: 18px 0 8px;
+        font-size: 11px;
+        font-weight: 600;
+        letter-spacing: 0.03em;
+        text-transform: uppercase;
+        color: var(--lz-ink-muted);
+      }
+
+      .apps-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 10px;
+      }
+
+      .app-tile {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        padding: 12px;
+        border: 1px solid var(--lz-line);
+        border-radius: var(--lz-radius-md);
+        background: var(--lz-paper);
+        min-width: 0;
+      }
+
+      .app-tile__top {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+
+      .app-tile__icon {
+        width: 30px;
+        height: 30px;
+        border-radius: var(--lz-radius-sm);
+        background: var(--lz-surface);
+        border: 1px solid var(--lz-line);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        color: var(--lz-ink);
+      }
+
+      .app-tile__badge {
+        font-size: 10.5px;
+        font-weight: 600;
+        padding: 1px 6px;
+        border-radius: var(--lz-radius-xs);
+        background: var(--lz-gray-100);
+        color: var(--lz-gray-700);
+      }
+
+      .app-tile__badge--staging {
+        background: var(--lz-info-bg);
+        color: var(--lz-info);
+      }
+
+      .app-tile__name {
+        font-weight: 600;
+        font-size: 13.5px;
+        color: var(--lz-ink);
+      }
+
+      .app-tile__desc {
+        font-size: 12px;
+        color: var(--lz-ink-muted);
+        line-height: 1.4;
+      }
+
+      .rp-list {
+        display: flex;
+        flex-direction: column;
+        border: 1px solid var(--lz-line);
+        border-radius: var(--lz-radius-md);
+        overflow: hidden;
+      }
+
+      .rp-list__row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 10px 12px;
+        background: var(--lz-surface);
+        border-bottom: 1px solid var(--lz-line-faint);
+        min-width: 0;
+      }
+
+      .rp-list__row:last-child {
+        border-bottom: 0;
+      }
+
+      .rp-list__main {
+        min-width: 0;
+      }
+
+      .rp-list__name {
+        font-weight: 600;
+        font-size: 13px;
+        color: var(--lz-ink);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .rp-list__sub {
+        font-size: 12px;
+        color: var(--lz-ink-muted);
+        overflow-wrap: anywhere;
+      }
+
+      .vault-status {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 10px 12px;
+        border-radius: var(--lz-radius-md);
+        background: var(--lz-success-bg);
+        border: 1px solid var(--lz-success-border);
+        color: var(--lz-success);
+        font-size: 12.5px;
+        font-weight: 600;
+        margin-bottom: 14px;
+      }
+
+      .vault-note {
+        margin-top: 14px;
+        padding: 10px 12px;
+        border-radius: var(--lz-radius-md);
+        background: var(--lz-paper);
+        border: 1px solid var(--lz-line);
+        font-size: 12px;
+        color: var(--lz-ink-muted);
+      }
+
+      .module-kpis {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 8px;
+        margin-bottom: 14px;
+      }
+
+      .kpi-box {
+        padding: 10px;
+        border-radius: var(--lz-radius-md);
+        background: var(--lz-paper);
+        border: 1px solid var(--lz-line);
+      }
+
+      .kpi-box__label {
+        font-size: 11px;
+        color: var(--lz-ink-muted);
+      }
+
+      .kpi-box__val {
+        margin-top: 2px;
+        font-family: var(--lz-font-heading);
+        font-size: 18px;
+        font-weight: 700;
+        font-variant-numeric: tabular-nums;
+      }
+
+      /* =====================================================================
+       * Floating Overlays (Environment Switcher Popover + Buddy Panel)
+       * Uses the ONE system float shadow (--lz-shadow-float) + hairline border
+       * ===================================================================== */
+      .env-popover {
+        position: absolute;
+        top: 50px;
+        left: 72px;
+        width: 372px;
+        max-width: calc(100% - 24px);
+        background: var(--lz-surface);
+        border: 1px solid var(--lz-line);
+        border-radius: var(--lz-radius-md);
+        box-shadow: var(--lz-shadow-float);
+        z-index: 45;
+        overflow: hidden;
+      }
+
+      .env-popover__head {
+        padding: 10px 12px;
+        border-bottom: 1px solid var(--lz-line-faint);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-size: 12px;
+        color: var(--lz-ink-muted);
+      }
+
+      .env-popover__section {
+        padding: 8px;
+      }
+
+      .env-popover__section + .env-popover__section {
+        border-top: 1px solid var(--lz-line-faint);
+      }
+
+      .env-popover__label {
+        padding: 2px 8px 6px;
+        font-size: 11px;
+        font-weight: 600;
+        letter-spacing: 0.03em;
+        text-transform: uppercase;
+        color: var(--lz-ink-muted);
+      }
+
+      .env-option {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 8px 10px;
+        border-radius: var(--lz-radius-sm);
+        border: 1px solid transparent;
+      }
+
+      .env-option--selected {
+        background: var(--lz-gray-50);
+        border-color: var(--lz-line);
+      }
+
+      .env-option__left {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        min-width: 0;
+      }
+
+      .env-option__name {
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--lz-ink);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .env-option__sub {
+        font-size: 11.5px;
+        color: var(--lz-ink-muted);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .frame-swatch {
+        flex: none;
+        font-size: 10.5px;
+        font-weight: 600;
+        padding: 2px 7px;
+        border-radius: var(--lz-radius-pill);
+        white-space: nowrap;
+      }
+
+      .frame-swatch--blue {
+        background: var(--lz-info-bg);
+        color: var(--frame-blue);
+        border: 1px solid var(--lz-info-border);
+      }
+
+      .frame-swatch--red {
+        background: var(--lz-danger-bg);
+        color: var(--frame-red);
+        border: 1px solid var(--lz-danger-border);
+      }
+
+      .env-popover__foot {
+        padding: 8px 12px;
+        background: var(--lz-paper);
+        border-top: 1px solid var(--lz-line-faint);
+        font-size: 11.5px;
+        color: var(--lz-ink-muted);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+      }
+
+      .env-popover__foot span:last-child {
+        white-space: nowrap;
+        flex: none;
+        font-weight: 500;
+      }
+
+      /* Buddy's chat, above his figure as on Lazurio's pages (about 400 x 600, never past the
+       * window's edges): his conversation, what waits for the person, and the composer. */
+      .buddy-panel {
+        position: absolute;
+        right: 22px;
+        bottom: 92px;
+        width: min(400px, calc(100% - 44px));
+        height: min(600px, calc(100% - 92px - 16px));
+        background: var(--lz-surface);
+        border: 1px solid var(--lz-line);
+        border-radius: var(--lz-radius-lg);
+        box-shadow: var(--lz-shadow-float);
+        z-index: 45;
+        overflow: hidden;
+        display: flex;
+        flex-direction: column;
+      }
+
+      .buddy-face {
+        width: 30px;
+        height: 32px;
+        object-fit: contain;
+        image-rendering: pixelated;
+        flex: none;
+      }
+
+      .buddy-msg {
+        align-self: flex-start;
+        max-width: 88%;
+        padding: 9px 12px;
+        border-radius: var(--lz-radius-md) var(--lz-radius-md) var(--lz-radius-md) var(--lz-radius-xs);
+        background: var(--lz-gray-50);
+        color: var(--lz-ink);
+        font-size: 13px;
+        line-height: 1.45;
+      }
+
+      .buddy-panel__foot {
+        padding: 10px 14px 14px;
+        border-top: 1px solid var(--lz-line-faint);
+      }
+
+      .buddy-panel__head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 12px 14px;
+        border-bottom: 1px solid var(--lz-line-faint);
+        background: linear-gradient(
+          to right,
+          var(--lz-surface),
+          color-mix(in srgb, var(--lz-accent) 6%, var(--lz-surface))
+        );
+      }
+
+      .buddy-panel__who {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+      }
+
+      .buddy-panel__title {
+        font-family: var(--lz-font-heading);
+        font-size: 14px;
+        font-weight: 700;
+      }
+
+      .buddy-panel__sub {
+        font-size: 11.5px;
+        color: var(--lz-ink-muted);
+      }
+
+      .buddy-panel__body {
+        flex: 1;
+        min-height: 0;
+        padding: 14px;
+        display: flex;
+        flex-direction: column;
+        justify-content: flex-end;
+        gap: 10px;
+        overflow: auto;
+      }
+
+      .decision-card {
+        padding: 12px;
+        border-radius: var(--lz-radius-md);
+        border: 1px solid var(--lz-info-border);
+        background: var(--lz-info-bg);
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+
+      .decision-card__tag {
+        font-size: 11px;
+        font-weight: 600;
+        color: var(--lz-accent-strong);
+      }
+
+      .decision-card__title {
+        font-size: 13.5px;
+        font-weight: 600;
+        color: var(--lz-ink);
+      }
+
+      .decision-card__desc {
+        font-size: 12.5px;
+        color: var(--lz-gray-700);
+        line-height: 1.45;
+      }
+
+      .decision-card__actions {
+        display: flex;
+        gap: 8px;
+        margin-top: 2px;
+      }
+
+      /* =====================================================================
+       * Centered Chat State Cards (Error / Empty / Waiting states)
+       * ===================================================================== */
+      .state-stage {
+        flex: 1 1 auto;
+        display: grid;
+        place-items: center;
+        padding: 32px 24px;
+        background: var(--lz-surface);
+      }
+
+      .state-card {
+        width: 100%;
+        max-width: 480px;
+        padding: 28px;
+        border-radius: var(--lz-radius-md);
+        border: 1px solid var(--lz-line);
+        background: var(--lz-surface);
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+      }
+
+      .state-card--danger {
+        border-color: var(--lz-danger-border);
+        background: var(--lz-surface);
+      }
+
+      .state-card--warning {
+        border-color: var(--lz-warning-border);
+      }
+
+      .state-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        width: fit-content;
+        padding: 4px 10px;
+        border-radius: var(--lz-radius-pill);
+        font-size: 12px;
+        font-weight: 600;
+      }
+
+      .state-badge--danger {
+        background: var(--lz-danger-bg);
+        color: var(--lz-danger);
+        border: 1px solid var(--lz-danger-border);
+      }
+
+      .state-badge--warning {
+        background: var(--lz-warning-bg);
+        color: var(--lz-warning);
+        border: 1px solid var(--lz-warning-border);
+      }
+
+      .state-badge--info {
+        background: var(--lz-info-bg);
+        color: var(--lz-info);
+        border: 1px solid var(--lz-info-border);
+      }
+
+      .state-badge--muted {
+        background: var(--lz-gray-50);
+        color: var(--lz-gray-700);
+        border: 1px solid var(--lz-line);
+      }
+
+      .state-card h1 {
+        margin: 0;
+        font-family: var(--lz-font-heading);
+        font-size: 21px;
+        font-weight: 600;
+        line-height: 1.25;
+        color: var(--lz-ink);
+        text-wrap: balance;
+      }
+
+      .state-card p {
+        margin: 0;
+        font-size: 14px;
+        line-height: 1.55;
+        color: var(--lz-gray-600);
+        text-wrap: pretty;
+      }
+
+      .state-steps {
+        margin: 0;
+        padding: 12px 14px;
+        list-style: none;
+        border-radius: var(--lz-radius-sm);
+        background: var(--lz-paper);
+        border: 1px solid var(--lz-line-faint);
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        font-size: 13px;
+        color: var(--lz-gray-700);
+      }
+
+      .state-steps li {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+
+      .state-steps__val {
+        font-variant-numeric: tabular-nums;
+        font-weight: 600;
+        color: var(--lz-ink);
+      }
+
+      .state-actions {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        flex-wrap: wrap;
+        margin-top: 4px;
+      }
+
+      /* =====================================================================
+       * Narrow Window Adaptation (<= 760px: sidebar collapses cleanly, zero clip)
+       * ===================================================================== */
+      @media (max-width: 780px) {
+        .sidebar {
+          display: none;
+        }
+        .env-trigger {
+          max-width: 240px;
+        }
+        .env-trigger__kbd {
+          display: none;
+        }
+        .right-panel {
+          position: absolute;
+          inset: 0 0 0 auto;
+          width: min(380px, 88%);
+          z-index: 35;
+          box-shadow: var(--lz-shadow-float);
+        }
+        .chat-header {
+          padding: 0 14px;
+        }
+        .chat-messages {
+          padding: 16px 14px;
+        }
+        .composer-wrap {
+          padding: 0 14px 14px;
+        }
+        .apps-grid {
+          grid-template-columns: 1fr;
+        }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        button {
+          transition: none;
+        }
+        button:active {
+          transform: none;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <nav class="proto-bar" aria-label="Stavy prototypu" id="proto-bar"></nav>
+    <div id="root"></div>
+
+    <script>
+      /* Inline prototype renderer (zero external .js files, keeps check:javascript clean) */
+      const ICONS = {
+        lazurio: `<svg viewBox="-0.02 -2.25 100 100" width="18" height="18" aria-hidden="true"><defs><linearGradient id="lz0" x1="0.15" y1="0" x2="0.85" y2="1"><stop offset="0" stop-color="#d2ddfd"/><stop offset="1" stop-color="#a8b9fb"/></linearGradient><linearGradient id="lz1" x1="0" y1="0.15" x2="1" y2="0.85"><stop offset="0" stop-color="#7083f7"/><stop offset="1" stop-color="#3a48ef"/></linearGradient><linearGradient id="lz2" x1="0.85" y1="0.05" x2="0.15" y2="0.95"><stop offset="0" stop-color="#0d12db"/><stop offset="1" stop-color="#0b0eb4"/></linearGradient><linearGradient id="lz3" x1="0.25" y1="0" x2="0.75" y2="1"><stop offset="0" stop-color="#0b0e91"/><stop offset="1" stop-color="#0c0c53"/></linearGradient></defs><path d="M44,34 L44.56,26.97 L43.89,20.18 L41.99,13.62 L38.86,7.30 L32.36,12.98 L15.49,24.86 L12.91,27.26 L11.98,29.28 L10.96,32.46 L10.33,36.86 L10.33,57.60 L11.08,62.79 L13.38,68.93 L22.72,61.68 L30.94,53.44 L38.04,44.22 Z" fill="url(#lz0)"/><path d="M44,34 L38.04,44.22 L30.94,53.44 L22.72,61.68 L13.38,68.93 L15.43,72.28 L18.88,76.24 L31.88,85.78 L37.40,88.53 L43.50,89.48 L47.00,85.21 L49.58,80.54 L51.25,75.47 L52.00,70.00 L47.44,61.57 L44.58,52.76 L43.44,43.57 Z" fill="url(#lz1)"/><path d="M52,70 L62.84,65.58 L72.58,59.64 L81.22,52.18 L88.75,43.21 L85.98,37.65 L68.20,12.54 L64.69,9.17 L61.14,7.23 L56.42,6.08 L45.55,6.05 L38.86,7.30 L41.99,13.62 L43.89,20.18 L44.56,26.97 L44,34 L43.44,43.57 L44.58,52.76 L47.44,61.57 Z" fill="url(#lz2)"/><path d="M52,70 L51.25,75.47 L49.58,80.54 L47.00,85.21 L43.50,89.48 L47.27,87.83 L50.72,85.77 L81.90,63.47 L88.31,60.61 L89.19,58.40 L89.69,55.48 L89.66,48.11 L88.75,43.21 L81.22,52.18 L72.58,59.64 L62.84,65.58 Z" fill="url(#lz3)"/></svg>`,
+        sidebar: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/></svg>`,
+        panelRight: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="15" y1="4" x2="15" y2="20"/></svg>`,
+        chevronDown: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>`,
+        plus: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>`,
+        search: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>`,
+        apps: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>`,
+        lock: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>`,
+        cube: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4 7.5v9L12 21l8-4.5v-9L12 3Z"/><path d="M12 12 4 7.5M12 12l8-4.5M12 12v9"/></svg>`,
+        stop: `<svg width="10" height="10" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true"><rect x="2" y="2" width="8" height="8" rx="1.5"/></svg>`,
+        download: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0-4-4m4 4 4-4M4 19h16"/></svg>`,
+        monitor: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>`,
+        activity: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg>`,
+        external: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 5h5v5M10 14 19 5M19 13v5a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5"/></svg>`,
+        shield: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 5 6v6c0 4.5 3 7.8 7 9 4-1.2 7-4.5 7-9V6l-7-3Z"/></svg>`,
+        alert: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16.5h.01"/></svg>`,
+        wifiOff: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 2l20 20M8.5 16.5a5 5 0 0 1 7 0M5 13a10 10 0 0 1 5.2-2.6M15.8 10.6A10 10 0 0 1 19 13M12 20h.01"/></svg>`,
+        clock: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>`,
+        close: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>`,
+        send: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5m0 0-6 6m6-6 6 6"/></svg>`,
+        check: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 13l4 4L19 7"/></svg>`,
+        key: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="12" r="3.5"/><path d="M11 12h10v3M17 12v3"/></svg>`,
+      };
+
+      const STATES = {
+        "wide-chat": {
+          label: "01 Široký · jen Chat",
+          envLabel: "Domů",
+          envDot: "",
+          frame: "none",
+          rightPanel: null,
+          showSwitcher: false,
+          showBuddy: false,
+          buddyCount: 1,
+          agentWorking: false,
+          updateReady: false,
+          chatMode: "normal",
+        },
+        "wide-apps": {
+          label: "02 Široký · Aplikace",
+          envLabel: "Domů · Pracovní Prostředí",
+          envDot: "",
+          frame: "none",
+          rightPanel: "aplikace",
+          showSwitcher: false,
+          showBuddy: false,
+          buddyCount: 1,
+          agentWorking: false,
+          updateReady: false,
+          chatMode: "normal",
+        },
+        "wide-vault": {
+          label: "03 Široký · Trezor",
+          envLabel: "Domů · Pracovní Prostředí",
+          envDot: "",
+          frame: "none",
+          rightPanel: "trezor",
+          showSwitcher: false,
+          showBuddy: false,
+          buddyCount: 0,
+          agentWorking: false,
+          updateReady: false,
+          chatMode: "normal",
+        },
+        "wide-module": {
+          label: "04 Široký · Modul",
+          envLabel: "Domů · Pracovní Prostředí",
+          envDot: "",
+          frame: "none",
+          rightPanel: "moduly",
+          showSwitcher: false,
+          showBuddy: false,
+          buddyCount: 0,
+          agentWorking: false,
+          updateReady: false,
+          chatMode: "normal",
+        },
+        narrow: {
+          label: "05 Úzké okno",
+          envLabel: "Pracovní Prostředí · Ukázková Organizace pro zkoušku nejdelších názvů",
+          envDot: "",
+          frame: "none",
+          rightPanel: null,
+          showSwitcher: false,
+          showBuddy: false,
+          buddyCount: 1,
+          agentWorking: false,
+          updateReady: false,
+          chatMode: "normal",
+          longTitle: true,
+          // In a narrow window the composer reaches his corner: the person has put him above it.
+          buddyBottom: 128,
+        },
+        "switcher-buddy": {
+          label: "06 Přepínač + Buddy",
+          envLabel: "Domů",
+          envDot: "",
+          frame: "none",
+          rightPanel: null,
+          showSwitcher: true,
+          showBuddy: true,
+          buddyCount: 1,
+          agentWorking: false,
+          updateReady: false,
+          chatMode: "normal",
+        },
+        "frame-blue": {
+          label: "07 Rámeček 0248 modrý",
+          envLabel: "Týmové Prostředí · Ukázková Organizace",
+          envDot: "shared",
+          frame: "blue",
+          frameTag: "Sdílené",
+          frameEnv: "Týmové Prostředí · Ukázková Organizace",
+          rightPanel: "aplikace",
+          showSwitcher: false,
+          showBuddy: false,
+          buddyCount: 0,
+          agentWorking: false,
+          updateReady: false,
+          chatMode: "shared",
+        },
+        "frame-red": {
+          label: "08 Rámeček 0248 červený",
+          envLabel: "Jana Nováková · Pracovní Prostředí",
+          envDot: "other",
+          frame: "red",
+          frameTag: "Cizí Prostředí",
+          frameEnv: "Jana Nováková · Pracovní Prostředí (servisní pohled)",
+          rightPanel: "aplikace",
+          ephemeralRightPanel: true,
+          showSwitcher: false,
+          showBuddy: false,
+          buddyCount: 0,
+          agentWorking: false,
+          updateReady: false,
+          chatMode: "other",
+        },
+        "agent-update": {
+          label: "09 Agent Stop + aktualizace",
+          envLabel: "Domů · Pracovní Prostředí",
+          envDot: "",
+          frame: "none",
+          rightPanel: "moduly",
+          showSwitcher: false,
+          showBuddy: false,
+          buddyCount: 0,
+          agentWorking: true,
+          updateReady: true,
+          chatMode: "normal",
+        },
+        "err-signin": {
+          label: "10 Znovu přihlásit",
+          envLabel: "Domů",
+          envDot: "warn",
+          frame: "none",
+          rightPanel: null,
+          showSwitcher: false,
+          showBuddy: false,
+          buddyCount: 0,
+          agentWorking: false,
+          updateReady: false,
+          chatMode: "err-signin",
+        },
+        "err-revoked": {
+          label: "11 Odvoláno (0252)",
+          envLabel: "Pracovní Prostředí · Ukázková Organizace",
+          envDot: "danger",
+          frame: "none",
+          rightPanel: null,
+          showSwitcher: false,
+          showBuddy: false,
+          buddyCount: 0,
+          agentWorking: false,
+          updateReady: false,
+          chatMode: "err-revoked",
+        },
+        "err-outage": {
+          label: "12 Výpadek tailnetu",
+          envLabel: "Domů · Pracovní Prostředí",
+          envDot: "warn",
+          frame: "none",
+          rightPanel: null,
+          showSwitcher: false,
+          showBuddy: false,
+          buddyCount: 0,
+          agentWorking: false,
+          updateReady: false,
+          chatMode: "err-outage",
+        },
+        "state-empty": {
+          label: "13 Prázdný stav",
+          envLabel: "Domů",
+          envDot: "",
+          frame: "none",
+          rightPanel: null,
+          showSwitcher: false,
+          showBuddy: false,
+          buddyCount: 0,
+          agentWorking: false,
+          updateReady: false,
+          chatMode: "state-empty",
+        },
+        "state-approval": {
+          label: "14 Čekání na schválení",
+          envLabel: "Domů · Ukázková Organizace",
+          envDot: "warn",
+          frame: "none",
+          rightPanel: null,
+          showSwitcher: false,
+          showBuddy: false,
+          buddyCount: 0,
+          agentWorking: false,
+          updateReady: false,
+          chatMode: "state-approval",
+        },
+      };
+
+      function renderRightPanel(cfg) {
+        if (!cfg.rightPanel) return "";
+        const tab = cfg.rightPanel;
+        const ephemeral = cfg.ephemeralRightPanel === true;
+        const envScope =
+          cfg.frame === "red"
+            ? "Jana Nováková · dočasná relace v paměti"
+            : cfg.frame === "blue"
+              ? "Oddělená relace · Týmové Prostředí"
+              : "Oddělená relace · Pracovní Prostředí";
+
+        let body = "";
+        if (tab === "aplikace") {
+          body = `
+            <h2 class="rp-title">Aplikace</h2>
+            <p class="rp-lead">${
+              ephemeral
+                ? "Dočasný servisní pohled v paměti. Po zavření panelu se všechny cookies a data relace zahodí."
+                : "Aplikace a Přehled Organizace běží v oddělené relaci tohoto Prostředí. Veřejné odkazy se otevírají v prohlížeči počítače."
+            }</p>
+            <div class="apps-grid">
+              <div class="app-tile">
+                <div class="app-tile__top">
+                  <span class="app-tile__icon">${ICONS.apps}</span>
+                  <span class="app-tile__badge">Organizace</span>
+                </div>
+                <div class="app-tile__name">Přehled Organizace</div>
+                <div class="app-tile__desc">Prostředí, kolegové, zařízení a oprávnění v Ukázkové Organizaci.</div>
+              </div>
+              <div class="app-tile">
+                <div class="app-tile__top">
+                  <span class="app-tile__icon">${ICONS.lock}</span>
+                  <span class="app-tile__badge">Trezor</span>
+                </div>
+                <div class="app-tile__name">Trezor</div>
+                <div class="app-tile__desc">Přihlašovací údaje a tajemství v důvěryhodné relaci bez rozšíření prohlížeče.</div>
+              </div>
+              <div class="app-tile">
+                <div class="app-tile__top">
+                  <span class="app-tile__icon">${ICONS.cube}</span>
+                  <span class="app-tile__badge app-tile__badge--staging">STAGING</span>
+                </div>
+                <div class="app-tile__name">Sklad</div>
+                <div class="app-tile__desc">Stav zásob, příjemky a přehled objednávek v tomto Prostředí.</div>
+              </div>
+              <div class="app-tile">
+                <div class="app-tile__top">
+                  <span class="app-tile__icon">${ICONS.activity}</span>
+                  <span class="app-tile__badge">Automatizace</span>
+                </div>
+                <div class="app-tile__name">Automatizace a běhy</div>
+                <div class="app-tile__desc">Naplánované úlohy, napojené Integrace a soubory Prostředí.</div>
+              </div>
+            </div>
+            <div class="rp-section-label">Moduly v tomto Prostředí</div>
+            <div class="rp-list">
+              <div class="rp-list__row">
+                <div class="rp-list__main">
+                  <div class="rp-list__name">Sklad · Ukázková Organizace</div>
+                  <div class="rp-list__sub">STAGING · běží · aktualizováno před 12 min</div>
+                </div>
+                <button class="btn-outline btn-black--sm" type="button">Otevřít</button>
+              </div>
+              <div class="rp-list__row">
+                <div class="rp-list__main">
+                  <div class="rp-list__name">Rozpočty a fakturace</div>
+                  <div class="rp-list__sub">Produkční Aplikace · role Čtení a schvalování</div>
+                </div>
+                <button class="btn-outline btn-black--sm" type="button">Otevřít</button>
+              </div>
+              <div class="rp-list__row">
+                <div class="rp-list__main">
+                  <div class="rp-list__name">Soubory Prostředí</div>
+                  <div class="rp-list__sub">Nahrávání a stahování pracovních podkladů</div>
+                </div>
+                <button class="btn-outline btn-black--sm" type="button">Otevřít</button>
+              </div>
+            </div>
+          `;
+        } else if (tab === "trezor") {
+          body = `
+            <h2 class="rp-title">Trezor</h2>
+            <p class="rp-lead">Hesla a klíče tohoto Prostředí v oddělené důvěryhodné relaci.</p>
+            <div class="vault-status">
+              <span class="rp-session-tag">${ICONS.lock} Trezor připojen · Pracovní Prostředí</span>
+              <span>Odemčeno</span>
+            </div>
+            <div class="rp-list">
+              <div class="rp-list__row">
+                <div class="rp-list__main">
+                  <div class="rp-list__name">ERP Sklad · testovací účet</div>
+                  <div class="rp-list__sub">sklad-staging@ukazkova.cz · aktualizováno včera</div>
+                </div>
+                <button class="btn-outline btn-black--sm" type="button">Kopírovat</button>
+              </div>
+              <div class="rp-list__row">
+                <div class="rp-list__main">
+                  <div class="rp-list__name">API klíč · dopravce (test)</div>
+                  <div class="rp-list__sub">Sdíleno s agenty tohoto Prostředí</div>
+                </div>
+                <button class="btn-outline btn-black--sm" type="button">Kopírovat</button>
+              </div>
+              <div class="rp-list__row">
+                <div class="rp-list__main">
+                  <div class="rp-list__name">Fakturační brána · čtení</div>
+                  <div class="rp-list__sub">Uloženo v trezoru Organizace</div>
+                </div>
+                <button class="btn-outline btn-black--sm" type="button">Kopírovat</button>
+              </div>
+            </div>
+            <div class="vault-note">
+              <strong>Izolace relace:</strong> Trezor a Aplikace běží v oddělené relaci mimo Chat i mimo dočasné servisní pohledy. Veřejné weby se otevírají v prohlížeči počítače.
+            </div>
+          `;
+        } else {
+          body = `
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;">
+              <div>
+                <h2 class="rp-title" style="margin-bottom:2px;">Sklad</h2>
+                <div class="rp-list__sub">Ukázková Organizace · STAGING v Pracovním Prostředí</div>
+              </div>
+              <span class="app-tile__badge app-tile__badge--staging">STAGING</span>
+            </div>
+            <div class="module-kpis">
+              <div class="kpi-box">
+                <div class="kpi-box__label">Položek skladem</div>
+                <div class="kpi-box__val">1 482</div>
+              </div>
+              <div class="kpi-box">
+                <div class="kpi-box__label">Pod minimem</div>
+                <div class="kpi-box__val" style="color:var(--lz-warning);">7</div>
+              </div>
+              <div class="kpi-box">
+                <div class="kpi-box__label">K naskladnění</div>
+                <div class="kpi-box__val">14</div>
+              </div>
+            </div>
+            <div class="rp-section-label">Položky ke kontrole před objednávkou</div>
+            <div class="rp-list">
+              <div class="rp-list__row">
+                <div class="rp-list__main">
+                  <div class="rp-list__name">Krabice klopová 400×300×200</div>
+                  <div class="rp-list__sub">Sklad A-04 · zbývá 18 ks (minimum 50 ks)</div>
+                </div>
+                <span class="state-badge state-badge--warning" style="padding:2px 8px;font-size:11px;">Objednat</span>
+              </div>
+              <div class="rp-list__row">
+                <div class="rp-list__main">
+                  <div class="rp-list__name">Termoetikety 100×150 mm</div>
+                  <div class="rp-list__sub">Sklad B-01 · zbývají 3 role (minimum 10 rolí)</div>
+                </div>
+                <span class="state-badge state-badge--warning" style="padding:2px 8px;font-size:11px;">Objednat</span>
+              </div>
+              <div class="rp-list__row">
+                <div class="rp-list__main">
+                  <div class="rp-list__name">Výplňový papír kraft 70 g</div>
+                  <div class="rp-list__sub">Sklad A-02 · 42 rolí v pořádku</div>
+                </div>
+                <span class="state-badge state-badge--muted" style="padding:2px 8px;font-size:11px;">V pořádku</span>
+              </div>
+            </div>
+          `;
+        }
+
+        return `
+          <aside class="right-panel" aria-label="Pravý panel">
+            <div class="rp-header">
+              <div class="rp-tabs" role="tablist" aria-label="Pohledy pravého panelu">
+                <button class="rp-tab" role="tab" aria-selected="${tab === "aplikace"}" type="button">${ICONS.apps} Aplikace</button>
+                <button class="rp-tab" role="tab" aria-selected="${tab === "trezor"}" type="button">${ICONS.lock} Trezor</button>
+                <button class="rp-tab" role="tab" aria-selected="${tab === "moduly"}" type="button">${ICONS.cube} Moduly</button>
+              </div>
+              <button class="icon-btn icon-btn--square" type="button" title="Zavřít pravý panel">${ICONS.close}</button>
+            </div>
+            <div class="rp-session-bar ${ephemeral ? "rp-session-bar--ephemeral" : ""}">
+              <span class="rp-session-tag">${ICONS.shield} ${envScope}</span>
+              <span class="rp-session-tag">${ICONS.external} Veřejné odkazy → prohlížeč</span>
+            </div>
+            <div class="rp-body">${body}</div>
+          </aside>
+        `;
+      }
+
+      function renderChatCenter(cfg) {
+        if (cfg.chatMode === "err-signin") {
+          return `
+            <div class="state-stage">
+              <section class="state-card state-card--warning" role="alert">
+                <span class="state-badge state-badge--warning">${ICONS.key} Vyžaduje přihlášení</span>
+                <h1>Přihlaste se znovu svým účtem Lazurio</h1>
+                <p>Platnost přihlášení pro nativní Chat vypršela nebo účet ještě neudělil oprávnění pro spojení s Prostředími. Vaše vlákna zůstávají bezpečně uložena na serverech Prostředí.</p>
+                <div class="state-actions">
+                  <button class="btn-black" type="button">Přihlásit se v prohlížeči</button>
+                  <button class="btn-outline" type="button">Kopírovat odkaz přihlášení</button>
+                </div>
+              </section>
+            </div>
+          `;
+        }
+        if (cfg.chatMode === "err-revoked") {
+          return `
+            <div class="state-stage">
+              <section class="state-card state-card--danger" role="alert">
+                <span class="state-badge state-badge--danger">${ICONS.alert} Přístup odvolán</span>
+                <h1>Přístup k tomuto Prostředí byl ukončen</h1>
+                <p>Organizace nebo správce přístupu ukončili platnost této relace. Místní klíče a přihlašovací údaje pro toto Prostředí byly z tohoto počítače ihned odstraněny.</p>
+                <ul class="state-steps">
+                  <li><span>Prostředí</span><span class="state-steps__val">Pracovní Prostředí · Ukázková Organizace</span></li>
+                  <li><span>Místní relace</span><span class="state-steps__val">Ukončena a vymazána</span></li>
+                </ul>
+                <div class="state-actions">
+                  <button class="btn-black" type="button">Přejít do Domů</button>
+                  <button class="btn-outline" type="button">Otevřít Stav aplikace</button>
+                </div>
+              </section>
+            </div>
+          `;
+        }
+        if (cfg.chatMode === "err-outage") {
+          return `
+            <div class="state-stage">
+              <section class="state-card state-card--warning" role="alert">
+                <span class="state-badge state-badge--warning">${ICONS.wifiOff} Síť Prostředí je nedostupná</span>
+                <h1>Spojení přes tailnet bylo přerušeno</h1>
+                <p>Nepodařilo se navázat zabezpečené spojení se serverem Prostředí. Aplikace to zkusí znovu sama, jakmile bude síť dostupná; žádné lokální Prostředí se nespouští.</p>
+                <ul class="state-steps">
+                  <li><span>Další pokus</span><span class="state-steps__val">za 30 s (pokus 2)</span></li>
+                  <li><span>Síť Organizace</span><span class="state-steps__val">Ukázková Organizace · obnovuje se</span></li>
+                </ul>
+                <div class="state-actions">
+                  <button class="btn-black" type="button">Zkusit hned znovu</button>
+                  <button class="btn-outline" type="button">Zobrazit Stav aplikace</button>
+                </div>
+              </section>
+            </div>
+          `;
+        }
+        if (cfg.chatMode === "state-empty") {
+          return `
+            <div class="state-stage">
+              <section class="state-card">
+                <span class="state-badge state-badge--muted">${ICONS.apps} Žádné Prostředí</span>
+                <h1>Zatím nemáte připojené žádné Prostředí</h1>
+                <p>Jste přihlášeni účtem <strong>bob@ukazkova.cz</strong>, ale v Přehledu Organizace zatím nemáte přiřazené Osobní, Pracovní ani Týmové Prostředí.</p>
+                <div class="state-actions">
+                  <button class="btn-black" type="button">Otevřít Přehled Organizace</button>
+                  <button class="btn-outline" type="button">Obnovit seznam</button>
+                </div>
+              </section>
+            </div>
+          `;
+        }
+        if (cfg.chatMode === "state-approval") {
+          return `
+            <div class="state-stage">
+              <section class="state-card state-card--warning">
+                <span class="state-badge state-badge--warning">${ICONS.clock} Čeká na schválení zařízení</span>
+                <h1>Tento počítač čeká na schválení v Organizaci</h1>
+                <p>Zařízení se přihlásilo do sítě <strong>Ukázková Organizace</strong>, ale před vstupem do Prostředí ho musí schválit Admin Organizace v Přehledu Organizace.</p>
+                <ul class="state-steps">
+                  <li><span>Název zařízení</span><span class="state-steps__val">macbook-bob</span></li>
+                  <li><span>Stav připojení</span><span class="state-steps__val">Čeká na schválení</span></li>
+                </ul>
+                <div class="state-actions">
+                  <button class="btn-black" type="button">Zkontrolovat stav</button>
+                  <button class="btn-outline" type="button">Otevřít Stav aplikace</button>
+                </div>
+              </section>
+            </div>
+          `;
+        }
+
+        const isShared = cfg.chatMode === "shared";
+        const isOther = cfg.chatMode === "other";
+        const threadTitle = cfg.longTitle
+          ? "Příprava čtvrtletní inventury a nejneobhospodařovávatelnějšími skladovými podklady"
+          : isShared
+            ? "Týmový přehled skladových objednávek"
+            : isOther
+              ? "Servisní kontrola nefunkční synchronizace"
+              : "Kontrola podlimitních zásob před objednávkou";
+
+        const envChipClass = isShared
+          ? "context-chip context-chip--shared"
+          : isOther
+            ? "context-chip context-chip--other"
+            : "context-chip";
+        const envChipText = isShared
+          ? "Týmové Prostředí · sdílené"
+          : isOther
+            ? "Jana Nováková · servisní pohled"
+            : "Pracovní Prostředí · Ukázková Organizace";
+
+        const topBanner = cfg.updateReady
+          ? `<div class="inline-banner inline-banner--info">
+              <span class="inline-banner__text">${ICONS.download}<span><strong>Aktualizace 1.0.0-nightly.20261210.14 je připravená.</strong> Nainstaluje se, až agent dokončí práci na počítači.</span></span>
+              <button class="btn-outline btn-black--sm" type="button">Podrobnosti</button>
+            </div>`
+          : isOther
+            ? `<div class="inline-banner inline-banner--danger">
+                <span class="inline-banner__text">${ICONS.shield}<span><strong>Servisní pohled na cizí Prostředí.</strong> Zápis je omezen a pravý panel běží v dočasné relaci v paměti.</span></span>
+                <button class="btn-outline btn-black--sm" type="button">Zpět do Domů</button>
+              </div>`
+            : "";
+
+        const agentBody = isOther
+          ? `
+                <div class="tool-pill">${ICONS.check} Přečteny logy modulu Sklad · import-2026-12-10.log (42 řádků)</div>
+                <p>Ranní import příjemek v <strong>06:00</strong> skončil chybou <strong>HTTP 401</strong> na rozhraní ERP; do skladu se nezapsal žádný neúplný záznam:</p>
+                <ul>
+                  <li><strong>06:00:04</strong> — připojení k ERP odmítnuto (<code>token_expired</code> u integračního klíče pro import).</li>
+                  <li><strong>06:00:05</strong> — úloha importu ukončena bez zápisu, fronta 12 příjemek čeká na opakované spuštění.</li>
+                </ul>
+                <div class="msg-card-link">
+                  <div class="msg-card-link__info">
+                    <span class="msg-card-link__icon">${ICONS.activity}</span>
+                    <div>
+                      <div class="msg-card-link__title">Logy importu · Sklad (Jana Nováková)</div>
+                      <div class="msg-card-link__sub">Otevřít diagnostický přehled v dočasné relaci pravého panelu</div>
+                    </div>
+                  </div>
+                  <button class="btn-black btn-black--sm" type="button">Otevřít v panelu</button>
+                </div>
+          `
+          : isShared
+            ? `
+                <div class="tool-pill">${ICONS.check} Načten týmový stav modulu Sklad · 1 482 položek, 7 pod minimem</div>
+                <p>Připravil jsem <strong>společný týmový návrh objednávky</strong> pro 2 položky, které docházejí do 48 hodin:</p>
+                <ul>
+                  <li><strong>Krabice klopová 400×300×200</strong> — zbývá 18 ks (minimum 50 ks), návrh objednávky 100 ks.</li>
+                  <li><strong>Termoetikety 100×150 mm</strong> — zbývají 3 role (minimum 10 rolí), návrh objednávky 20 rolí.</li>
+                </ul>
+                <div class="msg-card-link">
+                  <div class="msg-card-link__info">
+                    <span class="msg-card-link__icon">${ICONS.cube}</span>
+                    <div>
+                      <div class="msg-card-link__title">Sklad · Týmové Prostředí (STAGING)</div>
+                      <div class="msg-card-link__sub">Otevřít společný přehled v pravém panelu vedle tohoto vlákna</div>
+                    </div>
+                  </div>
+                  <button class="btn-black btn-black--sm" type="button">Otevřít v panelu</button>
+                </div>
+          `
+            : `
+                <div class="tool-pill">${ICONS.check} Načten stav modulu Sklad · 1 482 položek, 7 pod minimem</div>
+                <p>Pod minimem je teď <strong>7 položek</strong>; dvě z nich docházejí do 48 hodin a navrhuji je objednat hned:</p>
+                <ul>
+                  <li><strong>Krabice klopová 400×300×200</strong> — zbývá 18 ks (minimum 50 ks), doporučená objednávka 100 ks.</li>
+                  <li><strong>Termoetikety 100×150 mm</strong> — zbývají 3 role (minimum 10 rolí), doporučená objednávka 20 rolí.</li>
+                </ul>
+                <div class="msg-card-link">
+                  <div class="msg-card-link__info">
+                    <span class="msg-card-link__icon">${ICONS.cube}</span>
+                    <div>
+                      <div class="msg-card-link__title">Sklad · Ukázková Organizace (STAGING)</div>
+                      <div class="msg-card-link__sub">Otevřít živý přehled v pravém panelu vedle tohoto vlákna</div>
+                    </div>
+                  </div>
+                  <button class="btn-black btn-black--sm" type="button">Otevřít v panelu</button>
+                </div>
+          `;
+
+        return `
+          <header class="chat-header">
+            <div class="chat-header__left">
+              <h1 class="chat-header__title">${threadTitle}</h1>
+              <span class="${envChipClass}"><span class="context-chip__text">${envChipText}</span></span>
+            </div>
+            <div class="chat-header__actions">
+              <button class="chip-action" type="button">${ICONS.cube} Otevřít Sklad</button>
+            </div>
+          </header>
+          ${topBanner}
+          <div class="chat-messages">
+            <div class="chat-column">
+              <div class="msg-user">
+                ${
+                  isShared
+                    ? "Projdi prosím dnešní skladové položky pod minimem a připrav společný návrh objednávky pro tým."
+                    : isOther
+                      ? "Zkontroluj prosím logy modulu Sklad v tomto Prostředí, proč ráno neproběhl import příjemek."
+                      : "Projdi prosím stav modulu Sklad v mém Pracovním Prostředí a vypiš položky pod minimem, které máme dnes objednat."
+                }
+              </div>
+              <div class="msg-agent">
+                <div class="msg-agent__meta">
+                  <span><strong>Agent</strong> · ${envChipText}</span>
+                  <span>·</span>
+                  <span style="font-variant-numeric:tabular-nums;">11:42</span>
+                </div>
+                ${agentBody}
+              </div>
+            </div>
+          </div>
+          <div class="composer-wrap">
+            <div class="composer">
+              <div class="composer__input">Napište zprávu nebo pokyn pro agenta…</div>
+              <div class="composer__bar">
+                <div class="composer__left">
+                  <span class="composer__pill">${ICONS.apps} Kontext: Sklad</span>
+                  <span class="composer__pill">Profil: Vyvážený</span>
+                </div>
+                <button class="btn-black btn-black--sm" type="button">${ICONS.send} Odeslat</button>
+              </div>
+            </div>
+          </div>
+        `;
+      }
+
+      function renderOverlays(cfg) {
+        let html = "";
+        if (cfg.showSwitcher) {
+          html += `
+            <div class="env-popover" role="dialog" aria-label="Přepínač Prostředí">
+              <div class="env-popover__head">
+                <strong>Přepnout Prostředí</strong>
+                <span>Zkratka: ⌘⇧E</span>
+              </div>
+              <div class="env-popover__section">
+                <div class="env-popover__label">Domů (vaše Prostředí)</div>
+                <div class="env-option env-option--selected">
+                  <div class="env-option__left">
+                    <span class="env-trigger__dot"></span>
+                    <div>
+                      <div class="env-option__name">Domů · všechna vlastní Prostředí</div>
+                      <div class="env-option__sub">Osobní, Pracovní i Týmová pohromadě</div>
+                    </div>
+                  </div>
+                  ${ICONS.check}
+                </div>
+                <div class="env-option">
+                  <div class="env-option__left">
+                    <span class="env-trigger__dot"></span>
+                    <div>
+                      <div class="env-option__name">Osobní Prostředí</div>
+                      <div class="env-option__sub">Osobní · Buddy a osobní vlákna</div>
+                    </div>
+                  </div>
+                </div>
+                <div class="env-option">
+                  <div class="env-option__left">
+                    <span class="env-trigger__dot"></span>
+                    <div>
+                      <div class="env-option__name">Pracovní Prostředí</div>
+                      <div class="env-option__sub">Ukázková Organizace · přiřazené vám</div>
+                    </div>
+                  </div>
+                </div>
+                <div class="env-option">
+                  <div class="env-option__left">
+                    <span class="env-trigger__dot env-trigger__dot--shared"></span>
+                    <div>
+                      <div class="env-option__name">Týmové Prostředí</div>
+                      <div class="env-option__sub">Ukázková Organizace · sdílené týmem</div>
+                    </div>
+                  </div>
+                  <span class="frame-swatch frame-swatch--blue">Modrý rám</span>
+                </div>
+              </div>
+              <div class="env-popover__section">
+                <div class="env-popover__label">Servisní přístup (mimo Domů)</div>
+                <div class="env-option">
+                  <div class="env-option__left">
+                    <span class="env-trigger__dot env-trigger__dot--other"></span>
+                    <div>
+                      <div class="env-option__name">Jana Nováková · Pracovní Prostředí</div>
+                      <div class="env-option__sub">Dočasná servisní relace v paměti</div>
+                    </div>
+                  </div>
+                  <span class="frame-swatch frame-swatch--red">Červený rám</span>
+                </div>
+              </div>
+              <div class="env-popover__foot">
+                <span>Všechna vlákna běží ve vzdálených Prostředích</span>
+                <span>Lokální: vypnuto</span>
+              </div>
+            </div>
+          `;
+        }
+        if (cfg.showBuddy) {
+          html += `
+            <section class="buddy-panel" role="dialog" aria-label="Buddy">
+              <div class="buddy-panel__head">
+                <div class="buddy-panel__who">
+                  <img class="buddy-face" src="buddy-avatar.webp" alt="" />
+                  <div>
+                    <div class="buddy-panel__title">Buddy</div>
+                    <div class="buddy-panel__sub">Váš koordinátor · 1 položka čeká na rozhodnutí</div>
+                  </div>
+                </div>
+                <button class="icon-btn icon-btn--square" type="button">${ICONS.close}</button>
+              </div>
+              <div class="buddy-panel__body">
+                <div class="buddy-msg">Pracovní Prostředí připravilo objednávku a čeká, jestli ji smí odeslat.</div>
+                <div class="decision-card">
+                  <span class="decision-card__tag">Čeká na vaše schválení</span>
+                  <div class="decision-card__title">Odeslat objednávku krabic dodavateli?</div>
+                  <div class="decision-card__desc">Pracovní Prostředí připravilo koncept objednávky (100 ks klopových krabic a 20 rolí termoetiket) k odeslání e-mailem.</div>
+                  <div class="decision-card__actions">
+                    <button class="btn-black btn-black--sm" type="button">Schválit a publikovat</button>
+                    <button class="btn-outline btn-black--sm" type="button">Zobrazit koncept</button>
+                  </div>
+                </div>
+              </div>
+              <div class="buddy-panel__foot">
+                <div class="composer" style="padding:8px 10px;">
+                  <div class="composer__input" style="min-height:24px;font-size:13px;">Napište Buddymu…</div>
+                </div>
+              </div>
+            </section>
+          `;
+        }
+        // Buddy stands on the window in every state; the person drags him anywhere on it.
+        html += `
+          <button class="buddy-figure" type="button"${cfg.buddyBottom ? ` style="bottom:${cfg.buddyBottom}px"` : ""} aria-label="Buddy${cfg.buddyCount > 0 ? `, čeká ${cfg.buddyCount}` : ""}" aria-expanded="${Boolean(cfg.showBuddy)}">
+            <img src="buddy-avatar.webp" alt="" />
+            ${cfg.buddyCount > 0 ? `<span class="buddy-badge">${cfg.buddyCount}</span>` : ""}
+          </button>
+        `;
+        return html;
+      }
+
+      // Where the person put Buddy on the window, and whether his chat shows, across states.
+      let buddyAt = null;
+      let buddyOpen = null;
+
+      // Buddy on the window: dragged anywhere inside it (he leans while dragged and lands where he
+      // is put), and a click that was no drag opens his chat.
+      function holdBuddy(stateKey) {
+        const figure = document.querySelector(".buddy-figure");
+        const windowBox = document.querySelector(".app-window");
+        if (!figure || !windowBox) return;
+        const place = () => {
+          if (buddyAt === null) return;
+          figure.style.left = `${buddyAt.left}px`;
+          figure.style.top = `${buddyAt.top}px`;
+          figure.style.right = "auto";
+          figure.style.bottom = "auto";
+        };
+        place();
+        let drag = null;
+        figure.addEventListener("pointerdown", (event) => {
+          const box = figure.getBoundingClientRect();
+          const outer = windowBox.getBoundingClientRect();
+          drag = { id: event.pointerId, x: event.clientX, y: event.clientY, left: box.left - outer.left, top: box.top - outer.top, moved: false };
+          figure.setPointerCapture(event.pointerId);
+        });
+        figure.addEventListener("pointermove", (event) => {
+          if (drag === null || drag.id !== event.pointerId) return;
+          const dx = event.clientX - drag.x;
+          const dy = event.clientY - drag.y;
+          if (!drag.moved && Math.hypot(dx, dy) < 4) return;
+          drag.moved = true;
+          figure.dataset.drag = "";
+          figure.style.setProperty("--buddy-tilt", `${Math.max(-14, Math.min(14, dx / 6))}deg`);
+          const outer = windowBox.getBoundingClientRect();
+          buddyAt = {
+            left: Math.max(8, Math.min(drag.left + dx, outer.width - 58 - 8)),
+            top: Math.max(8, Math.min(drag.top + dy, outer.height - 58 - 8)),
+          };
+          place();
+        });
+        figure.addEventListener("pointerup", (event) => {
+          if (drag === null || drag.id !== event.pointerId) return;
+          const moved = drag.moved;
+          drag = null;
+          delete figure.dataset.drag;
+          if (moved) return;
+          const shown = figure.getAttribute("aria-expanded") === "true";
+          buddyOpen = !shown;
+          renderApp(stateKey);
+        });
+      }
+
+      function renderApp(stateKey) {
+        const base = STATES[stateKey] || STATES["wide-chat"];
+        // A click on Buddy opens or closes his chat in any state.
+        const cfg = buddyOpen === null ? base : { ...base, showBuddy: buddyOpen };
+        const dotClass = cfg.envDot ? `env-trigger__dot--${cfg.envDot}` : "";
+        const emptySidebar = cfg.chatMode === "state-empty" || cfg.chatMode === "err-signin";
+
+        const workDotClass =
+          cfg.chatMode === "err-revoked"
+            ? "env-group__dot--danger"
+            : cfg.chatMode === "err-outage" || cfg.chatMode === "state-approval"
+              ? "env-group__dot--warn"
+              : "";
+        const workStatusTag =
+          cfg.chatMode === "err-revoked"
+            ? `<span class="env-group__status env-group__status--danger">Odvoláno</span>`
+            : cfg.chatMode === "state-approval"
+              ? `<span class="env-group__status">Čeká</span>`
+              : cfg.chatMode === "err-outage"
+                ? `<span class="env-group__status">Offline</span>`
+                : "";
+        const teamDotClass =
+          cfg.chatMode === "state-approval" || cfg.chatMode === "err-outage"
+            ? "env-group__dot--warn"
+            : "env-group__dot--shared";
+
+        const sidebarBack =
+          cfg.chatMode === "other"
+            ? `<button class="sidebar__back sidebar__back--other" type="button">← Zpět do Domů (vaše Prostředí)</button>`
+            : cfg.chatMode === "shared"
+              ? `<button class="sidebar__back sidebar__back--shared" type="button">← Zpět do Domů (všechna Prostředí)</button>`
+              : "";
+
+        const sidebarThreads = emptySidebar
+          ? `<div style="padding:14px 8px;font-size:12.5px;color:var(--lz-ink-muted);">Po přihlášení a připojení Prostředí se zde zobrazí vaše vlákna z Osobního, Pracovního a Týmového Prostředí.</div>`
+          : cfg.chatMode === "other"
+            ? `
+            <div class="env-group">
+              <div class="env-group__head">
+                <span class="env-group__title"><span class="env-group__dot env-group__dot--danger"></span><span>Jana Nováková · Pracovní</span></span>
+                <span class="env-group__status env-group__status--danger">Servisní</span>
+              </div>
+              <ul class="thread-list">
+                <li class="thread-row thread-row--active"><span class="thread-row__title">Servisní kontrola synchronizace</span><span class="thread-row__time">11:42</span></li>
+                <li class="thread-row"><span class="thread-row__title">Kontrola klíče pro import ERP</span><span class="thread-row__time">08:15</span></li>
+                <li class="thread-row"><span class="thread-row__title">Ověření oprávnění modulu Sklad</span><span class="thread-row__time">včera</span></li>
+              </ul>
+            </div>
+            <div style="padding:8px 8px 0;font-size:11.5px;color:var(--lz-ink-muted);line-height:1.45;">
+              Zobrazena jsou pouze vlákna servisovaného Prostředí. Vaše vlastní Prostředí zůstávají oddělená v <strong>Domů</strong>.
+            </div>
+          `
+            : cfg.chatMode === "shared"
+              ? `
+            <div class="env-group">
+              <div class="env-group__head">
+                <span class="env-group__title"><span class="env-group__dot env-group__dot--shared"></span><span>Týmové · Ukázková Org.</span></span>
+                <span class="env-group__status env-group__status--shared">Sdílené</span>
+              </div>
+              <ul class="thread-list">
+                <li class="thread-row thread-row--active"><span class="thread-row__title">Týmový přehled objednávek</span><span class="thread-row__time">09:30</span></li>
+                <li class="thread-row"><span class="thread-row__title">Plánování sprintu Q1</span><span class="thread-row__time">7. 12.</span></li>
+                <li class="thread-row"><span class="thread-row__title">Týmová kontrola dodavatelů</span><span class="thread-row__time">5. 12.</span></li>
+              </ul>
+            </div>
+          `
+              : `
+            <div class="env-group">
+              <div class="env-group__head">
+                <span class="env-group__title"><span class="env-group__dot"></span><span>Osobní Prostředí</span></span>
+              </div>
+              <ul class="thread-list">
+                <li class="thread-row"><span class="thread-row__title">Týdenní přehled priorit</span><span class="thread-row__time">10:15</span></li>
+              </ul>
+            </div>
+            <div class="env-group">
+              <div class="env-group__head">
+                <span class="env-group__title"><span class="env-group__dot ${workDotClass}"></span><span>Pracovní · Ukázková Org.</span></span>
+                ${workStatusTag}
+              </div>
+              <ul class="thread-list">
+                <li class="thread-row ${cfg.chatMode === "normal" ? "thread-row--active" : ""}"><span class="thread-row__title">Kontrola podlimitních zásob</span><span class="thread-row__time">11:42</span></li>
+                <li class="thread-row"><span class="thread-row__title">Měsíční uzávěrka faktur</span><span class="thread-row__time">včera</span></li>
+                <li class="thread-row"><span class="thread-row__title">Úprava exportu příjemek</span><span class="thread-row__time">8. 12.</span></li>
+              </ul>
+            </div>
+            <div class="env-group">
+              <div class="env-group__head">
+                <span class="env-group__title"><span class="env-group__dot ${teamDotClass}"></span><span>Týmové · Ukázková Org.</span></span>
+              </div>
+              <ul class="thread-list">
+                <li class="thread-row"><span class="thread-row__title">Týmový přehled objednávek</span><span class="thread-row__time">09:30</span></li>
+                <li class="thread-row"><span class="thread-row__title">Plánování sprintu Q1</span><span class="thread-row__time">7. 12.</span></li>
+              </ul>
+            </div>
+          `;
+
+        const frameHtml =
+          cfg.frame !== "none"
+            ? `<div class="frame-0248" role="note" aria-label="${cfg.frameTag} · ${cfg.frameEnv}">
+                <div class="frame-0248__label">
+                  <span class="frame-0248__tag">${cfg.frameTag}</span>
+                  <span class="frame-0248__sep">·</span>
+                  <span>${cfg.frameEnv}</span>
+                </div>
+              </div>`
+            : "";
+
+        document.getElementById("root").innerHTML = `
+          <div class="app-window" data-frame="${cfg.frame}">
+            ${frameHtml}
+            <header class="topbar">
+              <div class="topbar__left">
+                <span class="traffic-lights" aria-hidden="true">
+                  <span class="traffic-light traffic-light--close"></span>
+                  <span class="traffic-light traffic-light--min"></span>
+                  <span class="traffic-light traffic-light--max"></span>
+                </span>
+                <button class="icon-btn icon-btn--square" type="button" title="Skrýt nebo zobrazit postranní panel">${ICONS.sidebar}</button>
+                <button class="env-trigger" type="button" aria-expanded="${cfg.showSwitcher}">
+                  <span class="env-trigger__dot ${dotClass}"></span>
+                  <span class="env-trigger__label">${cfg.envLabel}</span>
+                  <span class="env-trigger__kbd">⌘⇧E</span>
+                  ${ICONS.chevronDown}
+                </button>
+              </div>
+              <div class="topbar__right">
+                ${
+                  cfg.agentWorking
+                    ? `<div class="agent-pill" role="status">
+                        <span class="agent-pill__pulse" aria-hidden="true"></span>
+                        <span class="agent-pill__text">Agent ovládá počítač · Pracovní Prostředí</span>
+                        <button class="stop-btn" type="button">${ICONS.stop} Stop</button>
+                      </div>`
+                    : ""
+                }
+                ${
+                  cfg.updateReady
+                    ? `<button class="update-pill" type="button">${ICONS.download} 1.0.0-nightly</button>`
+                    : ""
+                }
+                <button class="panel-toggle" type="button" aria-pressed="${Boolean(cfg.rightPanel)}">
+                  ${ICONS.panelRight}
+                  <span>Aplikace</span>
+                </button>
+                <button class="icon-btn icon-btn--square" type="button" title="Stav aplikace">${ICONS.activity}</button>
+              </div>
+            </header>
+
+            <div class="workspace">
+              <aside class="sidebar" aria-label="Vlákna a Prostředí">
+                <div class="sidebar__brand">
+                  <span class="brand-lockup">
+                    ${ICONS.lazurio}
+                    <span class="brand-lockup__name">Lazurio</span>
+                    <span class="brand-lockup__sub">App</span>
+                  </span>
+                  <button class="new-thread-btn" type="button" title="Nové vlákno">${ICONS.plus}</button>
+                </div>
+                ${sidebarBack}
+                <div class="sidebar__search">
+                  <div class="search-box">${ICONS.search} <span>Hledat vlákna…</span></div>
+                </div>
+                <div class="sidebar__scroll">${sidebarThreads}</div>
+                <div class="sidebar__footer">
+                  <div class="sidebar__util">
+                    <span class="sidebar__util-left">${ICONS.monitor} <span>Agent Desktop</span></span>
+                    <span class="sidebar__util-badge ${
+                      cfg.agentWorking
+                        ? "sidebar__util-badge--active"
+                        : cfg.chatMode === "err-signin"
+                          ? "sidebar__util-badge--warn"
+                          : ""
+                    }">${
+                      cfg.agentWorking
+                        ? "Pracuje"
+                        : cfg.chatMode === "err-signin"
+                          ? "Odhlášeno"
+                          : "Připraveno"
+                    }</span>
+                  </div>
+                  <div class="account-row">
+                    <span class="account-avatar">BN</span>
+                    <div class="account-meta">
+                      <div class="account-name">Bob Novák</div>
+                      <div class="account-mail">bob@ukazkova.cz</div>
+                    </div>
+                  </div>
+                </div>
+              </aside>
+
+              <main class="chat-pane">${renderChatCenter(cfg)}</main>
+              ${renderRightPanel(cfg)}
+            </div>
+            ${renderOverlays(cfg)}
+          </div>
+        `;
+
+        holdBuddy(stateKey);
+
+        // Update interactive prototype nav
+        const nav = document.getElementById("proto-bar");
+        nav.innerHTML = Object.entries(STATES)
+          .map(
+            ([key, item]) =>
+              `<button type="button" data-state="${key}" aria-pressed="${key === stateKey}">${item.label}</button>`,
+          )
+          .join("");
+        nav.querySelectorAll("button").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const next = btn.getAttribute("data-state");
+            const url = new URL(location.href);
+            url.searchParams.set("state", next);
+            history.replaceState(null, "", url);
+            buddyOpen = null;
+            renderApp(next);
+          });
+        });
+      }
+
+      const params = new URLSearchParams(location.search);
+      if (params.get("capture") === "1") {
+        document.body.dataset.capture = "1";
+      }
+      renderApp(params.get("state") || "wide-chat");
+    </script>
+  </body>
+</html>

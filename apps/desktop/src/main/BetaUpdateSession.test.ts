@@ -16,14 +16,14 @@ const host = { source, arch: "arm64", running: "1.0.0-nightly.20261215.1" } as c
 const config = { ...source, updaterCacheDirName: MACOS_BETA_IDENTITY.updaterCacheDirName };
 const version = "1.0.0-nightly.20261215.3";
 const ready = "1.0.0-nightly.20261215.2";
-const armName = `Lazurio-Beta-${version}-arm64-mac.zip`,
-  intelName = `Lazurio-Beta-${version}-x64-mac.zip`;
+const armName = `Lazurio-App-Beta-${version}-arm64-mac.zip`,
+  intelName = `Lazurio-App-Beta-${version}-x64-mac.zip`;
 const manifest = { method: "GET", id: 1, url: source.url + "nightly-mac.yml?noCache=123" };
 const zip = { method: "GET", id: 2, url: source.url + armName };
 
 const response = (build: string) => {
   const files = ["x64", "arm64"].map((arch) => ({
-    url: `Lazurio-Beta-${build}-${arch}-mac.zip`,
+    url: `Lazurio-App-Beta-${build}-${arch}-mac.zip`,
     size: 12,
     sha512: btoa(arch.charAt(0).repeat(64)),
   }));

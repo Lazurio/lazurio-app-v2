@@ -700,8 +700,11 @@ describe("AppIdentity", () => {
           beta.mac?.extendInfo?.["CFBundleDisplayName"],
           MACOS_BETA_IDENTITY.displayName,
         );
-        assert.strictEqual(beta.mac?.artifactName, "Lazurio-Beta-${version}-${arch}-mac.${ext}");
-        assert.strictEqual(beta.dmg?.artifactName, "Lazurio-Beta-${version}-${arch}.${ext}");
+        assert.strictEqual(
+          beta.mac?.artifactName,
+          "Lazurio-App-Beta-${version}-${arch}-mac.${ext}",
+        );
+        assert.strictEqual(beta.dmg?.artifactName, "Lazurio-App-Beta-${version}-${arch}.${ext}");
 
         // Only Beta's Czech InfoPlist.strings is packaged — Alpha's build/cs.lproj is not inherited.
         const matchers = builder.getFileMatchers(beta, "extraResources", "/virtual-resources", {

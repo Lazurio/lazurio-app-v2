@@ -25,8 +25,8 @@ mac:
   extraResources:
     from: build/beta/cs.lproj/InfoPlist.strings
     to: cs.lproj/InfoPlist.strings
-  artifactName: Lazurio-Beta-${version}-${arch}-mac.${ext}
+  artifactName: Lazurio-App-Beta-${version}-${arch}-mac.${ext}
 dmg:
-  artifactName: Lazurio-Beta-${version}-${arch}.${ext}
+  artifactName: Lazurio-App-Beta-${version}-${arch}.${ext}
 # An empty list lets electron-builder infer a GitHub update feed from the repository.
 publish: null

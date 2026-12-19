@@ -41,7 +41,7 @@ export function matchesBetaNightlyManifest(
     ["arm64", arm64],
     ["x64", x64],
   ] as const) {
-    const prefix = `Lazurio-Beta-${version}-${arch}`;
+    const prefix = `Lazurio-App-Beta-${version}-${arch}`;
     const names = new Set([`${prefix}-mac.zip`]);
     if (outputs.length === 4) names.add(`${prefix}.dmg`);
     if (

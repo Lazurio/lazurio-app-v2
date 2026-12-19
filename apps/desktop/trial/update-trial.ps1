@@ -37,8 +37,8 @@ try {
   if ($install.ExitCode -ne 0) { throw "The installer of N exited with $($install.ExitCode)." }
   # Where the installer put the app, as its uninstall entry says.
   $entry = Get-ChildItem -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' |
-    Get-ItemProperty | Where-Object { $_.DisplayName -like 'Lazurio App*' } | Select-Object -First 1
-  if ($null -eq $entry) { throw 'The installer of N left no uninstall entry for Lazurio App.' }
+    Get-ItemProperty | Where-Object { $_.DisplayName -like 'Lazurio*' } | Select-Object -First 1
+  if ($null -eq $entry) { throw 'The installer of N left no uninstall entry for Lazurio.' }
   # electron-builder's entry names the app's executable in DisplayIcon ("<path>,0").
   $exe = ($entry.DisplayIcon -replace ',\d+$', '').Trim('"')
   if (-not $exe -or -not (Test-Path -LiteralPath $exe)) {
@@ -122,10 +122,10 @@ try {
   New-Item -ItemType Directory -Force -Path $cache | Out-Null
   Set-Content -LiteralPath (Join-Path $cache 'update-trial-leftover.txt') -Value 'leftover'
   $uninstall = Get-ChildItem -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' |
-    Get-ItemProperty | Where-Object { $_.DisplayName -like 'Lazurio App*' } | Select-Object -First 1
+    Get-ItemProperty | Where-Object { $_.DisplayName -like 'Lazurio*' } | Select-Object -First 1
   & cmd.exe /d /c $uninstall.QuietUninstallString | Write-Host
   Wait-Until { -not (Get-ChildItem -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' |
-      Get-ItemProperty | Where-Object { $_.DisplayName -like 'Lazurio App*' }) } 'the uninstall entry is gone'
+      Get-ItemProperty | Where-Object { $_.DisplayName -like 'Lazurio*' }) } 'the uninstall entry is gone'
   Wait-Until { -not (Test-Path -LiteralPath $exe) } 'the app is gone'
   Wait-Until { -not (Test-Path -LiteralPath $cache) } "the updater's cache is gone"
   if (-not (Test-Path -LiteralPath $marker)) { throw 'The uninstall removed the data folder.' }

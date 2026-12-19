@@ -18,9 +18,9 @@ mac:
   entitlements: build/entitlements.mac.plist
   entitlementsInherit: build/entitlements.mac.inherit.plist
   extendInfo:
-    CFBundleDisplayName: Lazurio App (Beta)
-    NSAppleEventsUsageDescription: Lazurio App (Beta) controls other apps for the agent while you allow it in Agent Desktop.
-    NSMicrophoneUsageDescription: Lazurio App (Beta) uses the microphone only while you dictate in Chat.
+    CFBundleDisplayName: Lazurio (Beta)
+    NSAppleEventsUsageDescription: Lazurio (Beta) controls other apps for the agent while you allow it in Agent Desktop.
+    NSMicrophoneUsageDescription: Lazurio (Beta) uses the microphone only while you dictate in Chat.
   # Single object (not a list) so electron-builder replaces mac.extraResources instead of racing both files.
   extraResources:
     from: build/beta/cs.lproj/InfoPlist.strings

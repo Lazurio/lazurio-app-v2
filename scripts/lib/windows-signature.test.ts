@@ -23,7 +23,7 @@ const HASH_MISMATCH = 1;
 const FEED = { owner: "Example", repo: "example-app" };
 // Written out apart from requiredWindowsFiles, so a file it drops fails here.
 const SEVEN = [
-  `release/Lazurio-App-Setup-${VERSION}.exe`,
+  `release/Lazurio-Setup-${VERSION}.exe`,
   "installed/Lazurio App.exe",
   "installed/Uninstall Lazurio App.exe",
   "installed/resources/elevate.exe",
@@ -300,7 +300,7 @@ describe("signedFilesFrom", () => {
   it("names files under each folder, whatever the case of the folder", () => {
     const result = signedFilesFrom(
       [
-        listed(`C:\\a\\release\\Lazurio-App-Setup-${VERSION}.exe`),
+        listed(`C:\\a\\release\\Lazurio-Setup-${VERSION}.exe`),
         listed("c:\\users\\RUNNERADMIN\\AppData\\Local\\Programs\\lazurio-app\\Lazurio App.exe"),
       ],
       FOLDERS,
@@ -308,7 +308,7 @@ describe("signedFilesFrom", () => {
     assert.deepStrictEqual(result.problems, []);
     assert.deepStrictEqual(
       result.files.map((file) => file.path),
-      [`release/Lazurio-App-Setup-${VERSION}.exe`, "installed/Lazurio App.exe"],
+      [`release/Lazurio-Setup-${VERSION}.exe`, "installed/Lazurio App.exe"],
     );
   });
 

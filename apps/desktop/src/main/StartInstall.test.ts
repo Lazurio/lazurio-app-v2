@@ -354,7 +354,7 @@ describe("electron-updater's cache, as a start meets it", () => {
       const path = yield* Path.Path;
       const cacheDir = yield* fileSystem.makeTempDirectoryScoped();
       const helper = new DownloadedUpdateHelper(cacheDir);
-      const fileName = "Lazurio-App-Setup-0.1.14.exe";
+      const fileName = "Lazurio-Setup-0.1.14.exe";
       const file = path.join(helper.cacheDirForPendingUpdate, fileName);
       const sha512 = (text: string) =>
         NodeCrypto.createHash("sha512").update(text).digest("base64");

@@ -364,8 +364,8 @@ jobs:
         run: |
           set -euo pipefail
           case "${{ matrix.name }}" in
-            mac-arm64) app="release/mac-arm64/Lazurio App.app"; dmg="release/Lazurio-App-$VERSION-arm64.dmg" ;;
-            mac-x64) app="release/mac/Lazurio App.app"; dmg="release/Lazurio-App-$VERSION-x64.dmg" ;;
+            mac-arm64) app="release/mac-arm64/Lazurio App.app"; dmg="release/Lazurio-$VERSION-arm64.dmg" ;;
+            mac-x64) app="release/mac/Lazurio App.app"; dmg="release/Lazurio-$VERSION-x64.dmg" ;;
             *) app=""; dmg="" ;;
           esac
           check_app() {
@@ -426,7 +426,7 @@ jobs:
             echo "The app in $dmg is version $VERSION and starts"
           elif [[ "$SIGNED_WINDOWS" == "true" ]]; then
             powershell -NoProfile -Command '
-              $s = Get-AuthenticodeSignature "release/Lazurio-App-Setup-$env:VERSION.exe"
+              $s = Get-AuthenticodeSignature "release/Lazurio-Setup-$env:VERSION.exe"
               if ($s.Status -ne "Valid") { throw "installer signature: $($s.Status)" }
               $s.SignerCertificate.Subject'
           else
@@ -450,15 +450,19 @@ jobs:
             done
           fi
           # The same installer under a name without its version, for a download address that never
-          # goes stale: releases/latest/download/Lazurio-App-Setup.exe, the latest stable, and
-          # Lazurio-App-arm64.dmg and Lazurio-App-x64.dmg for a Mac. Each is a byte-for-byte copy of
-          # the versioned file the build made, with the same digest. Updates read latest.yml and
-          # latest-mac.yml, which name the versioned files only.
+          # goes stale: releases/latest/download/Lazurio-Setup.exe (plus legacy Lazurio-App-Setup.exe),
+          # and Lazurio-arm64.dmg / Lazurio-x64.dmg (plus legacy Lazurio-App-*) for a Mac. Each is a
+          # byte-for-byte copy of the versioned file the build made, with the same digest. Updates
+          # read latest.yml and latest-mac.yml, which name the versioned files only.
           case "${{ matrix.name }}" in
-            win-x64) cp "Lazurio-App-Setup-$VERSION.exe" ../release-files/Lazurio-App-Setup.exe ;;
+            win-x64)
+              cp "Lazurio-Setup-$VERSION.exe" ../release-files/Lazurio-Setup.exe
+              cp "Lazurio-Setup-$VERSION.exe" ../release-files/Lazurio-App-Setup.exe
+              ;;
             mac-arm64 | mac-x64)
               arch="${{ matrix.name }}"
-              cp "Lazurio-App-$VERSION-${arch#mac-}.dmg" "../release-files/Lazurio-App-${arch#mac-}.dmg"
+              cp "Lazurio-$VERSION-${arch#mac-}.dmg" "../release-files/Lazurio-${arch#mac-}.dmg"
+              cp "Lazurio-$VERSION-${arch#mac-}.dmg" "../release-files/Lazurio-App-${arch#mac-}.dmg"
               ;;
           esac
           ls -la ../release-files

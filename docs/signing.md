@@ -1,5 +1,7 @@
 # Signing Lazurio App
 
+> **Historical v2 procedure.** Keep this for the [inventory](architecture/v2-boundary.md) only. No v2 release is planned. Do not provision identities, change access or run signing steps from this document. Statements below about account setup describe the original plan. See [packaging configuration](adr/0005-installers-updates-and-channels.md#packaging-configuration).
+
 Lazurio App is signed by Lazurio's own identities: on macOS with a Developer ID Application certificate, with notarization, and on Windows with Microsoft's Artifact Signing. Until an identity is in place, `release.yml` builds exactly as before: Windows unsigned and the Mac ad hoc ([ADR 0005](adr/0005-installers-updates-and-channels.md), point 7). That needs the Environment the build names to exist; without it the release builds nothing (#29). Nothing secret goes into this repository, a log or a chat.
 
 ## Where the identities live

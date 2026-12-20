@@ -1,5 +1,11 @@
 # 0001 — The technological foundation of Lazurio App
 
+> **Current scope (2026-12-20).** The [v2 inventory](../architecture/v2-boundary.md) retains this technical record. The December 10 repository guidance, the replacement by update and the v1.0 and v1.1 window and permission scenarios in point 4 are superseded. Development on T3 Code Desktop has ended. The tools below describe this codebase and do not determine the phone App's technology.
+>
+> For the existing desktop App, follow [its own ADR 0001](https://github.com/Lazurio/lazurio-app/blob/main/docs/adr/0001-technological-foundation.md). Its maintenance limits remain in force. [#340](https://github.com/Lazurio/lazurio-app/issues/340) sets narrow requirements for Lazurio pages and module applications. It grants no permissions by itself. The proposed Chromium panel does not change those rules. Agent Desktop remains on [contract v3](0006-agent-desktop.md#contract-v3-in-the-app-2026-11-17).
+
+## Historical record
+
 > **2026-12-10 Repository & Naming Update (decisions `0241` and `0248`):** This ADR was originally authored on 2026-11-14 under the historical "Lazurio App GEN4 / GEN5" two-generation framing. That naming is superseded: **`Lazurio/lazurio-app-v2`** is now the active repository for unified **Lazurio App** (consuming `Lazurio/t3code` → `Lazurio/lazurio-chat`), **`Lazurio/lazurio-app`** stays frozen strictly for legacy **Lazurio App (Alpha)** critical pilot maintenance, and **`GEN5`** is reserved strictly for the future system architecture generation. The three-language, Effect/TypeScript, Go (`helpers/tailnet`), Rust (`helpers/device`), and Protocol Buffers foundation below carries forward unchanged for unified **Lazurio App**; see [docs/architecture/v2-boundary.md](../architecture/v2-boundary.md) for the current shell and right-panel boundary.
 
 - **Status:** accepted (foundation carried forward; GEN4/GEN5 naming superseded on 2026-12-05, 2026-12-06, and 2026-12-10)

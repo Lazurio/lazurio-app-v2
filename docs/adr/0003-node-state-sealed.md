@@ -1,5 +1,11 @@
 # 0003 — A tailnet node's state is sealed with a key the system's keystore keeps
 
+> **Current scope (2026-12-20).** For the [v2 inventory](../architecture/v2-boundary.md), distinguish local storage from migration. The [main process](../../apps/desktop/src/main/NodeKeys.ts) protects a separate state key per tailnet using the system keystore. The [helper](../../helpers/tailnet/statestore.go) seals the node state in `state.sealed`. Point 4 concerns an older file format within one installation.
+>
+> The scenario below in which another generation opens the same keys is superseded. A matching app ID or file layout establishes no right or ability to reuse a profile, node identity, sealed state or Keychain entry. Do not copy, reset or delete them for inventory. Compare [the existing App's ADR 0003](https://github.com/Lazurio/lazurio-app/blob/main/docs/adr/0003-node-state-sealed.md) and [the scope of update tests](0005-installers-updates-and-channels.md).
+
+## Original proposal
+
 - **Status:** proposed
 - **Proposed:** 2026-11-14, for [#2](https://github.com/Lazurio/lazurio-app/issues/2)
 - **Related:** decision 0248 of the [Lazurio decision register](https://github.com/Lazurio/LazurioPlatform/blob/main/docs/decision-register.md) ("which keep their keys in the system's keystore, never in the storage of web views"), [ADR 0001](0001-technological-foundation.md)

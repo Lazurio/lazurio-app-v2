@@ -1,9 +1,8 @@
-## Repository Scope Check (`Lazurio/lazurio-app-v2` — Unified Lazurio App)
+## Repository scope
 
-- [ ] This PR belongs to unified **Lazurio App** (Electron shell with hard `Local environment: OFF`, `helpers/tailnet`, `helpers/device`, `proto/`, packaging, signing, or `v1.0.0+` release feed).
-- [ ] It does **not** duplicate T3 Code source from `Lazurio/t3code` (`→ Lazurio/lazurio-chat`) and does **not** add frozen **Lazurio App (Alpha)** web-wrapper tab polish.
-- [ ] It does **not** call this app or repo `GEN5` (`GEN5` is reserved strictly for system architecture, decisions `0241`/`0248`).
-- [ ] Public-repo hygiene verified (no customer Organization names, private hostnames, or secrets).
+- [ ] Explain what this change documents or verifies for the v2 inventory. Keep desktop App work in `Lazurio/lazurio-app` under its own rules.
+- [ ] Keep historical scenarios distinct from deployed behavior. Do not resume v2 development, copy T3 Code, transfer capabilities or state, publish builds or archive the repository as part of inventory.
+- [ ] Reserve `GEN5` for system architecture. Keep customer information, internal plans, private hostnames and secrets out of public text.
 
 ## Summary
 

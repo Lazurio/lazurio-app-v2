@@ -1,17 +1,11 @@
-# Lazurio App (`Lazurio/lazurio-app-v2`)
+# Agent instructions for the Lazurio App v2 inventory
 
-**Lazurio App** is the unified native desktop (Electron for macOS and Windows) and mobile client built on the thin fork of T3 Code (`Lazurio/t3code` → `Lazurio/lazurio-chat`), carrying Lazurio's built-in tailnet node and Agent Desktop capabilities (decisions `0200`, `0241`, `0248`, `0252`).
+**Read the [repository boundary](docs/architecture/v2-boundary.md) first.** Development of Lazurio App on T3 Code Desktop has ended. Use this repository to inventory code, tests and design history. For each candidate, record what the source implements, what tests demonstrate at the inspected revision and what still needs a trial.
 
-> **Repository Boundary — Read First**
->
-> - **This repository (`Lazurio/lazurio-app-v2`)** is the **active home of unified Lazurio App**:
->   - owns the Electron shell with **hard `Local environment: OFF` by construction**, native auth/pairing (`AuthClient`, `NativeChat*`), `helpers/tailnet` (Go), `helpers/device` (Rust), `proto/`, installers, signing, notarization, fuses, and release automation;
->   - consumes a pinned Chat renderer and narrow versioned runtime bridge from **`Lazurio/t3code`** (`→ Lazurio/lazurio-chat`). **Never** copy or fork T3 Code's server, web, or local-desktop backend code (`DesktopApp.ts`, `LoopbackTunnel.ts`, `BrowserImport.ts`) into this repository.
-> - **`Lazurio/lazurio-app`** is the **frozen legacy `Lazurio App (Alpha)`** web-wrapper repository (critical pilot maintenance only). Do **not** port Alpha browser/tab-strip polish or Alpha cover-page work into this repository.
-> - **`GEN5`** is reserved strictly for the **system architecture generation** — never use `GEN5` as the name of this application or repository.
-> - **Transitional Alpha UI scaffolding:** Do **not** add new features or UI polish to the legacy tab-strip web-wrapper.
-
-Read [docs/architecture/v2-boundary.md](docs/architecture/v2-boundary.md) before changing the two-repo seam, transport, or session boundaries; [docs/adr/0001](docs/adr/0001-technological-foundation.md) before changing tools, versions, or dependency boundaries; and [docs/adr/0002](docs/adr/0002-sign-in-pages.md) before changing which pages a remote view shows.
+- Route desktop App work to [Lazurio/lazurio-app](https://github.com/Lazurio/lazurio-app). Its maintenance limits and [ADR 0001](https://github.com/Lazurio/lazurio-app/blob/main/docs/adr/0001-technological-foundation.md) still apply, including the narrow scope of #340. The target is one installed App for both web Chats. Keep Chat Alpha in `Lazurio/t3code` and treat Chat Beta in `Lazurio/lazurio-chat` as a separate planned distribution.
+- Do not resume the unified window, port features or tests, copy T3 Code sources, change pins, sign or release v2, or direct anyone to install it. Each transfer needs a separate decision. Archiving requires separate consent after inventory and trials.
+- Keep profiles, node state, credentials and signing material in place. Never use an existing installation's data for an inventory trial. Read [ADR 0003](docs/adr/0003-node-state-sealed.md) and [ADR 0005](docs/adr/0005-installers-updates-and-channels.md) before interpreting key or update tests.
+- The [foundation](docs/adr/0001-technological-foundation.md) and [page rules](docs/adr/0002-sign-in-pages.md) describe this codebase. They do not select a phone technology or extend the existing App's permissions. Reserve `GEN5` for system architecture.
 
 ## Layout
 
@@ -30,7 +24,9 @@ Read [docs/architecture/v2-boundary.md](docs/architecture/v2-boundary.md) before
 - `scripts`: repository tasks in TypeScript with Effect.
 - `tools/oxlint-plugin-t3code`: the fork's lint rules, vendored unchanged.
 
-## Commands
+## Commands for reproducing checks
+
+These commands describe the existing tooling. They do not authorize packaging for distribution, installing the app or connecting to live Environments.
 
 Node 26.12.1, pnpm 12.14.0, Go 1.27.5 and Rust 1.99.1 (`helpers/device/rust-toolchain.toml`).
 
@@ -53,14 +49,14 @@ Node 26.12.1, pnpm 12.14.0, Go 1.27.5 and Rust 1.99.1 (`helpers/device/rust-tool
 - Go, in `helpers/tailnet`: `go vet ./...`, `go test -race ./...` and `golangci-lint run`.
 - Rust, in `helpers/device`: `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings` and `cargo test --locked`.
 
-## Rules
+## Constraints of the retained implementation
 
 - **TypeScript only, strict.**
   - No `any`, no `!` and no JavaScript files.
   - Effect for effects, errors and services, in the style of the fork's `apps/desktop`: `Effect.fn`, `Schema.TaggedError`, `Context.Reference`, and Node services instead of `node:*` imports.
   - A `node:*` import needs `// @effect-diagnostics-next-line nodeBuiltinImport:off - <reason>`.
 - **Every value from outside goes through Schema.** That covers messages from a window, network responses and files on disk.
-- **Hard `Local environment: OFF`.** Never spawn a local T3 backend, local Lazurio Folder, or loopback tunnel in this app; all agent threads run in remote Environments (decision `0241`).
+- **Hard `Local environment: OFF`.** Never spawn a local T3 backend, local Lazurio Folder, or loopback tunnel in this app; this shell was designed for remote Environments only.
 - **Pages hold no power.**
   - Only the app's local windows get the preload.
   - A remote page, and above all a module's application, never gets IPC, a key or a tailnet node.
@@ -82,7 +78,7 @@ Node 26.12.1, pnpm 12.14.0, Go 1.27.5 and Rust 1.99.1 (`helpers/device/rust-tool
 1. **Killing by pattern.** Never `pkill`, `killall` or `kill` a process found by its name. Other apps and agents run on the same machine, so stop a process by the PID you started.
 2. **Secrets in the repository.** Signing identities, the update key, keys of Devices and tailnet nodes never enter Git, logs, tests or pull requests.
 3. **Weakening the app to make a test pass.** Never disable `sandbox`, `contextIsolation` or a fuse, and never widen the navigation allowlist or add a preload to a remote view, to get a test green. Fix the test or bring the change to a decision.
-4. **Confusing this repo with `Lazurio/lazurio-app` (Alpha).** Legacy web-wrapper maintenance lives strictly in `Lazurio/lazurio-app`; unified T3-Code-based Lazurio App development lives strictly here (`Lazurio/lazurio-app-v2`) together with the thin fork `Lazurio/t3code` (`→ Lazurio/lazurio-chat`).
+4. **Mistaking inventory for approval.** A passing v2 test gives evidence for that revision only. Verify each separately approved change in its destination.
 
 ## Pull requests
 

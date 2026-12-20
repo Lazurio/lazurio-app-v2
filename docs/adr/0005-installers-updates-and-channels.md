@@ -1,5 +1,21 @@
 # 0005 — Installers, self-updates and the stable and nightly channels
 
+> **Current scope (2026-12-20).** The [amendments to 0241 and 0248](../architecture/v2-boundary.md) supersede the shared feed, automatic replacement, version handoff and cross-installation data assumptions in points 1–3 and 6. The same assumptions in [the original App record](https://github.com/Lazurio/lazurio-app/blob/main/docs/adr/0005-installers-updates-and-channels.md) do not connect these repositories. No v2 release, upgrade or clean install is planned.
+
+## Packaging configuration
+
+| Configuration                                                                                      | App ID                | GitHub publish target    |
+| -------------------------------------------------------------------------------------------------- | --------------------- | ------------------------ |
+| [Existing App](https://github.com/Lazurio/lazurio-app/blob/main/apps/desktop/electron-builder.yml) | `io.lazurio.app`      | `Lazurio/lazurio-app`    |
+| [v2 default](../../apps/desktop/electron-builder.yml)                                              | `io.lazurio.app`      | `Lazurio/lazurio-app-v2` |
+| [v2 macOS Beta](../../apps/desktop/electron-builder.beta.yml)                                      | `io.lazurio.app.beta` | None (`publish: null`)   |
+
+The [v2 release workflow](../../.github/workflows/release.yml) checks its own repository. Configuration alone proves neither publication nor the feed of an installed build. The macOS Beta packaging experiment is independent of web Chat Beta.
+
+The existing App keeps its identity and signing identities. The N to N+1 trial in point 9 tests updates within a build line. It cannot establish a shared publisher or automatic transfer of identity, permissions, [keys and node state](0003-node-state-sealed.md) or profiles to v2.
+
+## Historical decision
+
 - **Status:** accepted
 - **Decided:** 2026-11-15 by Matěj Suchánek: two channels, nightly and stable, after T3 Code; Windows right away, the Mac on test builds until the Developer ID. The version numbers were decided by the coordinating thread on the recommendation of this ADR, as Matěj asked to be asked only about important choices ([#16](https://github.com/Lazurio/lazurio-app/pull/16#issuecomment-6900362821)).
 - **Related:**

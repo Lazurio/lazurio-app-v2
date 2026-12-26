@@ -162,7 +162,9 @@ describe("buildEnvironmentProblem", () => {
       "lazurio-app-signing",
       "lazurio-app-unsigned",
     ] as ReadonlyArray<BuildEnvironment>) {
-      assert.isString(buildEnvironmentProblem(name, { exists: false, deploymentPolicy: signingPolicy }));
+      assert.isString(
+        buildEnvironmentProblem(name, { exists: false, deploymentPolicy: signingPolicy }),
+      );
     }
   });
 

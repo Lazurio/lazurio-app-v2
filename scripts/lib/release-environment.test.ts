@@ -136,7 +136,7 @@ describe("environmentProblem", () => {
   it("accepts any order but rejects missing, duplicate, team and extra reviewers", () => {
     const check = (entries: EnvironmentFacts["reviewers"]) =>
       environmentProblem("stable", { ...protectedStable, reviewers: entries });
-    assert.isUndefined(check([...reviewers].reverse()));
+    assert.isUndefined(check(reviewers.toReversed()));
     assert.isString(check([]));
     assert.isString(check([...reviewers, { type: "User", id: 1 }]));
     for (const { id } of reviewers) {

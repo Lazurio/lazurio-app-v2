@@ -104,8 +104,6 @@ jobs:
             format(' {0} ', needs.plan.outputs.channel)) && 'lazurio-app-signing' || 'lazurio-app-unsigned' }}
           RELEASE_PUBLISH: >-
             ${{ needs.plan.outputs.channel == 'stable' || vars.LAZURIO_APP_NIGHTLY_PUBLISH == 'true' }}
-          # Matěj (immakermatty) approves every stable release until he says otherwise (ADR 0005).
-          RELEASE_STABLE_APPROVER_ID: "16311043"
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           node scripts/check-release-environment.ts

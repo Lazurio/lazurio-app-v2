@@ -14,7 +14,6 @@ const program = Effect.gen(function* () {
   const channel = yield* Config.Literals(["nightly", "stable"], "RELEASE_CHANNEL");
   const repository = yield* Config.String("GITHUB_REPOSITORY");
   const token = yield* Config.Redacted("GITHUB_TOKEN");
-  const stableApprover = yield* Config.Int("RELEASE_STABLE_APPROVER_ID");
   const build = yield* Config.Literals(
     ["lazurio-app-signing", "lazurio-app-unsigned"],
     "RELEASE_BUILD_ENVIRONMENT",
@@ -24,7 +23,6 @@ const program = Effect.gen(function* () {
     channel,
     repository,
     token,
-    stableApprover,
     build,
     publish,
   });

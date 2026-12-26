@@ -1,6 +1,6 @@
 // Release Environment guard (docs/adr/0005, point 3; docs/signing.md), failing closed:
 // unknown Environments, extra reviewers, admin bypass, and wildcard "*" policies are refused.
-// Stable requires the single approver; signing, nightly, and stable require their exact refs.
+// Stable requires the exact set of human reviewers; signing, nightly, and stable require their exact refs.
 import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
@@ -27,6 +27,7 @@ interface EnvironmentReviewer {
 export interface EnvironmentFacts {
   readonly exists: boolean;
   readonly reviewers: ReadonlyArray<EnvironmentReviewer>;
+  readonly preventSelfReview?: boolean | undefined;
   // Undefined when GitHub's deployment_branch_policy is null (any ref may deploy).
   readonly deploymentPolicy: DeploymentPolicyFacts | undefined;
   // Undefined when GitHub does not say, which counts as a bypass.
@@ -79,23 +80,28 @@ const deploymentPolicyProblem = (
   return undefined;
 };
 
+// Keep the policy in reviewed source so workflow inputs cannot redefine who may approve.
+const STABLE_REVIEWERS = [16311043, 75844933, 270175568] as const;
+
 export const environmentProblem = (
   channel: "nightly" | "stable",
   facts: EnvironmentFacts,
-  // The GitHub user id whose go-ahead a stable release needs (Matěj's, until he says otherwise).
-  stableApprover: number,
 ): string | undefined => {
   const name = `lazurio-app-${channel}` as const;
   if (!facts.exists) return `the Environment ${name} does not exist`;
   const policyProblem = deploymentPolicyProblem(name, facts.deploymentPolicy);
   if (policyProblem !== undefined) return policyProblem;
   if (channel === "stable") {
-    const onlyApprover =
-      facts.reviewers.length === 1 &&
-      facts.reviewers[0]?.type === "User" &&
-      facts.reviewers[0].id === stableApprover;
-    if (!onlyApprover) {
-      return `the Environment ${name} must have exactly one required reviewer, the user ${stableApprover}`;
+    if (
+      facts.reviewers.length !== STABLE_REVIEWERS.length ||
+      !STABLE_REVIEWERS.every((id) =>
+        facts.reviewers.some((reviewer) => reviewer.type === "User" && reviewer.id === id),
+      )
+    ) {
+      return `the Environment ${name} must have exactly the three designated human reviewers`;
+    }
+    if (facts.preventSelfReview !== true) {
+      return `the Environment ${name} must prevent self-review`;
     }
     if (facts.adminsCanBypass !== false) {
       return `the Environment ${name} must not let administrators bypass its protection rules`;
@@ -129,6 +135,7 @@ const ListedEnvironment = Schema.Struct({
   protection_rules: Schema.Array(
     Schema.Struct({
       type: Schema.String,
+      prevent_self_review: Schema.optional(Schema.Boolean),
       reviewers: Schema.optional(
         Schema.Array(
           Schema.Struct({
@@ -173,7 +180,6 @@ export const checkReleaseEnvironment = Effect.fn("ReleaseEnvironment.check")(fun
   readonly channel: "nightly" | "stable";
   readonly repository: string;
   readonly token: Redacted.Redacted<string>;
-  readonly stableApprover: number;
   readonly build: BuildEnvironment;
   readonly publish: boolean;
 }) {
@@ -240,19 +246,20 @@ export const checkReleaseEnvironment = Effect.fn("ReleaseEnvironment.check")(fun
 
   const releaseEnvironment = find(`lazurio-app-${options.channel}`);
   const releasePolicy = yield* loadDeploymentPolicy(releaseEnvironment);
-  const problem = environmentProblem(
-    options.channel,
-    {
-      exists: releaseEnvironment !== undefined,
-      reviewers: (releaseEnvironment?.protection_rules ?? [])
-        .filter((rule) => rule.type === "required_reviewers")
-        .flatMap((rule) => rule.reviewers ?? [])
-        .map((entry) => ({ type: entry.type, id: entry.reviewer.id })),
-      deploymentPolicy: releasePolicy,
-      adminsCanBypass: releaseEnvironment?.can_admins_bypass,
-    },
-    options.stableApprover,
+  const reviewRules = (releaseEnvironment?.protection_rules ?? []).filter(
+    (rule) => rule.type === "required_reviewers",
   );
+  const rule = reviewRules.length === 1 ? reviewRules[0] : undefined;
+  const problem = environmentProblem(options.channel, {
+    exists: releaseEnvironment !== undefined,
+    reviewers: (rule?.reviewers ?? []).map((entry) => ({
+      type: entry.type,
+      id: entry.reviewer.id,
+    })),
+    preventSelfReview: rule?.prevent_self_review,
+    deploymentPolicy: releasePolicy,
+    adminsCanBypass: releaseEnvironment?.can_admins_bypass,
+  });
   if (problem !== undefined) {
     return yield* new UnprotectedEnvironment({ problem });
   }

@@ -15,8 +15,7 @@ import {
   UnprotectedEnvironment,
 } from "./release-environment.ts";
 
-const APPROVER = 16311043;
-const approver = { type: "User", id: APPROVER };
+const reviewers = [16311043, 75844933, 270175568].map((id) => ({ type: "User", id }));
 
 const customPolicy = (
   rules: ReadonlyArray<DeploymentRefRule>,
@@ -37,7 +36,8 @@ const stablePolicy = customPolicy([{ type: "tag", name: "v*" }]);
 
 const protectedStable: EnvironmentFacts = {
   exists: true,
-  reviewers: [approver],
+  reviewers,
+  preventSelfReview: true,
   deploymentPolicy: stablePolicy,
   adminsCanBypass: false,
 };
@@ -54,20 +54,18 @@ describe("environmentProblem", () => {
   it("refuses stable when administrators may bypass its rules, or GitHub does not say", () => {
     for (const adminsCanBypass of [true, undefined]) {
       const environment = { ...protectedStable, adminsCanBypass };
-      assert.isString(environmentProblem("stable", environment, APPROVER));
+      assert.isString(environmentProblem("stable", environment));
     }
   });
 
   it("lets a protected Environment with exact deployment refs publish", () => {
-    assert.isUndefined(environmentProblem("stable", protectedStable, APPROVER));
-    assert.isUndefined(environmentProblem("nightly", protectedNightly, APPROVER));
+    assert.isUndefined(environmentProblem("stable", protectedStable));
+    assert.isUndefined(environmentProblem("nightly", protectedNightly));
   });
 
   it("fails closed on a missing Environment, which GitHub would create unprotected", () => {
-    assert.isString(environmentProblem("stable", { ...protectedStable, exists: false }, APPROVER));
-    assert.isString(
-      environmentProblem("nightly", { ...protectedNightly, exists: false }, APPROVER),
-    );
+    assert.isString(environmentProblem("stable", { ...protectedStable, exists: false }));
+    assert.isString(environmentProblem("nightly", { ...protectedNightly, exists: false }));
   });
 
   it("refuses any channel without a deployment policy or with protected_branches instead of custom policies", () => {
@@ -82,12 +80,8 @@ describe("environmentProblem", () => {
       { customBranchPolicies: false, protectedBranches: false, rules: [] },
     ];
     for (const deploymentPolicy of disallowed) {
-      assert.isString(
-        environmentProblem("stable", { ...protectedStable, deploymentPolicy }, APPROVER),
-      );
-      assert.isString(
-        environmentProblem("nightly", { ...protectedNightly, deploymentPolicy }, APPROVER),
-      );
+      assert.isString(environmentProblem("stable", { ...protectedStable, deploymentPolicy }));
+      assert.isString(environmentProblem("nightly", { ...protectedNightly, deploymentPolicy }));
     }
   });
 
@@ -110,7 +104,7 @@ describe("environmentProblem", () => {
     ];
     for (const deploymentPolicy of badNightly) {
       assert.isString(
-        environmentProblem("nightly", { ...protectedNightly, deploymentPolicy }, APPROVER),
+        environmentProblem("nightly", { ...protectedNightly, deploymentPolicy }),
         JSON.stringify(deploymentPolicy),
       );
     }
@@ -133,26 +127,30 @@ describe("environmentProblem", () => {
     ];
     for (const deploymentPolicy of badStable) {
       assert.isString(
-        environmentProblem("stable", { ...protectedStable, deploymentPolicy }, APPROVER),
+        environmentProblem("stable", { ...protectedStable, deploymentPolicy }),
         JSON.stringify(deploymentPolicy),
       );
     }
   });
 
-  // GitHub accepts the approval of any one required reviewer.
-  it("refuses stable unless the stable approver is its only required reviewer", () => {
-    for (const reviewers of [
-      [],
-      [{ type: "User", id: 1 }],
-      [approver, { type: "User", id: 1 }],
-      [{ type: "Team", id: APPROVER }],
-      [approver, { type: "Team", id: 7 }],
-    ]) {
-      const environment = { ...protectedStable, reviewers };
-      assert.isString(
-        environmentProblem("stable", environment, APPROVER),
-        JSON.stringify(reviewers),
-      );
+  it("accepts any order but rejects missing, duplicate, team and extra reviewers", () => {
+    const check = (entries: EnvironmentFacts["reviewers"]) =>
+      environmentProblem("stable", { ...protectedStable, reviewers: entries });
+    assert.isUndefined(check([...reviewers].reverse()));
+    assert.isString(check([]));
+    assert.isString(check([...reviewers, { type: "User", id: 1 }]));
+    for (const { id } of reviewers) {
+      const remaining = reviewers.filter((user) => user.id !== id);
+      assert.isString(check(remaining));
+      assert.isString(check([...remaining, { type: "Team", id }]));
+      assert.isString(check([...remaining, { type: "User", id: 1 }]));
+      assert.isString(check([...remaining, ...remaining.slice(0, 1)]));
+    }
+  });
+
+  it("refuses stable if self-review is allowed or unknown", () => {
+    for (const preventSelfReview of [false, undefined]) {
+      assert.isString(environmentProblem("stable", { ...protectedStable, preventSelfReview }));
     }
   });
 });
@@ -164,9 +162,7 @@ describe("buildEnvironmentProblem", () => {
       "lazurio-app-signing",
       "lazurio-app-unsigned",
     ] as ReadonlyArray<BuildEnvironment>) {
-      assert.isString(
-        buildEnvironmentProblem(name, { exists: false, deploymentPolicy: signingPolicy }),
-      );
+      assert.isString(buildEnvironmentProblem(name, { exists: false, deploymentPolicy: signingPolicy }));
     }
   });
 
@@ -243,6 +239,7 @@ interface FakeGitHubState {
     readonly name: string;
     readonly protection_rules: ReadonlyArray<{
       readonly type: string;
+      readonly prevent_self_review?: boolean;
       readonly reviewers?: ReadonlyArray<{
         readonly type: string;
         readonly reviewer: { readonly id: number };
@@ -319,7 +316,8 @@ const validGitHubState = (): FakeGitHubState => ({
       protection_rules: [
         {
           type: "required_reviewers",
-          reviewers: [{ type: "User", reviewer: { id: APPROVER } }],
+          prevent_self_review: true,
+          reviewers: reviewers.map(({ type, id }) => ({ type, reviewer: { id } })),
         },
       ],
       deployment_branch_policy: { protected_branches: false, custom_branch_policies: true },
@@ -352,7 +350,6 @@ describe("checkReleaseEnvironment (GitHub API wiring)", () => {
       const base = {
         repository: "Lazurio/lazurio-app-v2",
         token: Redacted.make("test-token"),
-        stableApprover: APPROVER,
         build: "lazurio-app-signing" as const,
         publish: true,
       };
@@ -374,6 +371,37 @@ describe("checkReleaseEnvironment (GitHub API wiring)", () => {
         requested,
         "https://api.github.com/repos/Lazurio/lazurio-app-v2/environments/lazurio-app-stable/deployment-branch-policies?per_page=100",
       );
+    }),
+  );
+
+  it.effect("rejects disabled, missing, or ambiguous self-review protection on stable", () =>
+    Effect.gen(function* () {
+      const base = validGitHubState();
+      const rule = {
+        type: "required_reviewers",
+        reviewers: reviewers.map(({ type, id }) => ({ type, reviewer: { id } })),
+      };
+      const protectedRule = { ...rule, prevent_self_review: true };
+      for (const rules of [
+        [rule],
+        [{ ...rule, prevent_self_review: false }],
+        [protectedRule, protectedRule],
+      ]) {
+        const state = {
+          ...base,
+          environments: base.environments.map((env) =>
+            env.name === "lazurio-app-stable" ? { ...env, protection_rules: rules } : env,
+          ),
+        };
+        const error = yield* checkReleaseEnvironment({
+          channel: "stable",
+          repository: "Lazurio/lazurio-app-v2",
+          token: Redacted.make("test-token"),
+          build: "lazurio-app-signing",
+          publish: true,
+        }).pipe(Effect.provide(makeFakeGitHubLayer(state, [])), Effect.flip);
+        assert.instanceOf(error, UnprotectedEnvironment);
+      }
     }),
   );
 
@@ -433,7 +461,6 @@ describe("checkReleaseEnvironment (GitHub API wiring)", () => {
           channel: testCase.channel,
           repository: "Lazurio/lazurio-app-v2",
           token: Redacted.make("test-token"),
-          stableApprover: APPROVER,
           build: "lazurio-app-signing",
           publish: testCase.publish,
         }).pipe(Effect.provide(makeFakeGitHubLayer(testCase.state, [])), Effect.flip);
@@ -463,7 +490,6 @@ describe("checkReleaseEnvironment (GitHub API wiring)", () => {
         channel: "nightly",
         repository: "Lazurio/lazurio-app-v2",
         token: Redacted.make("test-token"),
-        stableApprover: APPROVER,
         build: "lazurio-app-signing",
         publish: false,
       }).pipe(Effect.provide(makeFakeGitHubLayer(truncated, [])), Effect.flip);
@@ -479,7 +505,6 @@ describe("checkReleaseEnvironment (GitHub API wiring)", () => {
         channel: "nightly",
         repository: "Lazurio/lazurio-app-v2",
         token: Redacted.make("test-token"),
-        stableApprover: APPROVER,
         build: "lazurio-app-unsigned",
         publish: false,
       }).pipe(Effect.provide(makeFakeGitHubLayer(validGitHubState(), requested)));
